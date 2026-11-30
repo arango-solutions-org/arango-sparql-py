@@ -49,6 +49,7 @@ from .translate.builder import AqlQueryBuilder
 from .translate.parser import parse_sparql
 from .translate.resolver import SchemaResolver
 from .translate.term_joins import check_term_joins
+from .translate.terms import TERM_METADATA_KEY
 from .translate.visitor import AlgebraVisitor, collect_query_triples
 
 _SCHEMA_WARNING_CODE_PREFIX = "W_SCHEMA_"
@@ -88,6 +89,9 @@ class PartitionResult:
     provenance: PartitionProvenance | None = None
     warnings: list[dict[str, Any]] = field(default_factory=list)
     schema_warnings: list[dict[str, Any]] = field(default_factory=list)
+    term_metadata_key: str | None = None
+    """When ``include_term_metadata=True``, the reserved top-level key
+    (``$terms``) under which each projected row carries RDF term tags."""
 
 
 def translate_partition(
@@ -98,6 +102,7 @@ def translate_partition(
     seed_bindings: Sequence[Mapping[str, Any]] | None = None,
     source: str = "arangodb",
     tenant_id: str | None = None,
+    include_term_metadata: bool = False,
 ) -> PartitionResult:
     """Translate one federation partition into an executable AQL leg.
 
@@ -130,6 +135,9 @@ def translate_partition(
         names only, never connection details).
     tenant_id:
         Same tenant gating as :func:`arango_sparql.api.translate`.
+    include_term_metadata:
+        Same opt-in ``$terms`` sidecar as :func:`arango_sparql.api.translate`
+        (#233 Part 2). Default ``False`` keeps federation legs byte-compatible.
     """
     effective_sparql = partition_sparql
     if seed_bindings:
@@ -154,6 +162,7 @@ def translate_partition(
             tenant_id=tenant_id,
             extra_projection=key_vars,
             query_triples=collect_query_triples(parsed.algebra),
+            include_term_metadata=include_term_metadata,
         )
         visitor.visit(parsed.algebra)
         aql, bind_vars = builder.finalize()
@@ -173,6 +182,7 @@ def translate_partition(
         bind_vars=bind_vars,
         projected_vars=projected,
         canonical_key_columns={k: k for k in key_vars},
+        term_metadata_key=TERM_METADATA_KEY if include_term_metadata else None,
         provenance=PartitionProvenance(
             source=source,
             query_text=effective_sparql,

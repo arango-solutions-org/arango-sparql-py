@@ -36,6 +36,17 @@ from rdflib import Literal, URIRef, Variable
 
 from .builder import attribute_ref, indent_aql
 from .mixed_store import route_subject
+from .terms import (
+    DynamicTerm,
+    StoredRptObjectTerm,
+    StoredUntypedTerm,
+    TermSpec,
+    coalesce_term_spec,
+    is_dynamic_term,
+    nested_term_field,
+    same_term_filter,
+    term_tag_aql,
+)
 from .union_paths import _spawn_child
 
 if TYPE_CHECKING:
@@ -212,10 +223,20 @@ def _inline_conditional_add(visitor: AlgebraVisitor, p2: Any) -> bool:
 class _Body:
     """The optional side translated once by a child visitor (:func:`_translate_body`)."""
 
-    def __init__(self, aql: str, values: dict[str, str]) -> None:
+    def __init__(
+        self,
+        aql: str,
+        values: dict[str, str],
+        terms: dict[str, TermSpec | None] | None = None,
+        dynamic_terms: set[str] | None = None,
+    ) -> None:
         self.aql = aql
         #: Variable → the body's AQL for it, for each variable it returns.
         self.values = values
+        #: Variable → the body's TermSpec for each variable it returns.
+        self.terms: dict[str, TermSpec | None] = terms or {}
+        #: Returned variables whose term tag was projected as ``$t_<var>``.
+        self.dynamic_terms: set[str] = dynamic_terms or set()
 
 
 def _translate_body(
@@ -249,10 +270,11 @@ def _translate_body(
     # scope's graph (SPARQL 1.1 §18.6), the outer row's. Hidden, ``?g`` left
     # the body free to read any named graph (review of #198).
     graph_vars = {str(t) for t in visitor.state.graph_scope if isinstance(t, Variable)}
-    hidden = _hide_unshared(
+    hidden, hidden_terms = _hide_unshared(
         child, ((outer - bound_variables(node.p2)) | hide) - visitor.state.substituted - graph_vars
     )
     child.state.hidden_outer = {**visitor.state.hidden_outer, **hidden}
+    child.state.hidden_outer_terms = {**visitor.state.hidden_outer_terms, **hidden_terms}
     child.state.hidden_outer_unbound = visitor.state.hidden_outer_unbound | (
         set(hidden) & visitor.state.maybe_unbound
     )
@@ -260,13 +282,29 @@ def _translate_body(
     for name, target in compare.items():
         if name in child.state.var_to_expr:
             value = child.state.var_to_expr[name]
-            child.builder.filter_raw(f"({value} == null || {target} == null || {value} == {target})")
+            eq_cond = same_term_filter(
+                child.builder,
+                value,
+                child.state.var_to_term.get(name),
+                target,
+                visitor.state.var_to_term.get(name),
+            )
+            child.builder.filter_raw(f"({value} == null || {target} == null || {eq_cond})")
     values = {
         name: child.state.var_to_expr[name] for name in (returns(child.state.var_to_expr) if returns else [])
+    }
+    terms: dict[str, TermSpec | None] = {name: child.state.var_to_term.get(name) for name in values}
+    dynamic_terms = {name for name, spec in terms.items() if is_dynamic_term(spec)}
+    external_terms: dict[str, TermSpec | None] = {
+        name: (StoredUntypedTerm(allow_iri=True) if isinstance(spec, StoredRptObjectTerm) else spec)
+        for name, spec in terms.items()
     }
     expr = getattr(node, "expr", None)
     if expr is not None and getattr(expr, "name", "") != "TrueFilter":
         child.state.var_to_expr.update({name: value for name, value in hidden.items() if name not in own})
+        child.state.var_to_term.update(
+            {name: spec for name, spec in hidden_terms.items() if name not in own}
+        )
         for name, own_value in own.items():
             child.state.var_to_expr[name] = _coalesce(own_value, child.state.var_to_expr.get(name, "null"))
         # ...and knows which of them an earlier OPTIONAL can leave unbound, so
@@ -282,13 +320,27 @@ def _translate_body(
         child.builder.limit(1)
         child.builder.return_scalar("1")
     elif values:
-        child.builder.return_object(list(values.items()))
+        proj: list[tuple[str, str]] = list(values.items())
+        for name in values:
+            if name in dynamic_terms:
+                proj.append(
+                    (
+                        nested_term_field(name),
+                        term_tag_aql(
+                            child.builder,
+                            values[name],
+                            terms[name],
+                            null_guard=(name in child.state.maybe_unbound),
+                        ),
+                    )
+                )
+        child.builder.return_object(proj)
     else:
         # Binds nothing new: the OPTIONAL still repeats each required row once
         # per match (SPARQL multiset semantics), so count matches.
         child.builder.return_scalar("1")
     inner_aql = visitor.builder.absorb_child(child.builder)
-    return _Body(indent_aql(inner_aql), values)
+    return _Body(indent_aql(inner_aql), values, terms=external_terms, dynamic_terms=dynamic_terms)
 
 
 def emit_optional_subquery(visitor: AlgebraVisitor, node: Any, loose: dict[str, str] | None = None) -> None:
@@ -371,13 +423,27 @@ def emit_optional_subquery(visitor: AlgebraVisitor, node: Any, loose: dict[str, 
         rows = f"(LENGTH({sub_alias}) > 0 ? {sub_alias} : {pad})"
     row_alias = visitor.builder.fresh_alias(prefix="optrow")
     visitor.builder.for_inline(row_alias, rows)
+
+    def _row_spec(var_name: str) -> TermSpec | None:
+        if var_name in matches.dynamic_terms:
+            return DynamicTerm(attribute_ref(row_alias, nested_term_field(var_name)))
+        return matches.terms.get(var_name)
+
     for name in new_vars:
         state.var_to_expr[name] = attribute_ref(row_alias, name)
+        visitor._set_var_term(name, _row_spec(name))  # noqa: SLF001
         state.maybe_unbound.add(name)
     for name in filled:
         # Unchanged where it was bound; the body's value where it was not;
         # still unbound on the padded row.
-        state.var_to_expr[name] = f"NOT_NULL({state.var_to_expr[name]}, {attribute_ref(row_alias, name)})"
+        prev_expr = state.var_to_expr[name]
+        prev_spec = state.var_to_term.get(name)
+        new_expr = attribute_ref(row_alias, name)
+        state.var_to_expr[name] = f"NOT_NULL({prev_expr}, {new_expr})"
+        visitor._set_var_term(  # noqa: SLF001
+            name,
+            coalesce_term_spec(visitor.builder, prev_expr, prev_spec, new_expr, _row_spec(name)),
+        )
     own_after: dict[str, str] = {}
     for name, own in loose.items():
         if name not in rejoined:
@@ -391,7 +457,13 @@ def emit_optional_subquery(visitor: AlgebraVisitor, node: Any, loose: dict[str, 
             # reads it from the sink, as for an inline conditional add.
             state.optional_rebind_sink.append((name, value, state.var_to_expr[name]))
         if name in state.maybe_unbound:
-            state.var_to_expr[name] = f"NOT_NULL({state.var_to_expr[name]}, {value})"
+            prev_expr = state.var_to_expr[name]
+            prev_spec = state.var_to_term.get(name)
+            state.var_to_expr[name] = f"NOT_NULL({prev_expr}, {value})"
+            visitor._set_var_term(  # noqa: SLF001
+                name,
+                coalesce_term_spec(visitor.builder, prev_expr, prev_spec, value, _row_spec(name)),
+            )
     if loose:
         # A later OPTIONAL in the same group decides its padding against
         # this group's own value (:func:`group_own_value`).
@@ -435,15 +507,21 @@ def bound_variables(node: Any) -> set[str]:
     return out
 
 
-def _hide_unshared(child: AlgebraVisitor, names: set[str]) -> dict[str, str]:
-    """Take *names* out of *child*'s scope; return their expressions."""
+def _hide_unshared(
+    child: AlgebraVisitor, names: set[str]
+) -> tuple[dict[str, str], dict[str, TermSpec]]:
+    """Take *names* out of *child*'s scope; return their expressions and term specs."""
     state = child.state
     hidden = {name: state.var_to_expr.pop(name) for name in sorted(names) if name in state.var_to_expr}
+    hidden_terms: dict[str, TermSpec] = {}
     for name in hidden:
+        spec = state.var_to_term.pop(name, None)
+        if spec is not None:
+            hidden_terms[name] = spec
         state.var_to_doc_alias.pop(name, None)
         state.var_to_rpt_class.pop(name, None)
         state.maybe_unbound.discard(name)
-    return hidden
+    return hidden, hidden_terms
 
 
 def needs_subquery(visitor: AlgebraVisitor, p2: Any) -> bool:

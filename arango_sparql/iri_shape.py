@@ -17,7 +17,8 @@ from __future__ import annotations
 
 import re
 
-_IRI_SHAPE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+\-.]*://\S+$")
+IRI_SHAPE_PATTERN = r"^[A-Za-z][A-Za-z0-9+\-.]*://\S+$"
+_IRI_SHAPE_RE = re.compile(IRI_SHAPE_PATTERN)
 
 
 def looks_like_iri(value: str) -> bool:

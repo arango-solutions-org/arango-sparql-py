@@ -23,6 +23,7 @@ mirroring how :mod:`tests.helpers.oxi` centralises the pyoxigraph side.
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -363,6 +364,8 @@ _AQL_BUILTINS: dict[str, Any] = {
     "IS_STRING": lambda v: isinstance(v, str),
     "IS_NUMBER": lambda v: isinstance(v, int | float) and not isinstance(v, bool),
     "IS_BOOL": lambda v: isinstance(v, bool),
+    "FLOOR": lambda v: None if v is None else math.floor(v),
+    "CONCAT": lambda *args: "".join("" if a is None else str(a) for a in args),
     # ``MINUS(a, b)``: the distinct values of *a* not in *b*, by value — the
     # property-path depth guard compares row objects with it (issue #183).
     "MINUS": lambda a, b: _unique([x for x in (a or []) if x not in (b or [])]),
@@ -374,20 +377,26 @@ _AQL_BUILTINS: dict[str, Any] = {
 
 
 def _split_top_level_commas(s: str) -> list[str]:
-    """Split *s* on commas at the top paren depth.
+    """Split *s* on commas at nesting depth 0 across ``()``, ``[]``, and ``{}``.
 
     Used to tear apart COLLECT key lists, AGGREGATE function lists, and
-    RETURN projection bodies where a function argument may itself
-    contain commas (``NOT_NULL(t.object_uri, t.object_value)``). Naive
-    ``s.split(",")`` would mis-split those.
+    RETURN projection bodies where a function argument or nested object
+    literal (``$terms: { x: …, y: … }``) may itself contain commas.
     """
     out: list[str] = []
     depth = 0
+    quote: str | None = None
     start = 0
     for i, ch in enumerate(s):
-        if ch == "(":
+        if quote is not None:
+            if ch == quote and (quote == "`" or s[i - 1] != "\\"):
+                quote = None
+            continue
+        if ch in {'"', "'", "`"}:
+            quote = ch
+        elif ch in "([{":
             depth += 1
-        elif ch == ")":
+        elif ch in ")]}":
             depth -= 1
         elif ch == "," and depth == 0:
             out.append(s[start:i].strip())
@@ -713,6 +722,44 @@ def _replace_negated_ternaries(
     return expr, values
 
 
+def _replace_parenthesized_ternaries(
+    expr: str,
+    env: dict[str, dict[str, Any]],
+    bind_vars: dict[str, Any],
+    let_env: dict[str, Any] | None,
+) -> tuple[str, dict[str, Any]]:
+    """Evaluate nested parenthesized ``(cond ? a : b)`` sub-expressions."""
+    values: dict[str, Any] = {}
+    i = 0
+    while i < len(expr):
+        ch = expr[i]
+        if ch in {'"', "'", "`"}:
+            quote = ch
+            i += 1
+            while i < len(expr):
+                if expr[i] == quote and (quote == "`" or expr[i - 1] != "\\"):
+                    break
+                i += 1
+            i += 1
+            continue
+        if ch == "(":
+            end = _matching_delimiter(expr, i, "(", ")")
+            inner = expr[i + 1 : end]
+            if _split_top_level_ternary(inner) is not None:
+                token = f"_ternary_{len(values)}"
+                values[token] = _eval_expr(inner, env, bind_vars, let_env)
+                if i > 0 and (expr[i - 1].isalnum() or expr[i - 1] == "_"):
+                    # Keep call parentheses, e.g. DOCUMENT(cond ? a : b) -> DOCUMENT(_ternary_0).
+                    expr = f"{expr[: i + 1]}{token}{expr[end:]}"
+                    i = i + 1 + len(token) + 1
+                else:
+                    expr = f"{expr[:i]}{token}{expr[end + 1 :]}"
+                    i += len(token)
+                continue
+        i += 1
+    return expr, values
+
+
 def _eval_expr(
     expr: str,
     env: dict[str, dict[str, Any]],
@@ -761,6 +808,23 @@ def _eval_expr(
         branch = when_true if _eval_expr(condition, env, bind_vars, scoped_let) else when_false
         return _eval_expr(branch, env, bind_vars, scoped_let)
 
+    expr, nested_ternaries = _replace_parenthesized_ternaries(expr, env, bind_vars, scoped_let)
+    scoped_let.update(nested_ternaries)
+
+    stripped_obj = _strip_outer_parentheses(expr)
+    if (
+        stripped_obj.startswith("{")
+        and stripped_obj.endswith("}")
+        and _matching_delimiter(stripped_obj, 0, "{", "}") == len(stripped_obj) - 1
+    ):
+        inner_obj = stripped_obj[1:-1].strip()
+        if not inner_obj:
+            return {}
+        return {
+            k: _eval_expr(v, env, bind_vars, scoped_let)
+            for k, v in (_object_pair(p) for p in _split_top_level_commas(inner_obj))
+        }
+
     namespace: dict[str, Any] = _NullDefault(_AQL_BUILTINS)
     for alias, doc in env.items():
         # Register the doc dict under its bare alias so HAS(doc1, "attr")
@@ -790,7 +854,7 @@ def _eval_expr(
     py = _DOC_ATTR_RE.sub(_bare_attr, py)
     py = _BIND_RE.sub(lambda m: m.group(1), py)
     py = py.replace("&&", " and ").replace("||", " or ")
-    py = re.sub(r"!(?=\()", " not ", py)
+    py = re.sub(r"!(?=[(\w])", " not ", py)
     # AQL membership operators (uppercase keywords) → Python's. Emitted
     # by the fan-out membership filter (``@v IN attr`` / value joins)
     # and the variable-predicate system-attribute skip (``k NOT IN @s``).
@@ -1410,10 +1474,19 @@ def run_aql_subset(
         offset, count = limit
         rows = rows[offset : offset + count]
     if return_distinct:
-        seen: set[tuple] = set()
+        def _freeze(val: Any) -> Any:
+            if isinstance(val, dict):
+                return ("dict", tuple((k, _freeze(v)) for k, v in sorted(val.items())))
+            if isinstance(val, list):
+                return ("list", tuple(_freeze(v) for v in val))
+            if isinstance(val, bool):
+                return ("bool", val)
+            return val
+
+        seen: set[Any] = set()
         deduped: list[dict[str, Any]] = []
         for r in rows:
-            dedup_key = tuple(sorted(r.items()))
+            dedup_key = _freeze(r)
             if dedup_key not in seen:
                 seen.add(dedup_key)
                 deduped.append(r)

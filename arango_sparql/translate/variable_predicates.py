@@ -31,6 +31,7 @@ from rdflib import Literal, URIRef, Variable
 
 from ..errors import AqlEmitError, UnsupportedSparqlError
 from .builder import attribute_ref, subject_ref, triple_object_is_iri, triple_object_ref
+from .terms import TAG_URI, StaticTerm, StoredUntypedTerm, rpt_object_term_spec
 
 if TYPE_CHECKING:
     from .builder import AqlQueryBuilder
@@ -179,20 +180,28 @@ def _emit_rpt_branch(
         raise AqlEmitError(f"RPT variable-predicate triple references unbound subject ?{subject}")
     new_subj_expr = attribute_ref(triples_alias, rpt_class.subject_column)
     if subj_expr != new_subj_expr:
-        visitor.builder.filter_raw(f"{new_subj_expr} == {subj_expr}")
+        visitor._join_var_expr(str(subject), new_subj_expr, StaticTerm(TAG_URI, stored=True))  # noqa: SLF001
     # ``?p`` binds to the predicate column — no FILTER; we want
     # EVERY predicate on this subject.
-    visitor._record_var_expr(predicate, attribute_ref(triples_alias, rpt_class.predicate_column))
+    visitor._record_var_expr(
+        predicate,
+        attribute_ref(triples_alias, rpt_class.predicate_column),
+        spec=StaticTerm(TAG_URI, stored=True),
+    )
     # ``?o`` follows the same NOT_NULL shape as
     # _emit_rpt_property_triple's Variable branch.
     coalesce_expr = triple_object_ref(triples_alias, rpt_class)
     if isinstance(obj, Variable):
         o_name = str(obj)
+        obj_spec = rpt_object_term_spec(
+            predicate, triples_alias, rpt_class, visitor.resolver.ontology, visitor.builder
+        )
         existing = visitor.state.var_to_expr.get(o_name)
         if existing is None:
             visitor.state.var_to_expr[o_name] = coalesce_expr
+            visitor._set_var_term(o_name, obj_spec)  # noqa: SLF001
         elif existing != coalesce_expr:
-            visitor.builder.filter_raw(f"{coalesce_expr} == {existing}")
+            visitor._join_var_expr(o_name, coalesce_expr, obj_spec)  # noqa: SLF001
         return
     if isinstance(obj, URIRef):
         uri_bind = visitor.builder.bind(str(obj), hint="obj")
@@ -274,13 +283,15 @@ def _emit_attributes_branch(
         pred_alias = visitor.builder.fresh_alias(prefix="p")
         visitor.builder.let(pred_alias, f"{map_bind}[{key_alias}]")
         visitor.builder.filter_raw(f"{pred_alias} != null")
-        visitor._record_var_expr(predicate, pred_alias)
+        visitor._record_var_expr(predicate, pred_alias, spec=StaticTerm(TAG_URI, stored=True))
+        obj_spec = StoredUntypedTerm(allow_iri=False)
     else:
         # ``?p`` binds to the iteration key. CARVE-OUT: this is the
         # attribute NAME (a string), not the predicate IRI — reached
         # only when the ontology declares no datatype properties at
         # all. See the module docstring and PRD §6.6 row.
-        visitor._record_var_expr(predicate, key_alias)
+        visitor._record_var_expr(predicate, key_alias, spec=StoredUntypedTerm(allow_iri=True))
+        obj_spec = StoredUntypedTerm(allow_iri=True)
     # ``?o`` binds to the attribute value at this key. Same
     # var_to_expr-aware logic the visitor's Case 2 object
     # branch uses, so a ``?o`` that's also bound by another
@@ -299,12 +310,15 @@ def _emit_attributes_branch(
             if visitor.resolver.fan_out_list_values or lists is not None:
                 value_alias = visitor.builder.fresh_alias(prefix="lv")
                 visitor.builder.for_inline(value_alias, _value_source(visitor, value_expr, lists))
-                visitor._record_var_expr(obj, value_alias)
+                visitor._record_var_expr(obj, value_alias, spec=obj_spec)
             else:
-                visitor._record_var_expr(obj, value_expr)
+                visitor._record_var_expr(obj, value_expr, spec=obj_spec)
         elif existing != value_expr:
             lists = _list_test(visitor, visitor.builder, key_alias)
-            visitor.builder.filter_raw(_value_match(visitor, value_expr, existing, lists))
+            val_match = _value_match(visitor, value_expr, existing, lists)
+            visitor._join_var_expr(  # noqa: SLF001
+                o_name, value_expr, obj_spec, value_match=val_match, scalar_val=existing
+            )
         return
     if isinstance(obj, (Literal, URIRef)):
         from .visitor import _term_to_python

@@ -834,7 +834,10 @@ def _execute_protocol_query(request: Request, query: str) -> Response:
     # ``CrossTenantJoinError`` from the visitor — caught below.
     tenant_id = resolve_tenant_id(request)
     try:
-        transpiled = _translate(query, resolver=resolver, tenant_id=tenant_id)
+        # Protocol clients need authoritative RDF term kinds (#233 Part 2).
+        transpiled = _translate(
+            query, resolver=resolver, tenant_id=tenant_id, include_term_metadata=True
+        )
         if transpiled.schema_warnings:
             # A protocol client gets only the count header: log what they were.
             logger.info(

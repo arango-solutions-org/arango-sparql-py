@@ -21,13 +21,11 @@ list (:data:`negotiate.CONSTRUCT_PRIORITY`) but currently surfaces
 Value typing
 ------------------------------------------------------------
 
-The AQL rows that ``/execute`` returns are weakly typed dicts —
-``{"x": "http://example/Alice", "y": 42}`` — because the translation
-layer doesn't carry RDF type metadata across the AQL boundary. The
-W3C wire formats require us to declare each value as one of ``uri``,
-``literal``, ``bnode``, or typed-literal, so :func:`_classify_value`
-performs best-effort type inference matching the legacy
-``arango-sparql`` Foxx service:
+When the translator was invoked with ``include_term_metadata=True``
+(the ``/sparql`` protocol path), each AQL row carries a ``$terms``
+sidecar of canonical RDF term tags. :func:`_classify_value` prefers
+those authoritative tags and falls back to the legacy heuristic for
+rows without metadata (``/execute``, CDF, older goldens):
 
 * ``None``                    → unbound (omitted from the binding map)
 * ``bool``                    → typed literal ``xsd:boolean``
@@ -37,9 +35,10 @@ performs best-effort type inference matching the legacy
 * ``str`` matching IRI shape  → ``uri``
 * anything else as a fallback → plain literal (``str(value)``)
 
-This is intentionally lossy — operators who need round-trip type
-fidelity will use the ``/execute`` JSON envelope, not the W3C
-wire formats.
+CSV stays lexical-only (W3C CSV has no type column). JSON preserves
+``"type": "typed-literal"`` for typed literals (legacy Foxx / Jena
+compatibility); XML uses ``literal datatype="…"``; TSV emits
+N-Triples short form including ``@lang`` and ``^^<datatype>``.
 """
 
 from __future__ import annotations
@@ -52,6 +51,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from ...iri_shape import looks_like_iri as _looks_like_iri
+from ...translate.terms import TERM_METADATA_KEY, decode_term_tag, split_term_row
 
 __all__ = [
     "render_ask",
@@ -89,29 +89,45 @@ _XSD_DOUBLE = "http://www.w3.org/2001/XMLSchema#double"
 _XSD_BOOLEAN = "http://www.w3.org/2001/XMLSchema#boolean"
 
 
-def _classify_value(value: Any) -> tuple[str, str, str | None]:
-    """Return ``(rdf_kind, lex_form, datatype)`` for *value*.
+def _classify_value(value: Any, tag: str | None = None) -> tuple[str, str, str | None, str | None]:
+    """Return ``(rdf_kind, lex_form, datatype, lang)`` for *value*.
 
-    ``rdf_kind`` is one of ``uri`` / ``literal`` / ``typed-literal``.
-    ``lex_form`` is the string the wire format will emit verbatim.
-    ``datatype`` is the IRI of the XSD datatype for ``typed-literal``
-    bindings, ``None`` otherwise.
+    ``rdf_kind`` is one of ``uri`` / ``bnode`` / ``literal`` /
+    ``typed-literal``. ``lex_form`` is the string the wire format will
+    emit verbatim. ``datatype`` / ``lang`` are set when known.
+
+    When *tag* is a canonical RDF term tag from the ``$terms`` sidecar,
+    it is authoritative and the JSON/Python type of *value* is used
+    only for the lexical form. Otherwise the legacy heuristic applies.
 
     ``None`` values are *not* expected to reach this function — the
     caller filters them out at the binding-row level so the W3C
     "no binding entry for an unbound variable" rule is honoured.
     """
 
+    if tag is not None:
+        decoded = decode_term_tag(tag)
+        lex = _lexical_form(value)
+        if decoded.kind == "uri":
+            return "uri", lex, None, None
+        if decoded.kind == "bnode":
+            return "bnode", lex.removeprefix("_:"), None, None
+        if decoded.lang is not None:
+            return "literal", lex, None, decoded.lang
+        if decoded.datatype is not None:
+            return "typed-literal", lex, decoded.datatype, None
+        return "literal", lex, None, None
+
     if isinstance(value, bool):
         # ``bool`` *must* precede ``int`` because ``isinstance(True, int)``
         # is ``True`` in Python — order matters here.
-        return "typed-literal", "true" if value else "false", _XSD_BOOLEAN
+        return "typed-literal", "true" if value else "false", _XSD_BOOLEAN, None
     if isinstance(value, int):
-        return "typed-literal", str(value), _XSD_INTEGER
+        return "typed-literal", str(value), _XSD_INTEGER, None
     if isinstance(value, float):
         # ``repr`` keeps round-tripping precision; the W3C grammar
         # accepts any xsd:double lexical form so this is safe.
-        return "typed-literal", repr(value), _XSD_DOUBLE
+        return "typed-literal", repr(value), _XSD_DOUBLE, None
     if isinstance(value, Mapping):
         # ArangoDB document — prefer ``_id`` (collection-qualified)
         # over ``_key`` (collection-relative) so the IRI is unique
@@ -119,16 +135,35 @@ def _classify_value(value: Any) -> tuple[str, str, str | None]:
         # an inline RETURN of a sub-object), fall back to a JSON
         # serialisation so the data isn't silently dropped.
         if "_id" in value and isinstance(value["_id"], str):
-            return "uri", value["_id"], None
-        return "literal", json.dumps(value, default=str, sort_keys=True), None
+            return "uri", value["_id"], None, None
+        return "literal", json.dumps(value, default=str, sort_keys=True), None, None
     if isinstance(value, str):
+        if value.startswith("_:"):
+            return "bnode", value[2:], None, None
         if _looks_like_iri(value):
-            return "uri", value, None
-        return "literal", value, None
+            return "uri", value, None, None
+        return "literal", value, None, None
     # Lists / tuples / arbitrary objects — JSON-encode so we don't
     # crash on structured AQL return shapes, but mark them as plain
     # literals (the operator gets to see *something*).
-    return "literal", json.dumps(value, default=str, sort_keys=True), None
+    return "literal", json.dumps(value, default=str, sort_keys=True), None, None
+
+
+def _lexical_form(value: Any) -> str:
+    """String form of *value* for wire formats when a term tag is authoritative."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float):
+        return repr(value)
+    if isinstance(value, Mapping):
+        if "_id" in value and isinstance(value["_id"], str):
+            return value["_id"]
+        return json.dumps(value, default=str, sort_keys=True)
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    return str(value)
 
 
 # ---------------------------------------------------------------------------
@@ -149,19 +184,26 @@ def _resolve_vars(
        empty — important for spec-compliant clients that *expect*
        a head even on a zero-row result).
     2. Otherwise the union of keys across all binding rows,
-       preserving first-seen order.
+       preserving first-seen order. The ``$terms`` sidecar is never
+       a SPARQL variable (#233).
     """
 
     if explicit_vars is not None:
-        return list(explicit_vars)
+        return [v for v in explicit_vars if v != TERM_METADATA_KEY]
     out: list[str] = []
     seen: set[str] = set()
     for row in bindings:
-        for key in row:
+        values, _ = split_term_row(row)
+        for key in values:
             if key not in seen:
                 seen.add(key)
                 out.append(key)
     return out
+
+
+def _row_values_and_tags(row: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, str | None]]:
+    """Split a projected row into plain values and optional term tags."""
+    return split_term_row(row)
 
 
 # ---------------------------------------------------------------------------
@@ -174,17 +216,20 @@ def _bindings_json(
 ) -> list[dict[str, dict[str, str]]]:
     out: list[dict[str, dict[str, str]]] = []
     for row in rows:
+        values, tags = _row_values_and_tags(row)
         binding: dict[str, dict[str, str]] = {}
         for var in vars_list:
-            if var not in row:
+            if var not in values:
                 continue
-            value = row[var]
+            value = values[var]
             if value is None:
                 continue
-            kind, lex, datatype = _classify_value(value)
+            kind, lex, datatype, lang = _classify_value(value, tags.get(var))
             entry: dict[str, str] = {"type": kind, "value": lex}
             if datatype is not None:
                 entry["datatype"] = datatype
+            if lang is not None:
+                entry["xml:lang"] = lang
             binding[var] = entry
         out.append(binding)
     return out
@@ -241,24 +286,29 @@ def _render_xml_select(rows: list[Mapping[str, Any]], vars_list: list[str]) -> s
     parts.append("  </head>\n")
     parts.append("  <results>\n")
     for row in rows:
+        values, tags = _row_values_and_tags(row)
         parts.append("    <result>\n")
         for var in vars_list:
-            if var not in row:
+            if var not in values:
                 continue
-            value = row[var]
+            value = values[var]
             if value is None:
                 continue
-            kind, lex, datatype = _classify_value(value)
+            kind, lex, datatype, lang = _classify_value(value, tags.get(var))
             attr = f' name="{_xml_attr(var)}"'
             parts.append(f"      <binding{attr}>")
             if kind == "uri":
                 parts.append(f"<uri>{_xml_text(lex)}</uri>")
+            elif kind == "bnode":
+                parts.append(f"<bnode>{_xml_text(lex)}</bnode>")
             elif kind == "typed-literal":
                 # The W3C SPARQL XML format §3.4 says the datatype
                 # IRI goes on the ``literal`` element as a
                 # ``datatype`` attribute — ``typed-literal`` was
                 # the 2008 spec name and is no longer emitted.
                 parts.append(f'<literal datatype="{_xml_attr(datatype or "")}">{_xml_text(lex)}</literal>')
+            elif lang is not None:
+                parts.append(f'<literal xml:lang="{_xml_attr(lang)}">{_xml_text(lex)}</literal>')
             else:
                 parts.append(f"<literal>{_xml_text(lex)}</literal>")
             parts.append("</binding>\n")
@@ -297,13 +347,15 @@ def _render_csv_select(rows: list[Mapping[str, Any]], vars_list: list[str]) -> s
     writer = csv.writer(buf, quoting=csv.QUOTE_MINIMAL, lineterminator="\r\n")
     writer.writerow(vars_list)
     for row in rows:
+        values, tags = _row_values_and_tags(row)
         out_row: list[str] = []
         for var in vars_list:
-            value = row.get(var)
+            value = values.get(var)
             if value is None:
                 out_row.append("")
                 continue
-            _, lex, _ = _classify_value(value)
+            # CSV is lexical-only (W3C CSV/TSV §2): tags inform nothing here.
+            _, lex, _, _ = _classify_value(value, tags.get(var))
             out_row.append(lex)
         writer.writerow(out_row)
     return buf.getvalue()
@@ -347,14 +399,18 @@ def _nt_literal(value: str) -> str:
     return "".join(_NT_ESCAPE.get(ch, ch) for ch in value)
 
 
-def _tsv_cell(value: Any) -> str:
+def _tsv_cell(value: Any, tag: str | None = None) -> str:
     if value is None:
         return ""
-    kind, lex, datatype = _classify_value(value)
+    kind, lex, datatype, lang = _classify_value(value, tag)
     if kind == "uri":
         return f"<{lex}>"
+    if kind == "bnode":
+        return f"_:{lex}"
     if kind == "typed-literal":
         return f'"{_nt_literal(lex)}"^^<{datatype}>'
+    if lang is not None:
+        return f'"{_nt_literal(lex)}"@{lang}'
     return f'"{_nt_literal(lex)}"'
 
 
@@ -362,7 +418,8 @@ def _render_tsv_select(rows: list[Mapping[str, Any]], vars_list: list[str]) -> s
     lines: list[str] = []
     lines.append("\t".join(f"?{v}" for v in vars_list))
     for row in rows:
-        lines.append("\t".join(_tsv_cell(row.get(v)) for v in vars_list))
+        values, tags = _row_values_and_tags(row)
+        lines.append("\t".join(_tsv_cell(values.get(v), tags.get(v)) for v in vars_list))
     return "\n".join(lines) + "\n"
 
 

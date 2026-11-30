@@ -388,3 +388,76 @@ def test_render_select_accepts_generator() -> None:
     body = render_select("application/sparql-results+json", _generator_rows())
     payload = json.loads(body)
     assert len(payload["results"]["bindings"]) == 2
+
+
+# ---------------------------------------------------------------------------
+# Authoritative ``$terms`` sidecar (#233 Part 2)
+# ---------------------------------------------------------------------------
+
+
+def test_json_select_uses_term_metadata_for_language_and_datatype() -> None:
+    """When ``$terms`` is present, tags override the JSON-type heuristic."""
+    body = render_select(
+        "application/sparql-results+json",
+        [
+            {
+                "n": "Alice",
+                "a": 30,
+                "s": "http://ex.org/Alice",
+                "$terms": {
+                    "n": "lang:en",
+                    "a": "lit:http://www.w3.org/2001/XMLSchema#integer",
+                    "s": "lit:http://www.w3.org/2001/XMLSchema#string",
+                },
+            }
+        ],
+    )
+    payload = json.loads(body)
+    assert payload["head"]["vars"] == ["n", "a", "s"]
+    binding = payload["results"]["bindings"][0]
+    assert binding["n"] == {"type": "literal", "value": "Alice", "xml:lang": "en"}
+    assert binding["a"]["type"] == "typed-literal"
+    assert binding["a"]["datatype"].endswith("#integer")
+    # Authoritative string tag keeps an IRI-shaped lexical form as a literal.
+    assert binding["s"] == {"type": "literal", "value": "http://ex.org/Alice"}
+
+
+def test_tsv_select_emits_lang_and_datatype_from_term_metadata() -> None:
+    body = render_select(
+        "text/tab-separated-values",
+        [
+            {
+                "n": "Alice",
+                "a": 30,
+                "$terms": {
+                    "n": "lang:en",
+                    "a": "lit:http://www.w3.org/2001/XMLSchema#integer",
+                },
+            }
+        ],
+    )
+    lines = body.split("\n")
+    assert lines[0] == "?n\t?a"
+    assert lines[1] == '"Alice"@en\t"30"^^<http://www.w3.org/2001/XMLSchema#integer>'
+
+
+def test_xml_select_emits_lang_from_term_metadata() -> None:
+    body = render_select(
+        "application/sparql-results+xml",
+        [{"n": "Alice", "$terms": {"n": "lang:en"}}],
+    )
+    root = ET.fromstring(body)
+    literal = root.find(f"{{{_NS}}}results/{{{_NS}}}result/{{{_NS}}}binding/{{{_NS}}}literal")
+    assert literal is not None
+    assert literal.text == "Alice"
+    assert literal.attrib["{http://www.w3.org/XML/1998/namespace}lang"] == "en"
+
+
+def test_csv_select_stays_lexical_with_term_metadata() -> None:
+    body = render_select(
+        "text/csv",
+        [{"n": "Alice", "$terms": {"n": "lang:en"}}],
+    )
+    lines = body.split("\r\n")
+    assert lines[0] == "n"
+    assert lines[1] == "Alice"

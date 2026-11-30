@@ -6,10 +6,10 @@ which store the same facts under their own collection names.
 
 SPARQL joins compare RDF terms: ``30`` and ``30.0`` are different terms,
 ``"A"@en`` is not ``"A"``, and the string ``"http://ex.org/a"`` is not the IRI
-``<http://ex.org/a>``. The translator compares AQL values, which lose those
-differences, so such a join is refused (``translate/term_joins.py``). Each
-refused case records the subjects of pyoxigraph's answer, which comparing AQL
-values would not give.
+``<http://ex.org/a>``. Part 2 of #233 carries RDF term tags through the join
+(``translate/terms.py``), so most such pairs are answered accurately; the
+remaining undecidable ones are refused by ``translate/term_joins.py``. Each
+refused case records the subjects of pyoxigraph's answer.
 """
 
 from __future__ import annotations
@@ -22,9 +22,18 @@ import rdflib
 EX = "http://ex.org/"
 XSD = "http://www.w3.org/2001/XMLSchema#"
 
-#: ``score`` is declared xsd:decimal, ``rating`` is xsd:double, ``born`` is xsd:date.
+#: ``score`` is declared xsd:decimal, ``rating`` is xsd:double, ``born`` is xsd:date,
+#: ``created`` is xsd:dateTime.
 PEOPLE: dict[str, dict[str, Any]] = {
-    "a": {"name": "A", "age": 30, "score": "2.5", "rating": "2.5", "born": "2000-01-01", "knows": ["b", "c"]},
+    "a": {
+        "name": "A",
+        "age": 30,
+        "score": "2.5",
+        "rating": "2.5",
+        "born": "2000-01-01",
+        "created": "2000-01-01T00:00:00Z",
+        "knows": ["b", "c"],
+    },
     "b": {"name": "B", "age": 40, "knows": ["c"]},
     "c": {"name": "C", "age": 20},
     "d": {"name": "D", "age": 10, "score": "2.0", "rating": "2.0"},
@@ -45,6 +54,8 @@ def _data_ttl() -> str:
                 parts.append(f':rating "{v}"^^xsd:double')
             elif p == "born":
                 parts.append(f':born "{v}"^^xsd:date')
+            elif p == "created":
+                parts.append(f':created "{v}"^^xsd:dateTime')
             else:
                 parts.append(f":{p} {v}" if isinstance(v, int) else f':{p} "{v}"')
         lines.append(" ; ".join(parts) + " .")
@@ -66,6 +77,7 @@ _DATATYPE = """
 :score a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:decimal ; phys:attributeName "score" .
 :rating a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:double ; phys:attributeName "rating" .
 :born a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:date ; phys:attributeName "born" .
+:created a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:dateTime ; phys:attributeName "created" .
 """
 
 
@@ -111,7 +123,7 @@ def triple_rows() -> list[dict[str, Any]]:
         row: dict[str, Any] = {"subject_uri": str(s), "predicate": str(p)}
         if isinstance(o, rdflib.URIRef):
             row["object_uri"] = str(o)
-        elif str(p) == EX + "born":
+        elif str(p) in (EX + "born", EX + "created"):
             row["object_value"] = str(o)
         else:
             value = o.toPython()
@@ -134,78 +146,104 @@ def knows_edges(collection: str, **extra: Any) -> list[dict[str, Any]]:
 
 
 #: (query, the subjects of pyoxigraph's answer, one per row, ``None`` where
-#: ``?s`` is unbound). Each was answered by AQL value before #233's refusal:
-#: a's age 30 matched 30.0, a's name "A" matched "A"@en, and so on.
+#: ``?s`` is unbound). Joins that carried term tags still cannot decide:
+#: same-datatype temporal literals with alternate lexical spellings (``Z`` vs
+#: ``+00:00``) and unknown computed terms (untyped ``AVG``).
 REFUSED = [
-    pytest.param("SELECT ?s ?a WHERE { ?s :age ?a VALUES ?a { 30.0 } }", [], id="decimal_values"),
-    pytest.param("SELECT ?s ?a WHERE { ?s :age ?a VALUES ?a { 3.0e1 } }", [], id="double_values"),
-    pytest.param('SELECT ?s ?n WHERE { ?s :name ?n VALUES ?n { "A"@en } }', [], id="language_tagged_values"),
     pytest.param(
-        'SELECT ?s WHERE { ?s :name ?n VALUES ?s { "http://ex.org/a" } }', [], id="string_for_a_subject"
+        f'SELECT ?s WHERE {{ ?s :created ?t VALUES ?t {{ "2000-01-01T00:00:00+00:00"^^<{XSD}dateTime> }} }}',
+        ["a"],
+        id="datetime_alternate_tz_values",
     ),
-    pytest.param("SELECT ?s WHERE { ?s :name ?n VALUES ?n { <http://ex.org/A> } }", [], id="iri_for_a_name"),
+    pytest.param(
+        f'SELECT ?s WHERE {{ ?s :born ?b VALUES ?b {{ "2000-01-01Z"^^<{XSD}date> }} }}',
+        [],
+        id="zoned_date_values",
+    ),
+    pytest.param(
+        "SELECT ?s WHERE { { SELECT (AVG(?n) AS ?m) WHERE { ?p :name ?n } } ?s :score ?m }",
+        ["a", "d"],
+        id="untyped_avg_joined",
+    ),
+]
+
+#: Joins decided accurately by carried RDF term metadata (and by AQL value where
+#: equal values are equal terms): answered, matching pyoxigraph on every store.
+ANSWERED = [
+    # Formerly refused in part 1 (#245) — now answered accurately via carried term metadata!
+    pytest.param("SELECT ?s ?a WHERE { ?s :age ?a VALUES ?a { 30.0 } }", id="decimal_values"),
+    pytest.param("SELECT ?s ?a WHERE { ?s :age ?a VALUES ?a { 3.0e1 } }", id="double_values"),
+    pytest.param('SELECT ?s ?n WHERE { ?s :name ?n VALUES ?n { "A"@en } }', id="language_tagged_values"),
+    pytest.param(
+        'SELECT ?s WHERE { ?s :name ?n VALUES ?s { "http://ex.org/a" } }', id="string_for_a_subject"
+    ),
+    pytest.param("SELECT ?s WHERE { ?s :name ?n VALUES ?n { <http://ex.org/A> } }", id="iri_for_a_name"),
     pytest.param(
         "SELECT ?s ?y WHERE { { SELECT ?s (?x * 1.0 AS ?y) WHERE { ?s :age ?x } } ?t :age ?y }",
-        [],
         id="decimal_subselect_column",
     ),
     pytest.param(
         "SELECT ?s WHERE { { SELECT (AVG(?x) AS ?m) WHERE { ?p :age ?x } } ?s :age ?m }",
-        [],
         id="avg_joined",
     ),
     pytest.param(
         "SELECT ?s WHERE { ?s :age ?a FILTER NOT EXISTS { VALUES ?a { 30.0 } } }",
-        ["a", "b", "c", "d"],
         id="not_exists_values",
     ),
     pytest.param(
         "SELECT ?s ?a WHERE { ?s :age ?a MINUS { VALUES ?a { 30.0 UNDEF } } }",
-        ["a", "b", "c", "d"],
         id="minus_values_undef",
     ),
     pytest.param(
         "SELECT ?s ?a WHERE { VALUES ?a { 30.0 } OPTIONAL { ?s :age ?a } }",
-        [None],
         id="optional_on_values",
     ),
     # A decimal score of 2.0 is not the integer 2.
-    pytest.param("SELECT ?s WHERE { ?s :score ?v VALUES ?v { 2 } }", [], id="integer_for_a_decimal"),
+    pytest.param("SELECT ?s WHERE { ?s :score ?v VALUES ?v { 2 } }", id="integer_for_a_decimal"),
     pytest.param(
         'SELECT ?s ?k WHERE { ?s :name ?n BIND(STRLANG(?n, "en") AS ?k) ?t :name ?k }',
-        [],
         id="strlang_bind_joined",
     ),
-    # Review of #245: computed double vs stored decimal; EXISTS BIND reading outer integer.
     pytest.param(
         "SELECT ?s WHERE { ?p :rating ?d BIND(?d + 0 AS ?y) ?s :score ?y }",
-        [],
         id="double_bind_to_decimal",
     ),
     pytest.param(
         "SELECT ?s WHERE { { SELECT (MAX(?d) AS ?y) WHERE { ?p :rating ?d } } ?s :score ?y }",
-        [],
         id="double_max_to_decimal",
     ),
     pytest.param(
         "SELECT ?s WHERE { ?p :rating ?d BIND(?d / 1 AS ?y) ?s :score ?y }",
-        [],
         id="double_div_to_decimal",
     ),
     pytest.param(
         "SELECT ?s WHERE { { SELECT (AVG(?d) AS ?y) WHERE { ?p :rating ?d } } ?s :score ?y }",
-        [],
         id="double_avg_to_decimal",
     ),
     pytest.param(
         "SELECT ?s WHERE { ?s :age ?a FILTER EXISTS { BIND(?a AS ?x) VALUES ?x { 30.0 } } }",
-        [],
         id="exists_bind_outer_decimal",
     ),
-]
-
-#: Joins whose equal AQL values are equal terms: answered, as pyoxigraph does.
-ANSWERED = [
+    # New part-2 cases: heterogeneous VALUES, stored-vs-stored, UNION, GROUP BY, lang case.
+    pytest.param("SELECT ?s ?a WHERE { ?s :age ?a VALUES ?a { 30 30.0 3.0e1 } }", id="mixed_numeric_values"),
+    pytest.param(
+        'SELECT ?s ?n WHERE { ?s :name ?n VALUES ?n { "A" "A"@en <http://ex.org/A> } }',
+        id="mixed_string_lang_iri_values",
+    ),
+    pytest.param("SELECT ?s WHERE { ?s :score ?v . ?s :rating ?v }", id="stored_decimal_vs_stored_double"),
+    pytest.param(
+        "SELECT ?t WHERE { { { VALUES ?a { 30.0 } } UNION { ?s :age ?a } } ?t :age ?a }",
+        id="union_mixed_numeric_joined",
+    ),
+    pytest.param(
+        "SELECT (COUNT(?a) AS ?c) WHERE { VALUES ?a { 30 30.0 } } GROUP BY ?a",
+        id="group_by_heterogeneous_values",
+    ),
+    pytest.param(
+        'SELECT ?x WHERE { VALUES (?x ?l) { (:a "A"@en) (:b "A"@fr) } VALUES ?l { "A"@EN } }',
+        id="lang_case_insensitive_join",
+    ),
+    # Existing answered cases:
     pytest.param("SELECT ?s ?a WHERE { ?s :age ?a VALUES ?a { 30 40 } }", id="integer_values"),
     pytest.param(
         f'SELECT ?s ?a WHERE {{ ?s :age ?a VALUES ?a {{ "30"^^<{XSD}integer> }} }}',
@@ -221,7 +259,7 @@ ANSWERED = [
     ),
     pytest.param("SELECT ?s ?n WHERE { ?s :name ?n VALUES ?s { :a :c } }", id="iri_subject_values"),
     pytest.param("SELECT ?s ?x WHERE { ?s :knows ?x VALUES ?x { :c } }", id="iri_object_values"),
-    # ?v is not projected: how a decimal is rendered is #233's other half.
+    # ?v is not projected: how a decimal is rendered is tested in protocol/metadata tests.
     pytest.param("SELECT ?s WHERE { ?s :score ?v VALUES ?v { 2.5 2.00 } }", id="decimal_for_a_decimal"),
     pytest.param(
         f'SELECT ?s WHERE {{ ?s :born ?b VALUES ?b {{ "2000-01-01"^^<{XSD}date> }} }}',
@@ -264,7 +302,18 @@ ANSWERED = [
 
 #: Answered cases the in-memory AQL interpreter cannot run (a sub-select over
 #: a subquery, MINUS's hoisted probe): checked live only.
-LIVE_ONLY = frozenset({"integer_subselect_column", "minus_integer_values_undef"})
+LIVE_ONLY = frozenset(
+    {
+        "integer_subselect_column",
+        "decimal_subselect_column",
+        "avg_joined",
+        "double_max_to_decimal",
+        "double_avg_to_decimal",
+        "minus_integer_values_undef",
+        "minus_values_undef",
+        "group_by_heterogeneous_values",
+    }
+)
 
 
 def query(where: str) -> str:

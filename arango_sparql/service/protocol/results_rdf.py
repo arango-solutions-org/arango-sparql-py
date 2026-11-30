@@ -42,10 +42,11 @@ the negotiated media type.
 Value rehydration
 ------------------------------------------------------------
 
-The AQL row carries each component as a weakly-typed JSON scalar.
-:func:`_term_for_value` rehydrates each scalar into the appropriate
-rdflib term using a heuristic matching the legacy
-``arango-sparql`` Foxx service:
+When the translator ran with ``include_term_metadata=True``, each
+triple dict carries a ``$terms`` map of canonical tags for
+``subject`` / ``predicate`` / ``object``. :func:`_term_for_value`
+prefers those tags and otherwise falls back to the legacy heuristic
+matching the Foxx ``arango-sparql`` service:
 
 * ``None``                       → drop the whole triple (incomplete row)
 * ``bool``                       → typed literal ``xsd:boolean``
@@ -74,6 +75,7 @@ from typing import Any
 from rdflib import BNode, Graph, Literal, URIRef
 
 from ...iri_shape import looks_like_iri as _looks_like_iri
+from ...translate.terms import TERM_METADATA_KEY, decode_term_tag
 
 __all__ = [
     "render_construct",
@@ -114,7 +116,7 @@ _RDFLIB_FORMAT: dict[str, str] = {
 _BNODE_PREFIX = "_:"
 
 
-def _term_for_value(value: Any, *, predicate: bool = False) -> Any | None:
+def _term_for_value(value: Any, *, predicate: bool = False, tag: str | None = None) -> Any | None:
     """Rehydrate an AQL-row scalar into an rdflib term.
 
     Returns ``None`` if the value is itself ``None`` — the caller drops
@@ -127,10 +129,25 @@ def _term_for_value(value: Any, *, predicate: bool = False) -> Any | None:
     predicates into ``URIRef`` even when they don't pass the IRI
     heuristic (e.g. a CONSTRUCT template with a constant predicate that
     rdflib expanded into a plain prefixed name).
+
+    *tag*, when present, is an authoritative canonical RDF term tag from
+    the triple's ``$terms`` sidecar (#233).
     """
 
     if value is None:
         return None
+    if tag is not None:
+        decoded = decode_term_tag(tag)
+        if decoded.kind == "uri" or predicate:
+            return URIRef(str(value))
+        if decoded.kind == "bnode":
+            lex = str(value)
+            return BNode(lex[len(_BNODE_PREFIX) :] if lex.startswith(_BNODE_PREFIX) else lex or None)
+        if decoded.lang is not None:
+            return Literal(str(value), lang=decoded.lang)
+        if decoded.datatype is not None:
+            return Literal(str(value), datatype=URIRef(decoded.datatype))
+        return Literal(str(value))
     # Booleans before ints — ``isinstance(True, int)`` is True in Python.
     if isinstance(value, bool):
         return Literal(value)
@@ -200,9 +217,11 @@ def _rows_to_graph(rows: Iterable[Any]) -> Graph:
 
     g = Graph()
     for triple in _flatten_rows(rows):
-        s = _term_for_value(triple.get("subject"))
-        p = _term_for_value(triple.get("predicate"), predicate=True)
-        o = _term_for_value(triple.get("object"))
+        tags = triple.get(TERM_METADATA_KEY)
+        tag_map = tags if isinstance(tags, Mapping) else {}
+        s = _term_for_value(triple.get("subject"), tag=tag_map.get("subject"))
+        p = _term_for_value(triple.get("predicate"), predicate=True, tag=tag_map.get("predicate"))
+        o = _term_for_value(triple.get("object"), tag=tag_map.get("object"))
         if s is None or p is None or o is None:
             continue
         # rdflib requires the predicate to be a URIRef; if our

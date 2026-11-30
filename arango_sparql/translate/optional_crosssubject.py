@@ -52,6 +52,19 @@ from ..errors import UnsupportedSparqlError
 from .builder import attribute_ref, indent_aql, triple_object_ref
 from .mixed_store import route_subject
 from .resolver import ResolvedClass
+from .terms import (
+    TAG_URI,
+    DynamicTerm,
+    StaticTerm,
+    StoredRptObjectTerm,
+    StoredUntypedTerm,
+    TermSpec,
+    coalesce_term_spec,
+    is_dynamic_term,
+    rpt_object_term_spec,
+    same_term_filter,
+    term_tag_aql,
+)
 
 if TYPE_CHECKING:
     from .visitor import AlgebraVisitor
@@ -151,15 +164,33 @@ def emit_rpt_cross_subject_optional(visitor: AlgebraVisitor, triple: tuple[Any, 
     # joins every triple and the subject takes the triple's (#190), as a
     # VALUES join does (``_bind_outer_scope``, 4184932).
     subject_open = str(subject) in visitor.state.maybe_unbound
+    subj_spec = StaticTerm(TAG_URI, stored=True)
     if subject_open:
+        subj_match = visitor._term_aware_match(  # noqa: SLF001
+            child,
+            str(subject),
+            subject_value_expr,
+            subject_column,
+            subj_spec,
+            lambda row: f"{attribute_ref(row, rpt_class.subject_column)} == {subject_value_expr}",
+            scalar_val=subject_value_expr,
+        )
         visitor._emit_unbound_join(
             subject_value_expr,
-            lambda row: f"{attribute_ref(row, rpt_class.subject_column)} == {subject_value_expr}",
+            subj_match,
             alias=triples_alias,
             builder=child,
         )
     else:
-        child.filter_raw(f"{subject_column} == {subject_value_expr}")
+        child.filter_raw(
+            same_term_filter(
+                child,
+                subject_column,
+                subj_spec,
+                subject_value_expr,
+                visitor.state.var_to_term.get(str(subject)),
+            )
+        )
     # Inside a GRAPH scope only that graph's triples match, as for every
     # other read of the table (``_open_collection``); this scan read every
     # graph's, so an OPTIONAL under ``GRAPH ?g`` bound values stored in the
@@ -183,8 +214,10 @@ def emit_rpt_cross_subject_optional(visitor: AlgebraVisitor, triple: tuple[Any, 
     # variable, plus the object). Fields are positional (``f0``, ``f1``)
     # so the downstream binding doesn't depend on SPARQL var names.
     new_bindings: list[tuple[str, str]] = []  # (sparql_var, source_expr)
+    binding_specs: dict[str, TermSpec] = {}
     if isinstance(predicate, Variable):
         new_bindings.append((str(predicate), attribute_ref(triples_alias, rpt_class.predicate_column)))
+        binding_specs[str(predicate)] = StaticTerm(TAG_URI, stored=True)
     elif isinstance(predicate, URIRef):
         visitor._refuse_generated_iri_on_triples(predicate, rpt_class.collection, role="predicate")
         pred_bind = child.bind(str(predicate), hint="pred")
@@ -192,14 +225,19 @@ def emit_rpt_cross_subject_optional(visitor: AlgebraVisitor, triple: tuple[Any, 
     else:
         raise UnsupportedSparqlError("cross-subject OPTIONAL predicate must be a variable or an IRI")
     object_expr = triple_object_ref(triples_alias, rpt_class)
+    obj_spec = rpt_object_term_spec(predicate, triples_alias, rpt_class, visitor.resolver.ontology, child)
     new_bindings.append((str(obj), object_expr))
+    binding_specs[str(obj)] = obj_spec
     # A variable an earlier OPTIONAL can leave unbound joins any value here
     # too (§18.3, #193), and keeps its own where it is bound.
     open_bindings: dict[str, str] = {}
     for var_name, source in new_bindings:
         if var_name in visitor.state.maybe_unbound and var_name != str(subject):
             existing = visitor.state.var_to_expr[var_name]
-            visitor._emit_unbound_join(existing, f"{source} == {existing}", builder=child)
+            eq_cond = same_term_filter(
+                child, source, binding_specs.get(var_name), existing, visitor.state.var_to_term.get(var_name)
+            )
+            visitor._emit_unbound_join(existing, eq_cond, builder=child)
             open_bindings[var_name] = existing
             continue
         if var_name in visitor.state.var_to_expr:
@@ -216,9 +254,17 @@ def emit_rpt_cross_subject_optional(visitor: AlgebraVisitor, triple: tuple[Any, 
     # takes the triple's subject where the outer one is missing.
     projected = [*new_bindings, (str(subject), subject_column)] if subject_open else new_bindings
     field_names = [f"f{i}" for i in range(len(projected))]
-    projection = ", ".join(
+    proj_parts = [
         f"{field}: {source}" for field, (_, source) in zip(field_names, projected, strict=False)
-    )
+    ]
+    dynamic_tag_fields: dict[str, str] = {}
+    for i, (var_name, source) in enumerate(projected):
+        spec = subj_spec if var_name == str(subject) else binding_specs.get(var_name)
+        if is_dynamic_term(spec):
+            tfield = f"ft{i}"
+            proj_parts.append(f"{tfield}: {term_tag_aql(child, source, spec, null_guard=True)}")
+            dynamic_tag_fields[var_name] = tfield
+    projection = ", ".join(proj_parts)
     child.return_scalar("{" + projection + "}")
 
     inner_aql = visitor.builder.absorb_child(child)
@@ -232,15 +278,37 @@ def emit_rpt_cross_subject_optional(visitor: AlgebraVisitor, triple: tuple[Any, 
     # survives. Multiple matches fan out — correct multiset OPTIONAL.
     visitor.builder.for_inline(row_alias, f"(LENGTH({opt_alias}) > 0 ? {opt_alias} : [null])")
     for field, (var_name, _source) in zip(field_names, projected, strict=False):
+        raw_spec = subj_spec if var_name == str(subject) else binding_specs.get(var_name)
+        row_spec: TermSpec | None = (
+            DynamicTerm(f"{row_alias}.{dynamic_tag_fields[var_name]}")
+            if var_name in dynamic_tag_fields
+            else (StoredUntypedTerm(allow_iri=True) if isinstance(raw_spec, StoredRptObjectTerm) else raw_spec)
+        )
         if var_name == str(subject):
             # Bound outside: unchanged (the FILTER held it equal). Unbound:
             # the matched triple's subject, or still unbound on the pad row.
+            prev_spec = visitor.state.var_to_term.get(var_name)
             visitor.state.var_to_expr[var_name] = f"NOT_NULL({subject_value_expr}, {row_alias}.{field})"
+            visitor._set_var_term(  # noqa: SLF001
+                var_name,
+                coalesce_term_spec(
+                    visitor.builder, subject_value_expr, prev_spec, f"{row_alias}.{field}", row_spec
+                ),
+            )
             continue
         if var_name in open_bindings:
             # Its own value where bound; the triple's where not; still
             # unbound on the pad row only if it was unbound before.
-            visitor.state.var_to_expr[var_name] = f"NOT_NULL({open_bindings[var_name]}, {row_alias}.{field})"
+            prev_expr = open_bindings[var_name]
+            prev_spec = visitor.state.var_to_term.get(var_name)
+            visitor.state.var_to_expr[var_name] = f"NOT_NULL({prev_expr}, {row_alias}.{field})"
+            visitor._set_var_term(  # noqa: SLF001
+                var_name,
+                coalesce_term_spec(
+                    visitor.builder, prev_expr, prev_spec, f"{row_alias}.{field}", row_spec
+                ),
+            )
             continue
         visitor.state.var_to_expr[var_name] = f"{row_alias}.{field}"
+        visitor._set_var_term(var_name, row_spec)  # noqa: SLF001
         visitor.state.maybe_unbound.add(var_name)

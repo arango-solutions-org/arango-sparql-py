@@ -344,6 +344,7 @@ class AqlQueryBuilder:
     _bind_counter: int = 0
     _coll_counter: int = 0
     _coll_bind_by_name: dict[str, str] = field(default_factory=dict)
+    _const_bind_by_key: dict[tuple[type, Any], str] = field(default_factory=dict)
     _bind_vars: dict[str, Any] = field(default_factory=dict)
     _body_clauses: list[_Clause] = field(default_factory=list)
     """FOR / FILTER / LET / RAW clauses, in the order the visitor adds them."""
@@ -409,6 +410,21 @@ class AqlQueryBuilder:
         name = f"_p{self._bind_counter}{suffix}"
         self._bind_vars[name] = value
         return f"@{name}"
+
+    def bind_const(self, value: Any, *, hint: str | None = None) -> str:
+        """Register an immutable scalar constant once per builder and reuse its placeholder.
+
+        Used for repeated RDF term-tag strings and helper patterns so the
+        emitted AQL stays compact while still keeping every literal out of
+        inline AQL strings.
+        """
+        key = (type(value), value)
+        cached = self._const_bind_by_key.get(key)
+        if cached is not None:
+            return cached
+        placeholder = self.bind(value, hint=hint)
+        self._const_bind_by_key[key] = placeholder
+        return placeholder
 
     def bind_collection(self, collection_name: str) -> str:
         """Register a collection name as a ``@@coll`` bind variable.
@@ -967,6 +983,7 @@ class AqlQueryBuilder:
         child._bind_counter = self._bind_counter
         child._alias_counter = self._alias_counter
         child._coll_counter = self._coll_counter
+        child._const_bind_by_key = dict(self._const_bind_by_key)
         return child
 
     def absorb_child(self, child: AqlQueryBuilder) -> str:
@@ -1011,6 +1028,8 @@ class AqlQueryBuilder:
         self._bind_counter = max(self._bind_counter, child._bind_counter)
         self._alias_counter = max(self._alias_counter, child._alias_counter)
         self._coll_counter = max(self._coll_counter, child._coll_counter)
+        for key, placeholder in child._const_bind_by_key.items():
+            self._const_bind_by_key.setdefault(key, placeholder)
         return inner_aql
 
     def for_union(
@@ -1337,6 +1356,9 @@ class AqlQueryBuilder:
     def return_triples(
         self,
         triple_exprs: list[tuple[str, str, str]],
+        *,
+        triple_terms: list[tuple[str, str, str]] | None = None,
+        terms_key: str | None = None,
     ) -> AqlQueryBuilder:
         """Emit ``RETURN [ {subject: …, predicate: …, object: …}, … ]``.
 
@@ -1352,13 +1374,28 @@ class AqlQueryBuilder:
         of template triples. The RDF renderer dedupes via rdflib's
         ``Graph.add`` set semantics so duplicate triples collapse the
         way RDF set semantics require.
+
+        When *triple_terms* and *terms_key* are supplied, each emitted
+        triple dict carries a sidecar metadata map under ``object_key(terms_key)``
+        so the RDF serialiser can reconstruct exact ``URIRef`` / ``BNode`` /
+        typed-or-language ``Literal`` terms without heuristic guessing.
         """
 
         if self._return_clause is not None:
             raise AqlEmitError("RETURN already emitted; only one RETURN per query")
         if not triple_exprs:
             raise AqlEmitError("return_triples requires at least one triple template entry")
-        items = ", ".join(f"{{subject: {s}, predicate: {p}, object: {o}}}" for s, p, o in triple_exprs)
+        if triple_terms is not None:
+            if terms_key is None or len(triple_terms) != len(triple_exprs):
+                raise AqlEmitError("triple_terms requires a matching terms_key and length")
+            tkey = object_key(terms_key)
+            items = ", ".join(
+                f"{{subject: {s}, predicate: {p}, object: {o}, "
+                f"{tkey}: {{subject: {st}, predicate: {pt}, object: {ot}}}}}"
+                for (s, p, o), (st, pt, ot) in zip(triple_exprs, triple_terms, strict=True)
+            )
+        else:
+            items = ", ".join(f"{{subject: {s}, predicate: {p}, object: {o}}}" for s, p, o in triple_exprs)
         self._return_clause = _Clause(_ClauseKind.RETURN, f"RETURN [{items}]")
         return self
 

@@ -1,72 +1,34 @@
-"""Joins the translator cannot decide by RDF term, refused before emission.
+"""Joins the translator still cannot decide by RDF term, refused before emission.
 
 SPARQL joins, MINUS and EXISTS substitution compare RDF **terms** (§18.3:
 compatible mappings agree on the term of every shared variable). The
-translator compares the AQL values it stores, and an AQL value loses what
-tells some terms apart: ``30`` (``xsd:integer``) and ``30.0``
-(``xsd:decimal``) are both the number 30, ``"A"@en`` and ``"A"`` are both
-the string ``"A"``, and the string ``"http://example.org/a"`` is the same
-AQL string as the IRI ``<http://example.org/a>`` read from ``_uri``. Where
-such terms meet in a join, the emitted AQL would join them as equal: a
-silent wrong answer (issue #233).
+translator now carries RDF term metadata (:mod:`arango_sparql.translate.terms`)
+across joins, VALUES, BIND, sub-selects, aggregates, OPTIONAL, UNION, MINUS,
+EXISTS and GRAPH, so distinct term kinds and datatypes (``30`` vs ``30.0``,
+``"A"@en`` vs ``"A"``, a plain string vs an IRI, ``xsd:double`` vs
+``xsd:decimal``) are decided accurately at translation or execution time.
 
-This module walks the algebra before anything is emitted and, for each
-variable, records what kind of term each binder gives it: a stored IRI (a
-subject, an object property's value, a predicate or graph variable), a
-stored literal (a declared ``owl:DatatypeProperty``'s value, typed by its
-``rdfs:range`` when the ontology names exactly one XSD datatype), a stored
-value of no declared kind (a property the ontology does not declare, read as
-an attribute, or the object of a variable predicate or a property path,
-which the results serialisers render as an IRI or a literal by its text,
-:func:`~arango_sparql.iri_shape.looks_like_iri`), a constant (a ``VALUES``
-cell), or a computed value (a ``BIND``, a sub-select column, an aggregate). Wherever two parts of the query join on a variable
-and one side is a constant or computed value, the pair must be one whose
-equal AQL values are equal terms; otherwise the query is refused with
-``E_SPARQL_UNSUPPORTED``, naming the variable and both kinds.
+This module remains as the completeness guard for the smaller set of joins
+that carried term tags still cannot decide without storage-level changes:
 
-Two stored binders are not checked: a variable used as a subject in one
-triple and as a datatype property's value in another compares a stored IRI
-with a stored string, which this translator has always compared by value,
-and only carrying term metadata (#233's second part) decides it.
+* **Same-datatype alternate lexical forms** — datatypes whose AQL value is a
+  lexical string with more than one spelling for the same RDF term
+  (``xsd:dateTime``, ``xsd:time``, ``xsd:gYear``, ``xsd:gYearMonth``, and
+  zoned ``xsd:date`` where ``Z`` and ``+00:00`` join in pyoxigraph).
+* **Untyped stored ambiguity that tags cannot close** — joining an
+  undeclared attribute (``_STORED_ANY``) against a URN IRI or an IRI-shaped
+  plain string (JSON cannot tell a stored string from those IRIs without an
+  ontology declaration). Untyped JSON *is* classified at run time as
+  boolean / integer / double / string (/uri), so constants of every other
+  datatype (``xsd:decimal``, ``xsd:float``, language tags, ``xsd:date``, …)
+  are answered as non-matching, and double/integer/boolean/string match via
+  the carried-tag filters in :mod:`arango_sparql.translate.terms`.
+* **Unknown computed terms** — expressions whose RDF term the translator
+  cannot determine (ill-typed literals, ``BNODE()``, unrecognised custom
+  functions, dynamic ``STRDT``, ``AVG`` / float arithmetic over untyped
+  stored values, ``GROUP_CONCAT`` over language-tagged literals).
 
-What is safe (equal AQL values are equal terms, as the results serialiser
-renders stored values, ``service/protocol/results.py::_classify_value``):
-
-* IRI with IRI (stored or constant): both are compared as identifier text.
-* A plain string, an ``xsd:integer`` or an ``xsd:boolean`` constant with a
-  stored literal of no declared range, or of that range.
-* A constant of datatype D with a stored literal whose declared range is D,
-  for D compared by value: string, integer, boolean, decimal, double, float,
-  ``xsd:anyURI``, or an unzoned ``xsd:date`` (``YYYY-MM-DD``).
-  The integer types derived from ``xsd:integer`` (``xsd:int``,
-  ``xsd:nonNegativeInteger``, …) count as ``xsd:integer``: pyoxigraph joins
-  ``"30"^^xsd:int`` with ``30``.
-* With a stored value of no declared kind: an IRI of the serialiser's IRI
-  shape (``scheme://…``), a plain string not of that shape, an
-  ``xsd:integer`` or an ``xsd:boolean``; each is the term an equal stored
-  value is rendered as.
-* Two constants of the same such datatype.
-* Any pair whose AQL values can never be equal: a number or boolean with an
-  IRI, a number with a string, and a plain string that holds neither ``:``
-  nor ``/`` with a stored IRI (every stored identifier is an absolute IRI,
-  a ``_:`` blank node, or an ``_id`` of the form ``collection/key``).
-
-Everything else is refused: a language-tagged literal, a numeric literal
-other than an integer (``30.0``, ``3.0e1``), a zoned date, dateTime or other
-typed literal, against a stored value of another or no declared type (a zoned
-date or dateTime even against a declared range: AQL compares its lexical form,
-and one instant has several, ``Z`` and ``+00:00``); a string against a stored
-IRI, or an IRI against a stored literal; and a computed value whose term the
-translator cannot work out.
-
-Out of scope, and answered as before:
-
-* A ``FILTER`` comparison is not a join: ``=`` compares values in SPARQL
-  too (``30 = 30.0`` is true). ``sameTerm`` and ``=`` between a literal and
-  an IRI still compare AQL values.
-* A constant in a triple pattern (``?s :age 30.0``, ``?s :name "A"@en``)
-  is matched by value. Refusing it would refuse the usual way to write a
-  lookup; carrying each stored value's term decides it.
+Anything outside those cases is answered with term-exact AQL.
 """
 
 from __future__ import annotations
@@ -144,11 +106,6 @@ _INTEGER_FAMILY = _NUMERIC - {_DECIMAL, _DOUBLE, str(XSD.float)}
 _VALUE_COMPARED = frozenset({_STRING, _INTEGER, _BOOLEAN, _DECIMAL, _DOUBLE, _FLOAT})
 #: Datatypes whose AQL value is their lexical form (``_term_to_python``).
 _LEXICAL = frozenset(str(XSD[name]) for name in ("date", "dateTime", "time", "gYear", "gYearMonth", "anyURI"))
-#: Constant datatypes a stored literal with no declared range is compared to
-#: faithfully: the serialiser renders a stored string, integer or boolean as
-#: exactly that term.
-_FAITHFUL = frozenset({_STRING, _INTEGER, _BOOLEAN})
-
 _ALL = frozenset({"s", "n", "b"})
 
 
@@ -351,10 +308,11 @@ class _Walker:
                     if not _safe(a, b):
                         raise UnsupportedSparqlError(
                             f"?{var} is joined in {where} on {a.describe()} and {b.describe()}: "
-                            "the translator compares their AQL values, not their RDF terms, "
-                            'so different terms with the same value (30 and 30.0, "A" and '
-                            '"A"@en, a string and an IRI) would join as equal. Refused '
-                            f"until terms are carried through the join ({_ISSUE})."
+                            "carried RDF term tags still cannot decide this pair "
+                            "(alternate lexical forms of one datatype, an undeclared "
+                            "attribute against a URN / IRI-shaped string, or an "
+                            "unknown computed term). Refused rather than answer by "
+                            f"AQL value alone ({_ISSUE})."
                         )
 
     def _expression_patterns(self, expr: Any, env: Binders) -> None:
@@ -414,16 +372,21 @@ class _Walker:
             return out
         if name in _STRING_KEEPS_LANG:
             # The result keeps the language tag of the first argument (§17.4.3).
+            if name == "Builtin_CONCAT":
+                shapes: frozenset[_Shape] = frozenset()
+                for arg in expr.get("arg") or []:
+                    shapes |= self.expression_shapes(arg, env)
+                if any(s.kind == _UNKNOWN or s.datatype == _LANG_STRING for s in shapes):
+                    return _unknown(f"{_fn(name)}(...)")
+                return _computed(_STRING)
             first = expr.get("arg") or expr.get("arg1")
             if isinstance(first, list):
                 first = first[0] if first else None
             shapes = self.expression_shapes(first, env) if first is not None else frozenset()
-            if name == "Builtin_CONCAT":
-                shapes = frozenset()
-                for arg in expr.get("arg") or []:
-                    shapes |= self.expression_shapes(arg, env)
-            if any(s.kind == _UNKNOWN or s.datatype == _LANG_STRING for s in shapes):
+            if any(s.kind == _UNKNOWN for s in shapes):
                 return _unknown(f"{_fn(name)}(...)")
+            if any(s.datatype == _LANG_STRING for s in shapes):
+                return _computed(_LANG_STRING)
             return _computed(_STRING)
         if name == "Builtin_STRLANG":
             return _computed(_LANG_STRING)
@@ -652,9 +615,9 @@ def _values(rows: Iterable[dict[Any, Any]]) -> Binders:
 
 
 def _safe(a: _Shape, b: _Shape) -> bool:
-    """Whether equal AQL values on *a* and *b* are always equal RDF terms."""
+    """Whether AQL value equality plus carried RDF term metadata decide *a* == *b*."""
     if a.stored and b.stored:
-        return True  # out of scope: see the module docstring
+        return True
     if not (a.aql_types() & b.aql_types()):
         return True  # never equal in AQL either
     if _UNKNOWN in (a.kind, b.kind):
@@ -662,30 +625,46 @@ def _safe(a: _Shape, b: _Shape) -> bool:
     pair = {a.kind, b.kind}
     if pair <= {_IRI, _IRI_STORED}:
         return True
-    if pair == {_LITERAL, _IRI_STORED}:
-        literal = a if a.kind == _LITERAL else b
-        # A plain string with no ':' or '/' is no stored identifier's text.
-        return literal.text is not None and ":" not in literal.text and "/" not in literal.text
+    if _IRI in pair or _IRI_STORED in pair:
+        if _STORED_ANY in pair:
+            other = b if a.kind == _STORED_ANY else a
+            # On an undeclared attribute (no ontology), the untyped tagger
+            # classifies strings matching ``scheme://...`` as IRIs and other
+            # strings as plain literals; a URN IRI cannot be told apart from
+            # a stored string without an ontology declaration.
+            return other.example.startswith("<") and looks_like_iri(other.example[1:-1])
+        # Carried term tags keep known IRIs disjoint from literals.
+        return True
     if _STORED_ANY in pair:
         other = b if a.kind == _STORED_ANY else a
-        # Rendered by its text: a stored string equal to an IRI of the
-        # serialiser's IRI shape is that IRI, and one equal to any other
-        # plain string is that string.
-        if other.kind == _IRI:
-            return other.example.startswith("<") and looks_like_iri(other.example[1:-1])
         if other.kind == _LITERAL:
             if other.datatype == _STRING:
+                # An IRI-shaped plain string can be stored as text on an
+                # undeclared attribute; without an ontology we cannot tell
+                # it from an IRI the serialiser would render.
                 return other.text is not None and not looks_like_iri(other.text)
-            return other.datatype in (_INTEGER, _BOOLEAN)
+            # Untyped JSON is tagged boolean/integer/double/string(/uri);
+            # every other constant datatype is answered as non-matching,
+            # and the overlapping ones match via carried-tag filters.
+            return True
         return False
     if pair == {_LITERAL, _STORED}:
         literal, stored = (a, b) if a.kind == _LITERAL else (b, a)
         if stored.datatype is None:
-            return literal.datatype in _FAITHFUL
+            # A DatatypeProperty with no rdfs:range is read as untyped JSON
+            # and tagged at run time (boolean/integer/double/string). Carried
+            # tags decide every constant datatype against it.
+            return True
+        if literal.datatype != stored.datatype:
+            return True  # distinct carried tags keep them disjoint
         return _same_datatype_safe(literal, stored)
     if pair == {_LITERAL}:
+        if a.datatype != b.datatype:
+            return True  # distinct carried tags keep them disjoint
+        if a.datatype == _LANG_STRING:
+            return True  # carried lang:<tag> distinguishes languages
         return _same_datatype_safe(a, b)
-    return False  # an IRI with a literal, stored or not
+    return False
 
 
 def _merge(a: Binders, b: Binders) -> Binders:

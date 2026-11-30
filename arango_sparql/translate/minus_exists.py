@@ -60,6 +60,15 @@ from typing import TYPE_CHECKING, Any
 from ..errors import UnsupportedSparqlError
 from .builder import attribute_ref, indent_aql
 from .optional_subquery import bound_variables, certain_variables
+from .terms import (
+    DynamicTerm,
+    TermSpec,
+    is_dynamic_term,
+    nested_term_field,
+    same_term_filter,
+    specs_disjoint,
+    term_tag_aql,
+)
 
 if TYPE_CHECKING:
     from .visitor import AlgebraVisitor
@@ -258,6 +267,11 @@ def _emit_apart_probe(visitor: AlgebraVisitor, pattern: Any, shared: set[str]) -
         for name in visitor.state.substituted
         if name in visitor.state.var_to_expr
     }
+    child.state.var_to_term = {
+        name: visitor.state.var_to_term[name]
+        for name in child.state.var_to_expr
+        if name in visitor.state.var_to_term
+    }
     child.state.substituted = set(child.state.var_to_expr)
     # Matched in the scope's graph, as any probe is (§18.6, #195).
     child.state.graph_scope = list(visitor.state.graph_scope)
@@ -266,8 +280,38 @@ def _emit_apart_probe(visitor: AlgebraVisitor, pattern: Any, shared: set[str]) -
     names = sorted(name for name in shared if name in child.state.var_to_expr)
     if not names:
         return  # no solution binds a shared variable: nothing is removed
+    inner_specs: dict[str, TermSpec | None] = {name: child.state.var_to_term.get(name) for name in names}
+    outer_specs: dict[str, TermSpec | None] = {name: visitor.state.var_to_term.get(name) for name in names}
+    # If every shared variable is statically disjoint on RDF term identity,
+    # no inner solution can ever be compatible and overlapping with an outer
+    # row, so the MINUS removes nothing.
+    if len(names) == 1 and specs_disjoint(inner_specs[names[0]], outer_specs[names[0]]):
+        return
+    needs_inner_tag = {
+        name
+        for name in names
+        if is_dynamic_term(inner_specs[name])
+        or (
+            len(names) == 1
+            and same_term_filter(
+                visitor.builder, "__A__", inner_specs[name], "__B__", outer_specs[name], value_match="__EQ__"
+            )
+            != "__EQ__"
+        )
+    }
     child_builder.open_one_row_scope_first(child_builder.fresh_alias(prefix="one"))
-    child_builder.return_object([(name, child.state.var_to_expr[name]) for name in names])
+    proj: list[tuple[str, str]] = [(name, child.state.var_to_expr[name]) for name in names]
+    for name in names:
+        if name in needs_inner_tag:
+            proj.append(
+                (
+                    nested_term_field(name),
+                    term_tag_aql(
+                        child_builder, child.state.var_to_expr[name], inner_specs[name], null_guard=True
+                    ),
+                )
+            )
+    child_builder.return_object(proj)
     rows_aql = visitor.builder.absorb_child(child_builder)
 
     outer_aliases = {
@@ -280,24 +324,36 @@ def _emit_apart_probe(visitor: AlgebraVisitor, pattern: Any, shared: set[str]) -
     )
     if independent and len(names) == 1:
         # One shared variable: a solution overlaps the row exactly when it
-        # binds that variable to the row's value, so the probe is a lookup
-        # in its sorted distinct non-null values. A row the variable is
-        # unbound in is never in them, so it is kept. ``NOOPT`` keeps the
-        # list a value computed once: without it ArangoDB pushed the
-        # ``NOT IN`` into an edge walk and re-evaluated it per vertex (over
-        # 60 s at 12,000 people), as the VALUES semi-join found
-        # (``subselect._emit_semi_join``). A scan per row of the hoisted rows
-        # took 28 s (third review of #227).
+        # binds that variable to the row's value (and matching RDF term tag
+        # when dynamic/untyped), so the probe is a lookup in its sorted
+        # distinct non-null values. A row the variable is unbound in is never
+        # in them, so it is kept. ``NOOPT`` keeps the list a value computed
+        # once: without it ArangoDB pushed the ``NOT IN`` into an edge walk
+        # and re-evaluated it per vertex (over 60 s at 12,000 people), as the
+        # VALUES semi-join found (``subselect._emit_semi_join``).
         (name,) = names
         values = visitor.builder.fresh_alias(prefix="minus_values")
         row = visitor.builder.fresh_alias(prefix="row")
-        visitor.builder.let_root(
-            values,
-            f"NOOPT(SORTED_UNIQUE((\n  FOR {row} IN (\n{indent_aql(indent_aql(rows_aql))}\n  )\n"
-            f"  FILTER {attribute_ref(row, name)} != null\n"
-            f"  RETURN {attribute_ref(row, name)}\n)))",
-        )
-        visitor.builder.filter_raw(f"{visitor.state.var_to_expr[name]} NOT IN {values}")
+        outer_expr = visitor.state.var_to_expr[name]
+        if name in needs_inner_tag:
+            row_val = attribute_ref(row, name)
+            row_tag = attribute_ref(row, nested_term_field(name))
+            visitor.builder.let_root(
+                values,
+                f"NOOPT(SORTED_UNIQUE((\n  FOR {row} IN (\n{indent_aql(indent_aql(rows_aql))}\n  )\n"
+                f"  FILTER {row_val} != null\n"
+                f"  RETURN [{row_val}, {row_tag}]\n)))",
+            )
+            outer_tag = term_tag_aql(visitor.builder, outer_expr, outer_specs[name])
+            visitor.builder.filter_raw(f"[{outer_expr}, {outer_tag}] NOT IN {values}")
+        else:
+            visitor.builder.let_root(
+                values,
+                f"NOOPT(SORTED_UNIQUE((\n  FOR {row} IN (\n{indent_aql(indent_aql(rows_aql))}\n  )\n"
+                f"  FILTER {attribute_ref(row, name)} != null\n"
+                f"  RETURN {attribute_ref(row, name)}\n)))",
+            )
+            visitor.builder.filter_raw(f"{outer_expr} NOT IN {values}")
         return
     if independent:
         rows = visitor.builder.fresh_alias(prefix="minus_rows")
@@ -306,9 +362,19 @@ def _emit_apart_probe(visitor: AlgebraVisitor, pattern: Any, shared: set[str]) -
     else:
         source = f"(\n{indent_aql(rows_aql)}\n)"
     row = visitor.builder.fresh_alias(prefix="row")
-    pairs = [(attribute_ref(row, name), visitor.state.var_to_expr[name]) for name in names]
-    compatible = [f"({inner} == null || {outer} == null || {inner} == {outer})" for inner, outer in pairs]
-    overlap = [f"({inner} != null && {outer} != null)" for inner, outer in pairs]
+    compatible: list[str] = []
+    overlap: list[str] = []
+    for name in names:
+        inner = attribute_ref(row, name)
+        outer = visitor.state.var_to_expr[name]
+        row_inner_spec: TermSpec | None = (
+            DynamicTerm(attribute_ref(row, nested_term_field(name)))
+            if name in needs_inner_tag
+            else inner_specs[name]
+        )
+        eq_cond = same_term_filter(visitor.builder, inner, row_inner_spec, outer, outer_specs[name])
+        compatible.append(f"({inner} == null || {outer} == null || {eq_cond})")
+        overlap.append(f"({inner} != null && {outer} != null)")
     tests = (
         " && ".join(compatible)
         + " && "
@@ -407,6 +473,7 @@ def _translate_probe(
     # against the outer's expressions (the SPARQL compatibility
     # check, expressed in AQL).
     child_visitor.state.var_to_expr = dict(visitor.state.var_to_expr)
+    child_visitor.state.var_to_term = dict(visitor.state.var_to_term)
     # An outer subject read from a triples table (RPT) is still one inside
     # the probe: without its class the probe's triples on it were routed as
     # documents, which on a mapping that is not one triple store opened the
@@ -426,6 +493,10 @@ def _translate_probe(
         # and an EXISTS inside an OPTIONAL body still reads the outer
         # variables the body hides (#125; pyoxigraph and rdflib agree).
         child_visitor.state.var_to_expr = {**visitor.state.hidden_outer, **child_visitor.state.var_to_expr}
+        child_visitor.state.var_to_term = {
+            **visitor.state.hidden_outer_terms,
+            **child_visitor.state.var_to_term,
+        }
         child_visitor.state.substituted = visitor.state.substituted | set(child_visitor.state.var_to_expr)
         # Substitution replaces only the variables the row binds; one an
         # OPTIONAL left unbound stays free in the pattern and matches any

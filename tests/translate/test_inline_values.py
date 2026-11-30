@@ -40,8 +40,8 @@ CASES = [
     ),
     (
         "two_variables_mixed_terms",
-        # ``?label`` joins nothing: a language-tagged cell joined with a
-        # stored name is refused (#233; see the test after the parametrized one).
+        # ``?label`` joins nothing: a language-tagged VALUES cell is projected
+        # with a dynamic term tag but never joins a stored name here.
         "SELECT ?s ?n ?label WHERE { ?s :name ?n }",
         'VALUES (?s ?label) { (:alice "Alice") (<http://ex.org/bob> "Bob"@en) '
         '(:carol "C\\"arol"^^<http://www.w3.org/2001/XMLSchema#string>) }',
@@ -122,21 +122,21 @@ def test_rows_as_data_translate_as_the_same_rows_written(case: str, query: str, 
 @pytest.mark.parametrize(
     "clause",
     [
+        # Language tags, string-vs-IRI, and decimal/double against an untyped
+        # DatatypeProperty are decided by carried term metadata (#233 Part 2);
+        # both forms must still agree.
         'VALUES (?n) { ("Bob"@en) }',
+        'VALUES (?s) { ("http://ex.org/bob") }',
         "VALUES (?a) { (2.5) }",
         "VALUES (?a) { (1.0e3) }",
-        'VALUES (?s) { ("http://ex.org/bob") }',
     ],
 )
-def test_rows_as_data_that_join_terms_by_value_are_refused_as_written(clause: str) -> None:
-    # A cell whose term its AQL value cannot tell from another's, joined with
-    # a stored value, is refused the same way in both forms (#233).
+def test_rows_as_data_that_carried_tags_decide_translate_as_written(clause: str) -> None:
     query = _PREFIX + "SELECT ?s ?n ?a WHERE { ?s :name ?n ; :age ?a }"
-    with pytest.raises(UnsupportedSparqlError, match="#233") as written:
-        translate(query + "\n" + clause, resolver=_resolver())
-    with pytest.raises(UnsupportedSparqlError, match="#233") as as_data:
-        translate(query, resolver=_resolver(), values=_rows_rdflib_reads(query + "\n" + clause))
-    assert str(as_data.value) == str(written.value)
+    written = translate(query + "\n" + clause, resolver=_resolver())
+    as_data = translate(query, resolver=_resolver(), values=_rows_rdflib_reads(query + "\n" + clause))
+    assert as_data.aql == written.aql
+    assert as_data.bind_vars == written.bind_vars
 
 
 def _trailing_values_goldens() -> list[tuple[str, str, str, str, dict[str, Any]]]:

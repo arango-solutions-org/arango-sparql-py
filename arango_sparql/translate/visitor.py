@@ -34,6 +34,7 @@ from .builder import (
     attribute_ref,
     indent_aql,
     is_aql_identifier,
+    object_key,
     subject_in,
     subject_matches,
     subject_matches_value,
@@ -59,6 +60,24 @@ from .predicates import LoopEmitter, LoopPlan, PredicateCall, extract_predicate_
 from .resolver import ResolvedClass, ResolvedProperty, SchemaResolver, is_synthetic_iri
 from .subselect import emit_to_multiset
 from .tenant_scope import enforce_classes_tenant_scope
+from .terms import (
+    TAG_URI,
+    TERM_METADATA_KEY,
+    DynamicTerm,
+    StaticTerm,
+    StoredRptObjectTerm,
+    StoredUntypedTerm,
+    TermSpec,
+    infer_aggregate_term_spec,
+    infer_expr_term_spec,
+    is_dynamic_term,
+    nested_term_field,
+    property_term_spec,
+    rdflib_term_tag,
+    rpt_object_term_spec,
+    same_term_filter,
+    term_tag_aql,
+)
 from .union_paths import emit_union
 from .variable_predicates import emit_variable_predicate_triple
 
@@ -111,6 +130,10 @@ class _BindingState:
     var_to_expr: dict[str, str] = field(default_factory=dict)
     """SPARQL variable name → AQL expression that produces its value
     (e.g. ``?s`` → ``"doc1._uri"``, ``?n`` → ``"doc1.name"``)."""
+
+    var_to_term: dict[str, TermSpec] = field(default_factory=dict)
+    """SPARQL variable name → :data:`TermSpec` describing the RDF term
+    carried by ``var_to_expr[var]`` (issue #233)."""
 
     var_to_doc_alias: dict[str, str] = field(default_factory=dict)
     """SPARQL variable name → AQL FOR-loop alias whose document
@@ -203,6 +226,8 @@ class _BindingState:
     """In an OPTIONAL body: the outer variables it does not bind, taken out
     of its scope (#125) → their expressions. An EXISTS probe inside the body
     still reads them, as pyoxigraph and rdflib evaluate it."""
+    hidden_outer_terms: dict[str, TermSpec] = field(default_factory=dict)
+    """RDF term specs corresponding to :attr:`hidden_outer`."""
     hidden_outer_unbound: set[str] = field(default_factory=set)
     """Those of :attr:`hidden_outer` an earlier OPTIONAL can leave unbound:
     the probe leaves them free where they are (§18.3; review of #196)."""
@@ -394,6 +419,14 @@ class AlgebraVisitor:
     child visitors: whether a union of a class's member collections may keep
     one row per IRI (:func:`.copies.copies_interchangeable`, #124). ``None``
     keeps every copy."""
+    include_term_metadata: bool = False
+    """When ``True``, top-level RETURN projections include a reserved
+    ``$terms`` sidecar mapping each projected variable (or CONSTRUCT/DESCRIBE
+    triple component) to its canonical RDF term tag (issue #233)."""
+    _nested_term_fields: bool = False
+    """Internal flag set on sub-SELECT child visitors so dynamic-term
+    projected columns emit flat ``$t_<var>`` metadata fields for the outer
+    scope."""
     state: _BindingState = field(default_factory=_BindingState)
 
     # ------------------------------------------------------------------
@@ -517,16 +550,35 @@ class AlgebraVisitor:
         self.visit(inner)
 
         triple_exprs: list[tuple[str, str, str]] = []
+        triple_terms: list[tuple[str, str, str]] | None = [] if self.include_term_metadata else None
         for s_term, p_term, o_term in template:
-            triple_exprs.append(
-                (
-                    self._construct_term_to_aql(s_term, "subject"),
-                    self._construct_term_to_aql(p_term, "predicate"),
-                    self._construct_term_to_aql(o_term, "object"),
+            s_aql = self._construct_term_to_aql(s_term, "subject")
+            p_aql = self._construct_term_to_aql(p_term, "predicate")
+            o_aql = self._construct_term_to_aql(o_term, "object")
+            triple_exprs.append((s_aql, p_aql, o_aql))
+            if triple_terms is not None:
+                triple_terms.append(
+                    (
+                        self._construct_term_tag(s_term, s_aql),
+                        self._construct_term_tag(p_term, p_aql),
+                        self._construct_term_tag(o_term, o_aql),
+                    )
                 )
-            )
 
-        self.builder.return_triples(triple_exprs)
+        self.builder.return_triples(
+            triple_exprs,
+            triple_terms=triple_terms,
+            terms_key=TERM_METADATA_KEY if triple_terms is not None else None,
+        )
+
+    def _construct_term_tag(self, term: Any, value_expr: str) -> str:
+        """Canonical term-tag AQL expression for a CONSTRUCT template term."""
+        if isinstance(term, Variable):
+            spec = self.state.var_to_term.get(str(term))
+            return term_tag_aql(self.builder, value_expr, spec, null_guard=True)
+        tag = rdflib_term_tag(term)
+        spec = StaticTerm(tag) if tag is not None else None
+        return term_tag_aql(self.builder, value_expr, spec)
 
     def _construct_term_to_aql(self, term: Any, position: str) -> str:
         """Render a CONSTRUCT/DESCRIBE template term as an AQL expression.
@@ -753,11 +805,24 @@ class AlgebraVisitor:
             scope = self._graph_scope_test(row)
             if scope is not None:
                 child.filter_raw(scope)
-            child.return_scalar(
-                f"{{subject: {attribute_ref(row, table.subject_column)}, "
-                f"predicate: {attribute_ref(row, table.predicate_column)}, "
-                f"object: {triple_object_ref(row, table)}}}"
-            )
+            obj_expr = triple_object_ref(row, table)
+            if self.include_term_metadata:
+                tkey = object_key(TERM_METADATA_KEY)
+                uri_tag = term_tag_aql(child, attribute_ref(row, table.subject_column), StaticTerm(TAG_URI))
+                obj_spec = rpt_object_term_spec(None, row, table, None, child)
+                obj_tag = term_tag_aql(child, obj_expr, obj_spec, null_guard=True)
+                child.return_scalar(
+                    f"{{subject: {attribute_ref(row, table.subject_column)}, "
+                    f"predicate: {attribute_ref(row, table.predicate_column)}, "
+                    f"object: {obj_expr}, "
+                    f"{tkey}: {{subject: {uri_tag}, predicate: {uri_tag}, object: {obj_tag}}}}}"
+                )
+            else:
+                child.return_scalar(
+                    f"{{subject: {attribute_ref(row, table.subject_column)}, "
+                    f"predicate: {attribute_ref(row, table.predicate_column)}, "
+                    f"object: {obj_expr}}}"
+                )
             parts.append(f"[({self.builder.absorb_child(child)})]")
         # A document part is one triple list per document, a table part one
         # list of triples (wrapped once more): FLATTEN to depth 2 yields the
@@ -806,6 +871,19 @@ class AlgebraVisitor:
         alias = self.builder.fresh_alias(prefix="d")
         coll_ref = self.builder.bind_collection(rpt_class.collection)
         coalesce = triple_object_ref(alias, rpt_class)
+        if self.include_term_metadata:
+            tkey = object_key(TERM_METADATA_KEY)
+            uri_tag = term_tag_aql(self.builder, attribute_ref(alias, rpt_class.subject_column), StaticTerm(TAG_URI))
+            obj_spec = rpt_object_term_spec(None, alias, rpt_class, None, self.builder)
+            obj_tag = term_tag_aql(self.builder, coalesce, obj_spec, null_guard=True)
+            return (
+                f"FOR {alias} IN {coll_ref} "
+                f"FILTER {attribute_ref(alias, rpt_class.subject_column)} == {subject_expr} "
+                f"RETURN {{subject: {attribute_ref(alias, rpt_class.subject_column)}, "
+                f"predicate: {attribute_ref(alias, rpt_class.predicate_column)}, "
+                f"object: {coalesce}, "
+                f"{tkey}: {{subject: {uri_tag}, predicate: {uri_tag}, object: {obj_tag}}}}}"
+            )
         return (
             f"FOR {alias} IN {coll_ref} "
             f"FILTER {attribute_ref(alias, rpt_class.subject_column)} == {subject_expr} "
@@ -967,6 +1045,7 @@ class AlgebraVisitor:
         edge_bindings: list[
             tuple[str, ResolvedProperty, str, str]
         ] = []  # (var, prop, edge collection, subject alias)
+        binding_specs: dict[str, TermSpec] = {}
         seen_vars: set[str] = set()
         for triple in getattr(p2, "triples", []) or []:
             s, p, o = triple
@@ -1016,6 +1095,7 @@ class AlgebraVisitor:
                     f"is not supported inside MINUS when the binding is shared"
                 )
             prop = self.resolver.resolve_property(p)
+            prop_spec = self._property_term_spec(prop)
             subject_alias = self.state.var_to_doc_alias[str(s)]
             if prop.is_object_property:
                 if prop.edge_collection is None:
@@ -1027,6 +1107,7 @@ class AlgebraVisitor:
                     )
                 if not is_rebind:
                     edge_bindings.append((o_name, prop, prop.edge_collection, subject_alias))
+                    binding_specs[o_name] = StaticTerm(TAG_URI, stored=True)
                     seen_vars.add(o_name)
                     continue
                 # Re-bound inside a MINUS / EXISTS probe: the compatibility test
@@ -1052,14 +1133,22 @@ class AlgebraVisitor:
                 # compatible. The disjoint-domain "overlap" guard
                 # (§8.3.4) is assembled by ``emit_minus`` from the sink.
                 bound_expr = self.state.var_to_expr[o_name]
+                eq_cond = same_term_filter(
+                    self.builder,
+                    value_expr,
+                    prop_spec,
+                    bound_expr,
+                    self.state.var_to_term.get(o_name),
+                )
                 self.builder.filter_raw(
-                    f"({value_expr} == null || {bound_expr} == null || {value_expr} == {bound_expr})"
+                    f"({value_expr} == null || {bound_expr} == null || {eq_cond})"
                 )
                 assert self.state.optional_rebind_sink is not None
                 self.state.optional_rebind_sink.append((o_name, value_expr, bound_expr))
                 continue
 
             new_bindings.append((o_name, value_expr))
+            binding_specs[o_name] = prop_spec
             seen_vars.add(o_name)
 
         if not new_bindings and not edge_bindings:
@@ -1077,7 +1166,11 @@ class AlgebraVisitor:
         # (issue #53), a declared multi-valued one otherwise (CDF #220).
         if edge_bindings or any(var in fan_out_vars for var, _ in new_bindings):
             self._emit_optional_rows(
-                edge_bindings, new_bindings, expr if has_filter else None, fan_out_vars=fan_out_vars
+                edge_bindings,
+                new_bindings,
+                expr if has_filter else None,
+                fan_out_vars=fan_out_vars,
+                binding_specs=binding_specs,
             )
             return
 
@@ -1090,6 +1183,7 @@ class AlgebraVisitor:
         if not has_filter and len(new_bindings) == 1:
             var, source_expr = new_bindings[0]
             self.state.var_to_expr[var] = source_expr
+            self._set_var_term(var, binding_specs.get(var))
             self.state.maybe_unbound.add(var)
             return
 
@@ -1111,6 +1205,7 @@ class AlgebraVisitor:
             # immediately after.
             for var, source_expr in new_bindings:
                 self.state.var_to_expr[var] = source_expr
+                self._set_var_term(var, binding_specs.get(var))
             aql_filter = self._translate_expr(expr)
             match_terms = [*null_checks, aql_filter]
         else:
@@ -1122,6 +1217,7 @@ class AlgebraVisitor:
             alias = self.builder.fresh_alias(prefix="opt")
             self.builder.let(alias, f"({match_expr} ? {source_expr} : null)")
             self.state.var_to_expr[var] = alias
+            self._set_var_term(var, binding_specs.get(var))
             self.state.maybe_unbound.add(var)
 
     def _emit_optional_rows(
@@ -1131,6 +1227,7 @@ class AlgebraVisitor:
         filter_expr: Any,
         *,
         fan_out_vars: Collection[str] = (),
+        binding_specs: dict[str, TermSpec] | None = None,
     ) -> None:
         """An OPTIONAL block with object-property triples: emit its padded rows
         (:meth:`_emit_padded_rows`) and bind the block's variables to them."""
@@ -1138,6 +1235,8 @@ class AlgebraVisitor:
             edge_bindings, attr_bindings, filter_expr, fan_out_vars=fan_out_vars
         ):
             self.state.var_to_expr[var] = row_expr
+            if binding_specs is not None:
+                self._set_var_term(var, binding_specs.get(var))
             self.state.maybe_unbound.add(var)
 
     def _emit_padded_rows(
@@ -1271,10 +1370,12 @@ class AlgebraVisitor:
         # COLLECT key alias). The pre-COLLECT alias is out of scope
         # after COLLECT, so the overwrite matches AQL scoping.
         if isinstance(expr, Variable) and str(expr) in self.state.var_to_expr:
-            self.state.var_to_expr[var_name] = self.state.var_to_expr[str(expr)]
-            if str(expr) in self.state.maybe_unbound:
+            src_name = str(expr)
+            self.state.var_to_expr[var_name] = self.state.var_to_expr[src_name]
+            self._set_var_term(var_name, self.state.var_to_term.get(src_name))
+            if src_name in self.state.maybe_unbound:
                 self.state.maybe_unbound.add(var_name)
-            if str(expr) in self.state.date_shift_vars:
+            if src_name in self.state.date_shift_vars:
                 self.state.date_shift_vars.add(var_name)
             return
 
@@ -1285,6 +1386,13 @@ class AlgebraVisitor:
             raise UnsupportedSparqlError(
                 f"BIND target ?{var_name} is already bound by the surrounding pattern"
             )
+        inferred_spec = infer_expr_term_spec(
+            expr,
+            self.state.var_to_term,
+            self.state.var_to_expr,
+            self.builder,
+            self._translate_expr,
+        )
         aql_expr = self._translate_expr(expr)
         # Mint a fresh AQL identifier rather than reusing the SPARQL
         # name verbatim — ``?type`` and similar AQL-reserved words would
@@ -1294,6 +1402,7 @@ class AlgebraVisitor:
         alias = self.builder.fresh_alias(prefix="bv")
         self.builder.let(alias, aql_expr)
         self.state.var_to_expr[var_name] = alias
+        self._set_var_term(var_name, inferred_spec)
         if _expression_variable_names(expr) & self.state.maybe_unbound:
             self.state.maybe_unbound.add(var_name)
         elif can_error(expr) or unbound_variables(expr, lambda name: name in self.state.var_to_expr):
@@ -1363,6 +1472,7 @@ class AlgebraVisitor:
         # AGGREGATE expression") — but the samples pass below rebinds each
         # GROUP BY variable to its key alias for the projection.
         pattern_scope = dict(self.state.var_to_expr)
+        pattern_terms = dict(self.state.var_to_term)
         group_exprs = list(getattr(group, "expr", None) or [])
         group_vars = {str(v) for v in group_exprs if isinstance(v, Variable)}
         # Every GROUP BY term is a COLLECT key, projected or not. rdflib only
@@ -1404,6 +1514,7 @@ class AlgebraVisitor:
         keys: list[tuple[str, str]] = []  # (alias, expression) for COLLECT
         sample_remap: dict[str, str] = {}  # __agg_N__ for samples → key alias
         key_alias_by_var: dict[str, str] = {}
+        key_term_by_var: dict[str, TermSpec | None] = {}
         for agg in node.A:
             if not self._is_group_key_sample(agg, group_vars):
                 continue
@@ -1417,18 +1528,42 @@ class AlgebraVisitor:
                 key_alias = self.builder.fresh_alias(prefix="grp")
                 keys.append((key_alias, group_key_expr(sparql_var)))
                 key_alias_by_var[sparql_var] = key_alias
+                orig_spec = pattern_terms.get(sparql_var)
+                if is_dynamic_term(orig_spec):
+                    # A dynamic-term GROUP BY key (e.g. VALUES { 30 30.0 })
+                    # must group on its term tag too so distinct RDF terms do
+                    # not merge into one COLLECT group, and keep the tag in
+                    # scope after COLLECT.
+                    tag_key_alias = self.builder.fresh_alias(prefix="grpt")
+                    keys.append((tag_key_alias, term_tag_aql(self.builder, group_key_expr(sparql_var), orig_spec)))
+                    key_term_by_var[sparql_var] = DynamicTerm(tag_key_alias)
+                elif isinstance(orig_spec, StoredRptObjectTerm):
+                    key_term_by_var[sparql_var] = StoredUntypedTerm(allow_iri=True)
+                else:
+                    key_term_by_var[sparql_var] = orig_spec
             sample_remap[str(agg.res)] = key_alias
             # Also rebind the user-facing var: post-COLLECT it must
             # reference the COLLECT key alias, not the (now out-of-scope)
             # FOR alias's attribute.
             self.state.var_to_expr[sparql_var] = key_alias
             self.state.var_to_expr[str(agg.res)] = key_alias
+            self._set_var_term(sparql_var, key_term_by_var.get(sparql_var))
+            self._set_var_term(str(agg.res), key_term_by_var.get(sparql_var))
         for sparql_var_or_none, attr_expr in extra_keys:
             key_alias = self.builder.fresh_alias(prefix="grp")
             keys.append((key_alias, attr_expr))
             if sparql_var_or_none is not None:
                 # Unprojected, but HAVING and ORDER BY may still read it.
                 self.state.var_to_expr[sparql_var_or_none] = key_alias
+                orig_spec = pattern_terms.get(sparql_var_or_none)
+                if is_dynamic_term(orig_spec):
+                    tag_key_alias = self.builder.fresh_alias(prefix="grpt")
+                    keys.append((tag_key_alias, term_tag_aql(self.builder, attr_expr, orig_spec)))
+                    self._set_var_term(sparql_var_or_none, DynamicTerm(tag_key_alias))
+                elif isinstance(orig_spec, StoredRptObjectTerm):
+                    self._set_var_term(sparql_var_or_none, StoredUntypedTerm(allow_iri=True))
+                else:
+                    self._set_var_term(sparql_var_or_none, orig_spec)
 
         # Real aggregates: everything but the group-key Samples.
         aggregates: list[tuple[str, str]] = []  # (alias, "AGG(expr)")
@@ -1452,6 +1587,8 @@ class AlgebraVisitor:
             agg_var = str(agg.res)
             distinct = agg.distinct == "DISTINCT"
             agg_alias = self.builder.fresh_alias(prefix="agg")
+            agg_spec = infer_aggregate_term_spec(agg, pattern_terms, pattern_scope, self.builder)
+            self._set_var_term(agg_var, agg_spec)
 
             if is_count_shorthand:
                 count_into = agg_alias
@@ -1606,6 +1743,7 @@ class AlgebraVisitor:
         # triples table an RPT subject is read from (``DESCRIBE ?s … GROUP BY
         # ?s``); a constant's table does not depend on the scope.
         state.var_to_rpt_class = {k: v for k, v in state.var_to_rpt_class.items() if k in state.var_to_expr}
+        state.var_to_term = {k: v for k, v in state.var_to_term.items() if k in state.var_to_expr}
         state.relationship_nodes = {}
         state.reified_edges = {}
         state.maybe_unbound &= set(state.var_to_expr)
@@ -2208,6 +2346,7 @@ class AlgebraVisitor:
                 # #72) checks the same path the read above uses, level by
                 # level; a non-identifier name travels as a bind variable.
                 self.builder.filter_raw(self.builder.attribute_exists(alias, prop.field_path))
+                prop_spec = self._property_term_spec(prop)
                 existing = self.state.var_to_expr.get(str(o))
                 fan_out = self.resolver.fans_out(prop)
                 if existing is None:
@@ -2220,9 +2359,9 @@ class AlgebraVisitor:
                         # ResolvedProperty.multi_valued for one attribute).
                         value_alias = self.builder.fresh_alias(prefix="lv")
                         self.builder.for_inline(value_alias, self._fan_out_source(attr_path))
-                        self._record_var_expr(o, value_alias)
+                        self._record_var_expr(o, value_alias, spec=prop_spec)
                     else:
-                        self._record_var_expr(o, attr_path)
+                        self._record_var_expr(o, attr_path, spec=prop_spec)
                 elif existing != attr_path and str(o) in self.state.maybe_unbound:
                     # An earlier OPTIONAL can leave the variable unbound, and
                     # an unbound variable matches any value (§18.3, #193):
@@ -2233,9 +2372,13 @@ class AlgebraVisitor:
                     if fan_out:
                         read = self.builder.fresh_alias(prefix="lv")
                         self.builder.for_inline(read, self._fan_out_source(attr_path))
-                        self._join_maybe_unbound(str(o), existing, read, f"{read} == {existing}")
+                        self._join_maybe_unbound(
+                            str(o), existing, read, f"{read} == {existing}", new_spec=prop_spec
+                        )
                     elif str(o) not in self.state.rarely_unbound:
-                        self._join_maybe_unbound(str(o), existing, read, f"{read} == {existing}")
+                        self._join_maybe_unbound(
+                            str(o), existing, read, f"{read} == {existing}", new_spec=prop_spec
+                        )
                     else:
                         # A computed value, null only where it errors: split
                         # the document scan, as for a subject, so the bound
@@ -2251,6 +2394,7 @@ class AlgebraVisitor:
                             lambda doc: f"{attribute_path_ref(doc, field_path)} == {existing}",
                             alias=alias,
                             attribute=True,
+                            new_spec=prop_spec,
                         )
                 elif existing != attr_path:
                     # The variable is already bound by an earlier
@@ -2263,7 +2407,13 @@ class AlgebraVisitor:
                     # Under fan-out semantics the join is a membership
                     # test: the bound value must be ONE OF the
                     # attribute's values.
-                    self.builder.filter_raw(self._value_match_expr(attr_path, existing, fan_out=fan_out))
+                    self._join_var_expr(
+                        str(o),
+                        attr_path,
+                        prop_spec,
+                        value_match=self._value_match_expr(attr_path, existing, fan_out=fan_out),
+                        scalar_val=existing if fan_out else None,
+                    )
                 # else: the same expression is already bound — the
                 # triple just re-states what we already knew, no-op.
             elif isinstance(o, (Literal, URIRef)):
@@ -2523,6 +2673,7 @@ class AlgebraVisitor:
         # graph's documents are in scope (#195): ``!= null`` where nothing
         # else excludes the default graph's.
         var_name = str(graph_term)
+        graph_spec = StaticTerm(TAG_URI, stored=True)
         existing = self.state.var_to_expr.get(var_name)
         if existing is not None and var_name in self.state.maybe_unbound:
             if var_name in self.state.graph_vars_unbound_on_entry:
@@ -2531,8 +2682,12 @@ class AlgebraVisitor:
             # Unbound on this row (an OPTIONAL or VALUES UNDEF outside the
             # GRAPH): compatible with any named graph, and takes it.
             self.builder.filter_raw(f"{lhs} != null")
-            self.builder.filter_raw(f"({existing} == null || {lhs} == {existing})")
+            eq_cond = same_term_filter(
+                self.builder, lhs, graph_spec, existing, self.state.var_to_term.get(var_name)
+            )
+            self.builder.filter_raw(f"({existing} == null || {eq_cond})")
             self.state.var_to_expr[var_name] = f"NOT_NULL({existing}, {lhs})"
+            self._set_var_term(var_name, graph_spec)
             self.state.maybe_unbound.discard(var_name)
             return
         if existing is None:
@@ -2543,13 +2698,14 @@ class AlgebraVisitor:
             # implicit-join semantics fire for the graph variable.
             self.builder.filter_raw(f"{lhs} != null")
             self.state.var_to_expr[var_name] = lhs
+            self._set_var_term(var_name, graph_spec)
         else:
             # ?g is already bound — either by a prior FOR in this
             # same GRAPH scope, or by a sibling pattern outside the
             # GRAPH wrapper that binds ?g from a different source.
             # Either way the join is the same shape: equality between
             # this alias's graph_field and the existing expression.
-            self.builder.filter_raw(f"{lhs} == {existing}")
+            self._join_var_expr(var_name, lhs, graph_spec)
 
     def _guard_tenants(self, doc: str, builder: AqlQueryBuilder | None = None) -> None:
         """FILTER *doc* by :meth:`_tenant_test`, when the mapping scopes tenants."""
@@ -2777,6 +2933,7 @@ class AlgebraVisitor:
         if isinstance(subject, Variable):
             name = str(subject)
             subj_expr = attribute_ref(triples_alias, resolved.subject_column)
+            subj_spec = StaticTerm(TAG_URI, stored=True)
             existing_alias = self.state.var_to_doc_alias.get(name)
             existing_expr = self.state.var_to_expr.get(name)
             if existing_alias is None and existing_expr is None:
@@ -2785,6 +2942,7 @@ class AlgebraVisitor:
                 # triple knows it's RPT-bound.
                 self.state.var_to_doc_alias[name] = triples_alias
                 self.state.var_to_expr[name] = subj_expr
+                self._set_var_term(name, subj_spec)
                 self.state.var_to_rpt_class[name] = resolved
                 return
             # ``?s`` was already bound by an earlier triple — could
@@ -2809,10 +2967,12 @@ class AlgebraVisitor:
                         subj_expr,
                         _column_equals(resolved.subject_column, existing_expr),
                         alias=triples_alias,
+                        new_spec=subj_spec,
                     )
                 )
                 if not joined:
-                    self.builder.filter_raw(f"{subj_expr} == {existing_uri_expr}")
+                    assert existing_uri_expr is not None
+                    self._join_var_expr(name, subj_expr, subj_spec, value_match=f"{subj_expr} == {existing_uri_expr}")
             # If the prior binding was PG (no rpt_class entry) and
             # this one is RPT, record the RPT class too so subsequent
             # property triples on this var dispatch through the RPT
@@ -2917,12 +3077,14 @@ class AlgebraVisitor:
             # for the first time in a triple store binds here, the same
             # way the type pattern emitter binds it.
             subj_expr = self.state.var_to_expr.get(str(subject))
+            subj_spec = StaticTerm(TAG_URI, stored=True)
             if subj_expr is None:
                 if not routed and self.resolver.triple_store_class() is None:
                     raise AqlEmitError(f"RPT property triple references unbound subject ?{subject}")
                 if not routed:
                     self.state.var_to_doc_alias[str(subject)] = triples_alias
                 self.state.var_to_expr[str(subject)] = new_subj_expr
+                self._set_var_term(str(subject), subj_spec)
             elif subj_expr != new_subj_expr and not self._join_maybe_unbound(
                 # An earlier OPTIONAL can leave the subject unbound (SPARQL 1.1
                 # §18.3): the row joins every triple and the subject takes the
@@ -2932,17 +3094,22 @@ class AlgebraVisitor:
                 new_subj_expr,
                 _column_equals(rpt_class.subject_column, subj_expr),
                 alias=triples_alias,
+                new_spec=subj_spec,
             ):
-                self.builder.filter_raw(f"{new_subj_expr} == {subj_expr}")
+                self._join_var_expr(str(subject), new_subj_expr, subj_spec)
         # OBJECT — variable / IRI / literal each take a different shape.
         coalesce_expr = triple_object_ref(triples_alias, rpt_class)
         if isinstance(obj, Variable):
             o_name = str(obj)
+            obj_spec = rpt_object_term_spec(
+                predicate, triples_alias, rpt_class, self.resolver.ontology, self.builder
+            )
             existing = self.state.var_to_expr.get(o_name)
             if existing is None:
                 self.state.var_to_expr[o_name] = coalesce_expr
+                self._set_var_term(o_name, obj_spec)
             elif existing != coalesce_expr and not self._join_maybe_unbound(
-                o_name, existing, coalesce_expr, f"{coalesce_expr} == {existing}"
+                o_name, existing, coalesce_expr, f"{coalesce_expr} == {existing}", new_spec=obj_spec
             ):
                 # Object var was bound by a prior triple to a
                 # different expression (PG ``doc._uri``, another RPT
@@ -2950,7 +3117,7 @@ class AlgebraVisitor:
                 # lookup); emit equality FILTER so the cross-product
                 # gets pruned to the SPARQL join — same recipe as
                 # the PG path.
-                self.builder.filter_raw(f"{coalesce_expr} == {existing}")
+                self._join_var_expr(o_name, coalesce_expr, obj_spec)
             return
         if isinstance(obj, URIRef):
             uri_bind = self.builder.bind(str(obj), hint="obj")
@@ -3196,6 +3363,7 @@ class AlgebraVisitor:
         ill-defined for documents, so it is refused.
         """
         target = subject_ref(alias)
+        uri_spec = StaticTerm(TAG_URI, stored=True)
         if isinstance(obj, Variable):
             name = str(obj)
             existing_alias = self.state.var_to_doc_alias.get(name)
@@ -3207,12 +3375,15 @@ class AlgebraVisitor:
             if (
                 existing_alias is None
                 and existing_expr is not None
-                and self._join_maybe_unbound(name, existing_expr, target, f"{target} == {existing_expr}")
+                and self._join_maybe_unbound(
+                    name, existing_expr, target, f"{target} == {existing_expr}", new_spec=uri_spec
+                )
             ):
                 self.state.var_to_doc_alias[name] = alias
                 return
             if existing != target:
-                self.builder.filter_raw(f"{target} == {existing}")
+                assert existing is not None
+                self._join_var_expr(name, target, uri_spec, value_match=f"{target} == {existing}")
             return
         if isinstance(obj, URIRef):
             self.builder.filter_raw(subject_matches(alias, self.builder.bind(str(obj), hint="uri")))
@@ -3288,10 +3459,8 @@ class AlgebraVisitor:
         def join(builder: AqlQueryBuilder, alias: str, value: str | None = value) -> None:
             if value is None:
                 builder.filter_raw(subject_matches(alias, self.builder.bind(str(obj), hint="uri")))
-            elif open_value:
-                self._emit_unbound_join(value, _subject_equals(value), alias=alias, builder=builder)
             else:
-                builder.filter_raw(subject_matches_value(alias, value))
+                self._subject_join_filter(builder, alias, str(obj), value, open_value=open_value)
 
         if len(by_collection) == 1:
             ((collection, classes),) = by_collection.items()
@@ -3327,10 +3496,12 @@ class AlgebraVisitor:
             # is the same value; unbound, it is whichever document matched.
             self.state.var_to_doc_alias[str(obj)] = alias
             self.state.var_to_expr[str(obj)] = subject_ref(alias)
+            self._set_var_term(str(obj), StaticTerm(TAG_URI, stored=True))
             self.state.maybe_unbound.discard(str(obj))
         elif value is not None:
             # The variable keeps its value expression; its document is this.
             self.state.var_to_doc_alias[str(obj)] = alias
+            self._set_var_term(str(obj), StaticTerm(TAG_URI, stored=True))
         else:
             self.state.const_subject_alias[str(obj)] = alias
         return alias
@@ -3858,14 +4029,10 @@ class AlgebraVisitor:
             child.for_(inner, collection)
             for test in self._class_tests(child, inner, by_collection[collection], what):
                 child.filter_raw(test)
-            if match_value is not None and open_value:
-                self._emit_unbound_join(match_value, _subject_equals(match_value), alias=inner, builder=child)
+            if match_value is not None and isinstance(subject, URIRef):
+                child.filter_raw(subject_matches(inner, match_value))
             elif match_value is not None:
-                child.filter_raw(
-                    subject_matches(inner, match_value)
-                    if isinstance(subject, URIRef)
-                    else subject_matches_value(inner, match_value)
-                )
+                self._subject_join_filter(child, inner, str(subject), match_value, open_value=open_value)
             child.return_scalar(inner)
             arm_aqls.append(self.builder.absorb_child(child))
         alias = self.builder.fresh_alias()
@@ -3887,7 +4054,10 @@ class AlgebraVisitor:
             # Bound, the document is the one the value names; unbound, it is
             # whichever matched, so the variable reads the document either way.
             self.state.var_to_expr[str(subject)] = subject_ref(alias)
+            self._set_var_term(str(subject), StaticTerm(TAG_URI, stored=True))
             self.state.maybe_unbound.discard(str(subject))
+        elif match_in_arms and isinstance(subject, Variable):
+            self._set_var_term(str(subject), StaticTerm(TAG_URI, stored=True))
         return alias
 
     def _ensure_subject_alias(self, subject: Any, prop: Any | None = None) -> str:
@@ -4020,6 +4190,7 @@ class AlgebraVisitor:
         if not isinstance(subject, Variable):
             return
         name = str(subject)
+        subj_spec = StaticTerm(TAG_URI, stored=True)
         existing_alias = self.state.var_to_doc_alias.get(name)
         if existing_alias is None:
             self.state.var_to_doc_alias[name] = alias
@@ -4027,18 +4198,26 @@ class AlgebraVisitor:
             new_expr = subject_ref(alias)
             if prior_expr is None:
                 self.state.var_to_expr[name] = new_expr
+                self._set_var_term(name, subj_spec)
                 return
             if prior_expr == new_expr:
+                self._set_var_term(name, subj_spec)
                 return
             # Possibly unbound (§18.3): every document joins and the variable
             # takes its identity; bound, the document is the one it names, so
             # its identity is the same value either way (#193).
             if not self._join_maybe_unbound(
-                name, prior_expr, new_expr, _subject_equals(prior_expr), alias=alias
+                name, prior_expr, new_expr, _subject_equals(prior_expr), alias=alias, new_spec=subj_spec
             ):
                 # Index-friendly and null-safe (``subject_matches_value``):
                 # the ``NOT_NULL(...) == value`` form hid both indexes.
-                self.builder.filter_raw(subject_matches_value(alias, prior_expr))
+                self._join_var_expr(
+                    name,
+                    new_expr,
+                    subj_spec,
+                    value_match=subject_matches_value(alias, prior_expr),
+                    scalar_val=prior_expr,
+                )
             return
         if existing_alias == alias:
             return
@@ -4046,6 +4225,126 @@ class AlgebraVisitor:
         # document in each (PRD §6.1). Written so the new FOR is an index
         # lookup on ``_uri`` / ``_id`` rather than a scan per outer row.
         self.builder.filter_raw(subject_matches_value(alias, subject_ref(existing_alias)))
+
+    def _set_var_term(self, name: str, spec: TermSpec | None) -> None:
+        """Record or clear the :data:`TermSpec` for SPARQL variable *name*."""
+        if spec is None:
+            self.state.var_to_term.pop(name, None)
+        else:
+            self.state.var_to_term[name] = spec
+
+    def _property_term_spec(self, prop: ResolvedProperty) -> TermSpec:
+        """Return the :data:`TermSpec` for values read through *prop*."""
+        return property_term_spec(prop, self.resolver.ontology)
+
+    def _term_aware_match(
+        self,
+        builder: AqlQueryBuilder,
+        name: str,
+        existing: str,
+        new_expr: str,
+        new_spec: TermSpec | None,
+        match: str | Callable[[str], str],
+        *,
+        scalar_val: str | None = None,
+    ) -> str | Callable[[str], str]:
+        """Enrich *match* with RDF term equality against *name*'s existing spec."""
+        existing_spec = self.state.var_to_term.get(name)
+        if not callable(match):
+            return same_term_filter(
+                builder,
+                new_expr,
+                new_spec,
+                existing,
+                existing_spec,
+                value_match=match,
+                scalar_val=scalar_val,
+            )
+        probe_cond = same_term_filter(
+            builder,
+            new_expr,
+            new_spec,
+            existing,
+            existing_spec,
+            value_match="__EQ__",
+            scalar_val=scalar_val or existing,
+        )
+        if probe_cond == "false":
+            return "false"
+        if probe_cond == "__EQ__":
+            return match
+
+        def wrapped(doc: str) -> str:
+            return same_term_filter(
+                builder,
+                new_expr,
+                new_spec,
+                existing,
+                existing_spec,
+                value_match=match(doc),
+                scalar_val=scalar_val or existing,
+            )
+
+        return wrapped
+
+    def _join_var_expr(
+        self,
+        name: str,
+        new_expr: str,
+        new_spec: TermSpec | None,
+        *,
+        value_match: str | None = None,
+        scalar_val: str | None = None,
+    ) -> None:
+        """Emit a term-aware equality FILTER joining *new_expr* to existing *name*."""
+        existing = self.state.var_to_expr[name]
+        existing_spec = self.state.var_to_term.get(name)
+        cond = same_term_filter(
+            self.builder,
+            new_expr,
+            new_spec,
+            existing,
+            existing_spec,
+            value_match=value_match,
+            scalar_val=scalar_val,
+        )
+        self.builder.filter_raw(cond)
+        if isinstance(new_spec, StaticTerm) and not isinstance(existing_spec, StaticTerm):
+            self._set_var_term(name, new_spec)
+
+    def _subject_join_filter(
+        self,
+        builder: AqlQueryBuilder,
+        alias: str,
+        var_name: str,
+        match_value: str,
+        *,
+        open_value: bool = False,
+    ) -> None:
+        """Emit a term-aware subject lookup filter on *alias* against *match_value*."""
+        subj_spec = StaticTerm(TAG_URI, stored=True)
+        if open_value:
+            match = self._term_aware_match(
+                builder,
+                var_name,
+                match_value,
+                subject_ref(alias),
+                subj_spec,
+                _subject_equals(match_value),
+                scalar_val=match_value,
+            )
+            self._emit_unbound_join(match_value, match, alias=alias, builder=builder)
+            return
+        cond = same_term_filter(
+            builder,
+            subject_ref(alias),
+            subj_spec,
+            match_value,
+            self.state.var_to_term.get(var_name),
+            value_match=subject_matches_value(alias, match_value),
+            scalar_val=match_value,
+        )
+        builder.filter_raw(cond)
 
     def _join_maybe_unbound(
         self,
@@ -4056,6 +4355,7 @@ class AlgebraVisitor:
         *,
         alias: str | None = None,
         attribute: bool = False,
+        new_spec: TermSpec | None = None,
     ) -> bool:
         """Join *name*, which an earlier OPTIONAL can leave unbound, to *new_expr*.
 
@@ -4069,8 +4369,11 @@ class AlgebraVisitor:
         """
         if name not in self.state.maybe_unbound:
             return False
-        self._emit_unbound_join(existing, match, alias=alias, attribute=attribute)
+        term_match = self._term_aware_match(self.builder, name, existing, new_expr, new_spec, match)
+        self._emit_unbound_join(existing, term_match, alias=alias, attribute=attribute)
         self.state.var_to_expr[name] = new_expr
+        if new_spec is not None:
+            self._set_var_term(name, new_spec)
         self.state.maybe_unbound.discard(name)
         return True
 
@@ -4136,12 +4439,16 @@ class AlgebraVisitor:
         list, or a one-element ``[scalar]`` otherwise."""
         return f"FLATTEN([{attr_path}])"
 
-    def _record_var_expr(self, var: Variable, expr: str) -> None:
+    def _record_var_expr(self, var: Variable, expr: str, *, spec: TermSpec | None = None) -> None:
         # First binding wins, matching legacy semantics: a variable that
         # appears in two triples gets its first-seen expression and any
         # later occurrence is enforced via FILTER (handled when we wire
         # multi-triple BGP joins).
-        self.state.var_to_expr.setdefault(str(var), expr)
+        name = str(var)
+        if name not in self.state.var_to_expr:
+            self.state.var_to_expr[name] = expr
+            if spec is not None:
+                self._set_var_term(name, spec)
 
     # ------------------------------------------------------------------
     # FILTER expression translation
@@ -4420,6 +4727,20 @@ class AlgebraVisitor:
                     f"in WHERE."
                 )
             mapping.append((key, expr))
+        if self._nested_term_fields:
+            for key, expr in list(mapping):
+                spec = self.state.var_to_term.get(key)
+                if is_dynamic_term(spec):
+                    tag_expr = term_tag_aql(
+                        self.builder, expr, spec, null_guard=(key in self.state.maybe_unbound)
+                    )
+                    mapping.append((nested_term_field(key), tag_expr))
+        elif self.include_term_metadata:
+            term_pairs = [
+                f"{object_key(key)}: {term_tag_aql(self.builder, expr, self.state.var_to_term.get(key), null_guard=True)}"
+                for key, expr in mapping
+            ]
+            mapping.append((TERM_METADATA_KEY, "{ " + ", ".join(term_pairs) + " }"))
         self.builder.return_object(mapping, distinct=self.state.distinct)
 
 

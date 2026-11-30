@@ -19,11 +19,14 @@ from .translate.builder import AqlQueryBuilder
 from .translate.parser import InlineValues, parse_sparql
 from .translate.resolver import SchemaResolver
 from .translate.term_joins import check_term_joins
+from .translate.terms import TERM_METADATA_KEY, split_term_row
 from .translate.visitor import AlgebraVisitor, collect_query_triples
 
 __all__ = [
     "InlineValues",
+    "TERM_METADATA_KEY",
     "TranslateResult",
+    "split_term_row",
     "translate",
     # Federation entry point (CDF M5 WP-C2) — implemented in
     # arango_sparql.partition, re-exported here so the library keeps a
@@ -54,6 +57,10 @@ class TranslateResult:
     bind_vars: dict[str, Any] = field(default_factory=dict)
     warnings: list[dict[str, Any]] = field(default_factory=list)
     schema_warnings: list[dict[str, Any]] = field(default_factory=list)
+    term_metadata_key: str | None = None
+    """When ``include_term_metadata=True``, the reserved top-level key
+    (``$terms``) under which each projected row carries RDF term tags.
+    ``None`` when the default scalar projection is used."""
 
 
 def translate(
@@ -63,6 +70,7 @@ def translate(
     params: dict[str, Any] | None = None,
     tenant_id: str | None = None,
     values: InlineValues | None = None,
+    include_term_metadata: bool = False,
 ) -> TranslateResult:
     """Translate a SPARQL 1.1 query string into AQL.
 
@@ -93,6 +101,13 @@ def translate(
         as the rows written into *sparql*, without parsing them
         (:class:`~arango_sparql.translate.parser.InlineValues`). A bind join's
         seed is the case this is for (arango-solutions-org/arango-sparql-py#160).
+    include_term_metadata:
+        When ``True``, each projected row (and each CONSTRUCT/DESCRIBE
+        triple dict) carries a ``$terms`` sidecar of canonical RDF term
+        tags so W3C protocol serialisers can emit authoritative
+        ``uri`` / ``bnode`` / ``literal`` / ``typed-literal`` bindings
+        (#233 Part 2). Default ``False`` keeps top-level RETURN rows as
+        plain scalars for byte-identical ``/execute``, CDF, and goldens.
 
     Returns
     -------
@@ -114,6 +129,7 @@ def translate(
             base_iri=parsed.base_iri,
             tenant_id=tenant_id,
             query_triples=collect_query_triples(parsed.algebra),
+            include_term_metadata=include_term_metadata,
         )
         visitor.visit(parsed.algebra)
         aql, bind_vars = builder.finalize()
@@ -129,6 +145,7 @@ def translate(
         bind_vars=bind_vars,
         warnings=combined_warnings,
         schema_warnings=schema_warnings,
+        term_metadata_key=TERM_METADATA_KEY if include_term_metadata else None,
     )
 
 

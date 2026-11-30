@@ -106,6 +106,71 @@ def _translate(where: str) -> None:
             "SELECT ?s WHERE { ?s :age ?a FILTER EXISTS { BIND(?a AS ?x) VALUES ?x { 1 } } }",
             id="exists_bind_outer_integer_matches_integer",
         ),
+        # Part 2 (#233): carried term metadata decides kind/datatype mismatches cleanly.
+        pytest.param(
+            'SELECT ?s WHERE { ?s ?p ?o VALUES ?o { "Person/a" } }', id="string_of_an_id_shape"
+        ),
+        pytest.param(
+            'SELECT ?g WHERE { GRAPH ?g { ?s :name ?n } VALUES ?g { "g:1" } }', id="graph_string"
+        ),
+        pytest.param(
+            'SELECT ?s WHERE { ?s :name ?n BIND(UCASE("a"@en) AS ?u) ?t :name ?u }',
+            id="ucase_keeps_the_tag",
+        ),
+        pytest.param(
+            'SELECT ?s WHERE { ?s :name ?n BIND(COALESCE(?z, "A"@en) AS ?u) ?t :name ?u }',
+            id="coalesce_lang_against_string",
+        ),
+        pytest.param(
+            'SELECT ?s WHERE { ?s :born ?b OPTIONAL { ?t :name ?n FILTER EXISTS { VALUES ?b { "x"@en } } } }',
+            id="exists_in_an_optional_body_distinct_datatype",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?s :dbl ?d BIND(?d + 0 AS ?y) ?t :dec ?y }",
+            id="double_arithmetic_to_decimal",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?s :dbl ?d BIND(?d AS ?y) ?t :dec ?y }",
+            id="double_bind_copy_to_decimal",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { { SELECT (SUM(?d) AS ?y) WHERE { ?p :dbl ?d } } ?s :dec ?y }",
+            id="double_sum_to_decimal",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { { SELECT (MAX(?d) AS ?y) WHERE { ?p :dbl ?d } } ?s :dec ?y }",
+            id="double_max_to_decimal",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?s :dbl ?d BIND(?d / 2 AS ?y) ?t :dec ?y }",
+            id="double_division_to_decimal",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { { SELECT (AVG(?d) AS ?y) WHERE { ?p :dbl ?d } } ?s :dec ?y }",
+            id="double_avg_to_decimal",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?s :age ?a FILTER EXISTS { BIND(?a AS ?x) VALUES ?x { 1.0 } } }",
+            id="exists_bind_outer_integer_against_decimal",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?s (:knows|:name) ?o VALUES ?o { <urn:x:a> } }",
+            id="mixed_alternative_path_urn",
+        ),
+        # Untyped DatatypeProperty (no rdfs:range): JSON tags decide; decimal /
+        # date constants never match a stored string/number tag (FILTER false).
+        pytest.param(
+            "SELECT ?s WHERE { ?s :name ?n VALUES ?n { 2.5 } }",
+            id="untyped_property_against_decimal",
+        ),
+        pytest.param(
+            'SELECT ?s WHERE { ?s :name ?n VALUES ?n { "2000-01-01"^^<http://www.w3.org/2001/XMLSchema#date> } }',
+            id="untyped_property_against_date",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?s :name ?n VALUES ?n { 2.5e0 } }",
+            id="untyped_property_against_double",
+        ),
     ],
 )
 def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> None:
@@ -115,7 +180,8 @@ def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> Non
 @pytest.mark.parametrize(
     "where,named",
     [
-        # Of no IRI shape, so an equal stored string is a literal, not this IRI.
+        # Of no IRI shape, so an undeclared PG attribute cannot tell a URN IRI
+        # apart from a plain string without an ontology declaration.
         pytest.param(
             "SELECT ?s WHERE { ?s :homepage ?h VALUES ?h { <urn:x:home> } }", "?h", id="undeclared_urn"
         ),
@@ -123,22 +189,6 @@ def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> Non
             'SELECT ?s WHERE { ?s :homepage ?h VALUES ?h { "http://ex.org/home" } }',
             "?h",
             id="undeclared_iri_shaped_string",
-        ),
-        pytest.param(
-            'SELECT ?s WHERE { ?s ?p ?o VALUES ?o { "Person/a" } }', "?o", id="string_of_an_id_shape"
-        ),
-        pytest.param(
-            'SELECT ?g WHERE { GRAPH ?g { ?s :name ?n } VALUES ?g { "g:1" } }', "?g", id="graph_string"
-        ),
-        pytest.param(
-            'SELECT ?s WHERE { ?s :name ?n BIND(UCASE("a"@en) AS ?u) ?t :name ?u }',
-            "?u",
-            id="ucase_keeps_the_tag",
-        ),
-        pytest.param(
-            'SELECT ?s WHERE { ?s :name ?n BIND(COALESCE(?z, "A"@en) AS ?u) ?t :name ?u }',
-            "?u",
-            id="coalesce",
         ),
         pytest.param(
             "SELECT ?s WHERE { ?s :name ?n BIND(?n / 2 AS ?h) ?t :homepage ?h }", "?h", id="division"
@@ -158,58 +208,14 @@ def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> Non
             id="datetime_against_a_declared_datetime",
         ),
         pytest.param(
-            'SELECT ?s WHERE { ?s :born ?b OPTIONAL { ?t :name ?n FILTER EXISTS { VALUES ?b { "x"@en } } } }',
+            'SELECT ?s WHERE { ?s :ts ?b OPTIONAL { ?t :name ?n FILTER EXISTS { VALUES ?b { "2000-01-01T00:00:00Z"^^<http://www.w3.org/2001/XMLSchema#dateTime> } } } }',
             "?b",
-            id="exists_in_an_optional_body",
-        ),
-        # Review of #245: computed numeric values must not keep _STORED and bypass _safe.
-        pytest.param(
-            "SELECT ?s WHERE { ?s :dbl ?d BIND(?d + 0 AS ?y) ?t :dec ?y }",
-            "?y",
-            id="double_arithmetic_to_decimal",
-        ),
-        pytest.param(
-            "SELECT ?s WHERE { ?s :dbl ?d BIND(?d AS ?y) ?t :dec ?y }",
-            "?y",
-            id="double_bind_copy_to_decimal",
-        ),
-        pytest.param(
-            "SELECT ?s WHERE { { SELECT (SUM(?d) AS ?y) WHERE { ?p :dbl ?d } } ?s :dec ?y }",
-            "?y",
-            id="double_sum_to_decimal",
-        ),
-        pytest.param(
-            "SELECT ?s WHERE { { SELECT (MAX(?d) AS ?y) WHERE { ?p :dbl ?d } } ?s :dec ?y }",
-            "?y",
-            id="double_max_to_decimal",
-        ),
-        # Review of #245: division and AVG promote float/double, not always decimal.
-        pytest.param(
-            "SELECT ?s WHERE { ?s :dbl ?d BIND(?d / 2 AS ?y) ?t :dec ?y }",
-            "?y",
-            id="double_division_to_decimal",
-        ),
-        pytest.param(
-            "SELECT ?s WHERE { { SELECT (AVG(?d) AS ?y) WHERE { ?p :dbl ?d } } ?s :dec ?y }",
-            "?y",
-            id="double_avg_to_decimal",
+            id="exists_in_an_optional_body_datetime",
         ),
         pytest.param(
             "SELECT ?s WHERE { { SELECT (AVG(?n) AS ?y) WHERE { ?p :name ?n } } ?s :dec ?y }",
             "?y",
             id="untyped_avg_to_decimal",
-        ),
-        # Review of #245: EXISTS must propagate outer shapes into BIND.
-        pytest.param(
-            "SELECT ?s WHERE { ?s :age ?a FILTER EXISTS { BIND(?a AS ?x) VALUES ?x { 1.0 } } }",
-            "?x",
-            id="exists_bind_outer_integer_against_decimal",
-        ),
-        # Alternative path mixing an object property and a datatype property can bind a literal.
-        pytest.param(
-            "SELECT ?s WHERE { ?s (:knows|:name) ?o VALUES ?o { <urn:x:a> } }",
-            "?o",
-            id="mixed_alternative_path_urn",
         ),
     ],
 )
@@ -222,12 +228,13 @@ def test_a_join_on_terms_its_aql_value_cannot_tell_apart_is_refused(where: str, 
 
 def test_the_refusal_names_the_variable_both_terms_and_the_join() -> None:
     with pytest.raises(UnsupportedSparqlError) as refused:
-        _translate('SELECT ?s WHERE { ?s :name ?n VALUES ?n { "A"@en } }')
+        _translate(
+            'SELECT ?s WHERE { ?s :ts ?b VALUES ?b { "2000-01-01T00:00:00Z"^^<http://www.w3.org/2001/XMLSchema#dateTime> } }'
+        )
     message = str(refused.value)
     assert message.startswith(
-        '?n is joined in a join on a stored literal (the value of <http://ex.org/name>) and "A"@en'
+        "?b is joined in a join on a stored literal declared xsd:dateTime (the value of <http://ex.org/ts>) and"
     )
-    assert "compares their AQL values, not their RDF terms" in message
     assert "arango-solutions-org/arango-sparql-py#233" in message
 
 
@@ -235,12 +242,47 @@ def test_a_federation_seed_is_checked_as_a_trailing_values_is() -> None:
     # A seed from an earlier leg arrives as SPARQL-JSON bindings, rendered as
     # a trailing VALUES clause, and is joined like one.
     resolver = SchemaResolver.from_turtle(_TTL)
+    # Language-tagged seed against untyped string property is now answered (FILTER false).
+    lang_plan = translate_partition(
+        _PREFIX + "SELECT ?s ?n WHERE { ?s :name ?n }",
+        resolver=resolver,
+        canonical_keys=["?s"],
+        seed_bindings=[{"n": {"type": "literal", "value": "A", "xml:lang": "en"}}],
+    )
+    assert "FILTER false" in lang_plan.aql
+    # A numeric seed against the same untyped property is also answered: JSON
+    # never tags a stored value as xsd:decimal, so the join is FILTER false
+    # (CDF bind-join seeds mix strings with 2.5 / True / None).
+    decimal_plan = translate_partition(
+        _PREFIX + "SELECT ?s ?n WHERE { ?s :name ?n }",
+        resolver=resolver,
+        canonical_keys=["?s"],
+        seed_bindings=[
+            {
+                "n": {
+                    "type": "literal",
+                    "value": "2.5",
+                    "datatype": "http://www.w3.org/2001/XMLSchema#decimal",
+                }
+            }
+        ],
+    )
+    assert "FILTER false" in decimal_plan.aql
+    # Zoned dateTime seed against xsd:dateTime property still cannot be decided lexically.
     with pytest.raises(UnsupportedSparqlError, match="#233"):
         translate_partition(
-            _PREFIX + "SELECT ?s ?n WHERE { ?s :name ?n }",
+            _PREFIX + "SELECT ?s ?b WHERE { ?s :ts ?b }",
             resolver=resolver,
             canonical_keys=["?s"],
-            seed_bindings=[{"n": {"type": "literal", "value": "A", "xml:lang": "en"}}],
+            seed_bindings=[
+                {
+                    "b": {
+                        "type": "literal",
+                        "value": "2000-01-01T00:00:00Z",
+                        "datatype": "http://www.w3.org/2001/XMLSchema#dateTime",
+                    }
+                }
+            ],
         )
     translate_partition(
         _PREFIX + "SELECT ?s ?n WHERE { ?s :name ?n }",

@@ -66,6 +66,14 @@ from rdflib.paths import AlternativePath
 
 from ..errors import AqlEmitError
 from .builder import attribute_ref, indent_aql
+from .terms import (
+    DynamicTerm,
+    TermSpec,
+    coalesce_term_spec,
+    nested_term_field,
+    static_consensus,
+    term_tag_aql,
+)
 
 if TYPE_CHECKING:
     from .visitor import AlgebraVisitor
@@ -212,6 +220,7 @@ def _emit_union_of_arms(
     # never absorbs it, so the parent's counters stay put.
     outer_vars = set(visitor.state.var_to_expr.keys())
     arm_var_sets: list[set[str]] = []
+    arm_var_specs: dict[str, list[TermSpec | None]] = {}
     # Outer variables an earlier OPTIONAL can leave unbound, which an arm
     # joins with any value (SPARQL 1.1 §18.3) and so fills: its expression
     # for them changed (``NOT_NULL(outer, inner)``). They are projected like
@@ -222,6 +231,13 @@ def _emit_union_of_arms(
         probe = _spawn_child(visitor)
         driver(probe)
         arm_var_sets.append(set(probe.state.var_to_expr.keys()) - outer_vars)
+        for name in probe.state.var_to_expr:
+            if name not in outer_vars or (
+                name in visitor.state.maybe_unbound
+                and probe.state.var_to_expr.get(name, visitor.state.var_to_expr[name])
+                != visitor.state.var_to_expr[name]
+            ):
+                arm_var_specs.setdefault(name, []).append(probe.state.var_to_term.get(name))
         filled.update(
             name
             for name in outer_vars & visitor.state.maybe_unbound
@@ -261,6 +277,23 @@ def _emit_union_of_arms(
         # Strip internal sigils from the user-visible projection.
         all_vars = user_vars
     all_vars = [*all_vars, *sorted(filled - set(all_vars))]
+
+    # Decide which UNION variables need a per-arm ``$t_<var>`` metadata field:
+    # if every binding arm agrees on one non-dynamic TermSpec, the variable
+    # keeps that spec statically with zero extra fields in the UNION rows.
+    var_consensus: dict[str, TermSpec] = {}
+    dynamic_term_vars: set[str] = set()
+    for var_name in all_vars:
+        if var_name == "_path_hit":
+            continue
+        specs = arm_var_specs.get(var_name, [])
+        if not specs:
+            continue
+        consensus = static_consensus(specs)
+        if consensus is not None:
+            var_consensus[var_name] = consensus
+        else:
+            dynamic_term_vars.add(var_name)
 
     # ---- Phase 2: emit each arm with full-schema projection ---------
     # Variables some arm does not bind (it projects ``null``) or binds to a
@@ -307,6 +340,17 @@ def _emit_union_of_arms(
                 continue
             expr = cv.state.var_to_expr.get(var_name, "null")
             mapping.append((var_name, expr))
+            if var_name in dynamic_term_vars:
+                if var_name in cv.state.var_to_expr:
+                    tag_expr = term_tag_aql(
+                        cv.builder,
+                        expr,
+                        cv.state.var_to_term.get(var_name),
+                        null_guard=(var_name in cv.state.maybe_unbound),
+                    )
+                else:
+                    tag_expr = "null"
+                mapping.append((nested_term_field(var_name), tag_expr))
         cv.builder.return_object(mapping)
         return visitor.builder.absorb_child(cv.builder)
 
@@ -342,11 +386,21 @@ def _emit_union_of_arms(
             # Sentinel only — never surface in SELECT * / projection.
             continue
         new_expr = attribute_ref(row_alias, var_name)
+        arm_spec: TermSpec | None = (
+            DynamicTerm(attribute_ref(row_alias, nested_term_field(var_name)))
+            if var_name in dynamic_term_vars
+            else var_consensus.get(var_name)
+        )
         existing = visitor.state.var_to_expr.get(var_name)
         if var_name in filled and existing is not None:
             # Every arm already held it compatible with the outer value; an
             # arm that filled it carries the value, the others the outer one.
+            existing_spec = visitor.state.var_to_term.get(var_name)
             visitor.state.var_to_expr[var_name] = f"NOT_NULL({existing}, {new_expr})"
+            visitor._set_var_term(  # noqa: SLF001
+                var_name,
+                coalesce_term_spec(visitor.builder, existing, existing_spec, new_expr, arm_spec),
+            )
             if var_name not in unbound_in_some_arm:
                 visitor.state.maybe_unbound.discard(var_name)
             continue
@@ -354,11 +408,12 @@ def _emit_union_of_arms(
             if var_name in arm_relationships and var_name not in not_relationship:
                 visitor.state.relationship_nodes[var_name] = arm_relationships[var_name]
             visitor.state.var_to_expr[var_name] = new_expr
+            visitor._set_var_term(var_name, arm_spec)  # noqa: SLF001
             if var_name in unbound_in_some_arm:
                 visitor.state.maybe_unbound.add(var_name)
             continue
         if existing != new_expr:
-            visitor.builder.filter_raw(f"{new_expr} == {existing}")
+            visitor._join_var_expr(var_name, new_expr, arm_spec)  # noqa: SLF001
 
 
 def _spawn_child(visitor: AlgebraVisitor) -> AlgebraVisitor:
@@ -433,6 +488,7 @@ def _spawn_child(visitor: AlgebraVisitor) -> AlgebraVisitor:
         describe_resources=visitor.describe_resources,
     )
     cv.state.var_to_expr = dict(visitor.state.var_to_expr)
+    cv.state.var_to_term = dict(visitor.state.var_to_term)
     visitor.state.share_query_state(cv.state)
     # An outer variable an arm re-projects keeps "can be unbound" (#59).
     cv.state.maybe_unbound = set(visitor.state.maybe_unbound)
@@ -442,6 +498,7 @@ def _spawn_child(visitor: AlgebraVisitor) -> AlgebraVisitor:
     # OPTIONAL-body scope (#125): what an enclosing body hid, what an
     # enclosing EXISTS substitutes.
     cv.state.hidden_outer = dict(visitor.state.hidden_outer)
+    cv.state.hidden_outer_terms = dict(visitor.state.hidden_outer_terms)
     cv.state.hidden_outer_unbound = set(visitor.state.hidden_outer_unbound)
     cv.state.substituted = set(visitor.state.substituted)
     cv.state.outer_subject_homes = dict(visitor.state.outer_subject_homes)

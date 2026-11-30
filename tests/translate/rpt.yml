@@ -189,7 +189,7 @@ cases:
       FILTER doc2.subject_uri == doc1.subject_uri
       FOR doc3 IN @@c1__triples
       FILTER doc3.predicate == @_p4_pred
-      FILTER doc3.subject_uri == NOT_NULL(doc2.object_uri, doc2.object_value)
+      FILTER (doc3.subject_uri == NOT_NULL(doc2.object_uri, doc2.object_value) && doc2.object_uri != null)
       RETURN { s: doc1.subject_uri, c: NOT_NULL(doc3.object_uri, doc3.object_value) }
     expected_bind_vars:
       "@c1__triples": "_triples"
@@ -211,7 +211,7 @@ cases:
       FILTER doc2.subject_uri == doc1.subject_uri
       FOR doc3 IN @@c1__triples
       FILTER doc3.predicate == @_p4_pred
-      FILTER doc3.subject_uri == NOT_NULL(doc2.object_uri, doc2.object_value)
+      FILTER (doc3.subject_uri == NOT_NULL(doc2.object_uri, doc2.object_value) && doc2.object_uri != null)
       RETURN { s: doc1.subject_uri, c: NOT_NULL(doc3.object_uri, doc3.object_value) }
     expected_bind_vars:
       "@c1__triples": "_triples"
@@ -242,7 +242,7 @@ cases:
       (
         FOR doc4 IN @@c2__triples
         FILTER doc4.predicate == @_p4_pred
-        FILTER doc4.subject_uri == NOT_NULL(doc2.object_uri, doc2.object_value)
+        FILTER (doc4.subject_uri == NOT_NULL(doc2.object_uri, doc2.object_value) && doc2.object_uri != null)
         RETURN { r: NOT_NULL(doc4.object_uri, doc4.object_value) }
       )
       )
@@ -256,6 +256,9 @@ cases:
       "_p4_pred": "http://ex.org/knows"
 
   - name: triple_store_zero_or_more_from_a_constant
+    # ``:knows`` is undeclared in the file ontology, so arm 0 yields a URI
+    # while arm 1 reads an untyped RPT object: ``$t_r`` keeps UNION_DISTINCT
+    # term-exact (#233).
     sparql: |
       PREFIX : <http://ex.org/>
       SELECT ?r WHERE { <http://ex.org/alice> :knows? ?r }
@@ -263,21 +266,28 @@ cases:
       FOR row3 IN UNION_DISTINCT(
       (
         FOR empty1 IN [1]
-        RETURN { r: @_p1_uri }
+        RETURN { r: @_p1_uri, `$t_r`: @_p2_t_uri }
       ),
       (
         FOR doc2 IN @@c1__triples
-        FILTER doc2.predicate == @_p2_pred
-        FILTER doc2.subject_uri == @_p3_uri
-        RETURN { r: NOT_NULL(doc2.object_uri, doc2.object_value) }
+        FILTER doc2.predicate == @_p3_pred
+        FILTER doc2.subject_uri == @_p4_uri
+        RETURN { r: NOT_NULL(doc2.object_uri, doc2.object_value), `$t_r`: (doc2.object_uri != null ? (STARTS_WITH(doc2.object_uri, @_p5_bnode_pfx) ? @_p6_t_bnode : @_p2_t_uri) : (doc2.object_value == null ? null : IS_BOOL(doc2.object_value) ? @_p7_t_bool : IS_NUMBER(doc2.object_value) ? (FLOOR(doc2.object_value) == doc2.object_value ? @_p8_t_int : @_p9_t_dbl) : @_p10_t_str)) }
       )
       )
       RETURN { r: row3.r }
     expected_bind_vars:
       "_p1_uri": "http://ex.org/alice"
+      "_p2_t_uri": "uri"
       "@c1__triples": "_triples"
-      "_p2_pred": "http://ex.org/knows"
-      "_p3_uri": "http://ex.org/alice"
+      "_p3_pred": "http://ex.org/knows"
+      "_p4_uri": "http://ex.org/alice"
+      "_p5_bnode_pfx": "_:"
+      "_p6_t_bnode": "bnode"
+      "_p7_t_bool": "lit:http://www.w3.org/2001/XMLSchema#boolean"
+      "_p8_t_int": "lit:http://www.w3.org/2001/XMLSchema#integer"
+      "_p9_t_dbl": "lit:http://www.w3.org/2001/XMLSchema#double"
+      "_p10_t_str": "lit:http://www.w3.org/2001/XMLSchema#string"
 
   # Join order (visitor._order_bgp): a triple whose subject is known comes
   # first, and its object then makes the next triple's subject known, so the
@@ -294,7 +304,7 @@ cases:
       FILTER doc1.subject_uri == @_p2_uri
       FOR doc2 IN @@c1__triples
       FILTER doc2.predicate == @_p3_pred
-      FILTER doc2.subject_uri == NOT_NULL(doc1.object_uri, doc1.object_value)
+      FILTER (doc2.subject_uri == NOT_NULL(doc1.object_uri, doc1.object_value) && doc1.object_uri != null)
       RETURN { id: NOT_NULL(doc2.object_uri, doc2.object_value) }
     expected_bind_vars:
       "@c1__triples": "_triples"

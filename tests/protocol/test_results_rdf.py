@@ -336,3 +336,43 @@ def test_rdf_xml_output_is_well_formed_xml() -> None:
     body = render_construct("application/rdf+xml", _DEFAULT_ROWS)
     root = ET.fromstring(body)
     assert root.tag.endswith("}RDF")
+
+
+def test_term_metadata_sidecar_builds_exact_rdflib_terms() -> None:
+    """Authoritative ``$terms`` on a CONSTRUCT triple overrides heuristics (#233)."""
+    rows = [
+        [
+            {
+                "subject": "http://ex.org/Alice",
+                "predicate": "http://ex.org/name",
+                "object": "Alice",
+                "$terms": {
+                    "subject": "uri",
+                    "predicate": "uri",
+                    "object": "lang:en",
+                },
+            },
+            {
+                "subject": "http://ex.org/Alice",
+                "predicate": "http://ex.org/homepage",
+                "object": "http://ex.org/home",
+                "$terms": {
+                    "subject": "uri",
+                    "predicate": "uri",
+                    "object": "lit:http://www.w3.org/2001/XMLSchema#string",
+                },
+            },
+        ]
+    ]
+    g = Graph()
+    g.parse(data=render_construct("application/n-triples", rows), format="nt")
+    assert (
+        URIRef("http://ex.org/Alice"),
+        URIRef("http://ex.org/name"),
+        Literal("Alice", lang="en"),
+    ) in g
+    # IRI-shaped text tagged as xsd:string stays a plain Literal, not a URIRef
+    # (``lit:xsd:string`` decodes to an untyped literal, matching SPARQL JSON).
+    objects = {o for s, p, o in g if p == URIRef("http://ex.org/homepage")}
+    assert objects == {Literal("http://ex.org/home")}
+    assert not any(isinstance(o, URIRef) for o in objects)

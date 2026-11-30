@@ -195,7 +195,9 @@ cases:
     # arm picks up the ``FILTER HAS(doc, "p")`` predicate-existence
     # guard the variable-object BGP emitter attaches to every
     # ``?s :p ?o`` triple; the identity arm has no triple and
-    # therefore no guard.
+    # therefore no guard. Because ``:p`` is undeclared, arm 0 yields
+    # a URI while arm 1 yields an untyped attribute, so ``$t_o``
+    # keeps ``UNION_DISTINCT`` term-exact (#233).
     sparql: |
       PREFIX : <http://ex.org/>
       SELECT ?s ?o WHERE { ?s :p? ?o }
@@ -203,18 +205,24 @@ cases:
       FOR row3 IN UNION_DISTINCT(
       (
         FOR doc1 IN @@c1_Document
-        RETURN { o: NOT_NULL(doc1._uri, doc1._id), s: NOT_NULL(doc1._uri, doc1._id) }
+        RETURN { o: NOT_NULL(doc1._uri, doc1._id), `$t_o`: @_p1_t_uri, s: NOT_NULL(doc1._uri, doc1._id) }
       ),
       (
         FOR doc2 IN @@c2_Document
         FILTER HAS(doc2, "p")
-        RETURN { o: doc2.p, s: NOT_NULL(doc2._uri, doc2._id) }
+        RETURN { o: doc2.p, `$t_o`: (doc2.p == null ? null : IS_BOOL(doc2.p) ? @_p2_t_bool : IS_NUMBER(doc2.p) ? (FLOOR(doc2.p) == doc2.p ? @_p3_t_int : @_p4_t_dbl) : (IS_STRING(doc2.p) && REGEX_TEST(doc2.p, @_p6_iri_re) ? @_p1_t_uri : @_p5_t_str)), s: NOT_NULL(doc2._uri, doc2._id) }
       )
       )
       RETURN { s: row3.s, o: row3.o }
     expected_bind_vars:
       "@c1_Document": "Document"
+      "_p1_t_uri": "uri"
       "@c2_Document": "Document"
+      "_p2_t_bool": "lit:http://www.w3.org/2001/XMLSchema#boolean"
+      "_p3_t_int": "lit:http://www.w3.org/2001/XMLSchema#integer"
+      "_p4_t_dbl": "lit:http://www.w3.org/2001/XMLSchema#double"
+      "_p5_t_str": "lit:http://www.w3.org/2001/XMLSchema#string"
+      "_p6_iri_re": "^[A-Za-z][A-Za-z0-9+\\-.]*://\\S+$"
 
   - name: mul_path_one_or_more_depth_two
     # ``?s :p+ ?o`` with max_depth=2 → two arms (one-hop, two-hop),
@@ -262,7 +270,10 @@ cases:
 
   - name: mul_path_zero_or_more_depth_two
     # ``?s :p* ?o`` with max_depth=2 → three arms (identity, one-hop,
-    # two-hop) and the three-hop depth-guard walk.
+    # two-hop) and the three-hop depth-guard walk. Because ``:p`` is
+    # undeclared, arm 0 yields a URI while the hop arms yield untyped
+    # attributes, so ``$t_o`` keeps ``UNION_DISTINCT`` and ``MINUS``
+    # term-exact (#233).
     sparql: |
       PREFIX : <http://ex.org/>
       SELECT ?s ?o WHERE { ?s :p* ?o }
@@ -271,12 +282,12 @@ cases:
       LET reach8 = UNION_DISTINCT(
       (
         FOR doc1 IN @@c1_Document
-        RETURN { o: NOT_NULL(doc1._uri, doc1._id), s: NOT_NULL(doc1._uri, doc1._id) }
+        RETURN { o: NOT_NULL(doc1._uri, doc1._id), `$t_o`: @_p2_t_uri, s: NOT_NULL(doc1._uri, doc1._id) }
       ),
       (
         FOR doc2 IN @@c2_Document
         FILTER HAS(doc2, "p")
-        RETURN { o: doc2.p, s: NOT_NULL(doc2._uri, doc2._id) }
+        RETURN { o: doc2.p, `$t_o`: (doc2.p == null ? null : IS_BOOL(doc2.p) ? @_p3_t_bool : IS_NUMBER(doc2.p) ? (FLOOR(doc2.p) == doc2.p ? @_p4_t_int : @_p5_t_dbl) : (IS_STRING(doc2.p) && REGEX_TEST(doc2.p, @_p7_iri_re) ? @_p2_t_uri : @_p6_t_str)), s: NOT_NULL(doc2._uri, doc2._id) }
       ),
       (
         FOR doc3 IN @@c3_Document
@@ -284,7 +295,7 @@ cases:
         FOR doc4 IN @@c3_Document
         FILTER (doc3.p != null && (doc4._uri == doc3.p || (doc4._uri == null && doc4._id == doc3.p)))
         FILTER HAS(doc4, "p")
-        RETURN { o: doc4.p, s: NOT_NULL(doc3._uri, doc3._id) }
+        RETURN { o: doc4.p, `$t_o`: (doc4.p == null ? null : IS_BOOL(doc4.p) ? @_p3_t_bool : IS_NUMBER(doc4.p) ? (FLOOR(doc4.p) == doc4.p ? @_p4_t_int : @_p5_t_dbl) : (IS_STRING(doc4.p) && REGEX_TEST(doc4.p, @_p7_iri_re) ? @_p2_t_uri : @_p6_t_str)), s: NOT_NULL(doc3._uri, doc3._id) }
       )
       )
       LET beyond9 = (
@@ -296,7 +307,7 @@ cases:
         FOR doc7 IN @@c4_Document
         FILTER (doc6.p != null && (doc7._uri == doc6.p || (doc7._uri == null && doc7._id == doc6.p)))
         FILTER HAS(doc7, "p")
-        RETURN { o: doc7.p, s: NOT_NULL(doc5._uri, doc5._id) }
+        RETURN { o: doc7.p, `$t_o`: (doc7.p == null ? null : IS_BOOL(doc7.p) ? @_p3_t_bool : IS_NUMBER(doc7.p) ? (FLOOR(doc7.p) == doc7.p ? @_p4_t_int : @_p5_t_dbl) : (IS_STRING(doc7.p) && REGEX_TEST(doc7.p, @_p7_iri_re) ? @_p2_t_uri : @_p6_t_str)), s: NOT_NULL(doc5._uri, doc5._id) }
       )
       FILTER LENGTH(MINUS(beyond9, reach8)) == 0 || FAIL(@_p1_path_depth)
       FOR row10 IN reach8
@@ -304,7 +315,13 @@ cases:
     expected_bind_vars:
       "_p1_path_depth": "E_SPARQL_PATH_DEPTH: property path <http://ex.org/p>* reaches nodes more than 2 repetitions away, past SchemaResolver.property_path_max_depth (2). The query is refused rather than answered without them; raise property_path_max_depth to answer it."
       "@c1_Document": "Document"
+      "_p2_t_uri": "uri"
       "@c2_Document": "Document"
+      "_p3_t_bool": "lit:http://www.w3.org/2001/XMLSchema#boolean"
+      "_p4_t_int": "lit:http://www.w3.org/2001/XMLSchema#integer"
+      "_p5_t_dbl": "lit:http://www.w3.org/2001/XMLSchema#double"
+      "_p6_t_str": "lit:http://www.w3.org/2001/XMLSchema#string"
+      "_p7_iri_re": "^[A-Za-z][A-Za-z0-9+\\-.]*://\\S+$"
       "@c3_Document": "Document"
       "@c4_Document": "Document"
 

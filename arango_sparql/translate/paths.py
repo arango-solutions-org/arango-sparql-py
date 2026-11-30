@@ -71,6 +71,7 @@ from rdflib.paths import (
 
 from ..errors import PATH_DEPTH_EXCEEDED_CODE, UnsupportedSparqlError
 from .builder import indent_aql, subject_ref
+from .terms import TAG_URI, StaticTerm, static_term_for_constant
 
 if TYPE_CHECKING:
     from .visitor import AlgebraVisitor
@@ -824,14 +825,17 @@ def _emit_zero_hop_path(
     """
     if isinstance(subject, URIRef):
         uri_expr = visitor.builder.bind(str(subject), hint="uri")
+        uri_spec: Any = static_term_for_constant(subject)
     elif (
         isinstance(subject, Variable)
         and str(subject) not in visitor.state.var_to_doc_alias
         and str(subject) in visitor.state.var_to_expr
     ):
         uri_expr = visitor.state.var_to_expr[str(subject)]
+        uri_spec = visitor.state.var_to_term.get(str(subject))
     else:
         uri_expr = subject_ref(visitor._ensure_subject_alias(subject))
+        uri_spec = StaticTerm(TAG_URI, stored=True)
     if not visitor.builder.has_for_clause():
         # The arm reads no collection (a UNION arm is its own subquery);
         # give its FILTER/RETURN a scope, as an empty BGP does (``visit_BGP``).
@@ -841,8 +845,9 @@ def _emit_zero_hop_path(
         existing = visitor.state.var_to_expr.get(o_name)
         if existing is None:
             visitor.state.var_to_expr[o_name] = uri_expr
+            visitor._set_var_term(o_name, uri_spec)  # noqa: SLF001
         elif existing != uri_expr:
-            visitor.builder.filter_raw(f"{uri_expr} == {existing}")
+            visitor._join_var_expr(o_name, uri_expr, uri_spec)  # noqa: SLF001
         return
     if isinstance(obj, URIRef):
         bind = visitor.builder.bind(str(obj), hint="uri")

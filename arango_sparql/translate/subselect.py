@@ -46,12 +46,33 @@ them via the ``ToMultiSet`` wrapper and we honour that.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from rdflib import Literal, URIRef, Variable
+from rdflib import BNode, Literal, URIRef, Variable
 
 from ..errors import UnsupportedSparqlError
+from ..iri_shape import looks_like_iri
 from .builder import attribute_ref
+from .terms import (
+    TAG_BOOLEAN,
+    TAG_INTEGER,
+    TAG_STRING,
+    TAG_URI,
+    DynamicTerm,
+    StaticTerm,
+    StoredRptObjectTerm,
+    StoredUntypedTerm,
+    TermSpec,
+    coalesce_term_spec,
+    is_dynamic_term,
+    nested_term_field,
+    rdflib_term_tag,
+    same_term_filter,
+    specs_disjoint,
+    static_term_for_constant,
+    term_tag_aql,
+)
 
 if TYPE_CHECKING:
     from .visitor import AlgebraVisitor
@@ -164,6 +185,7 @@ def _emit_subselect(
         # Whether a union in the sub-select may keep one row per IRI (#148).
         query_triples=visitor.query_triples,
         describe_resources=visitor.describe_resources,
+        _nested_term_fields=True,
     )
     # Per-query state: sigil counters and the tenant commitment (#211); the
     # sub-select's own scope stays its own.
@@ -176,13 +198,25 @@ def _emit_subselect(
     row_alias = visitor.builder.fresh_alias(prefix="row")
     visitor.builder.for_subquery(row_alias, inner_aql)
 
+    pv_names = [str(v) for v in inner_pv]
+    child_terms: dict[str, TermSpec | None] = {}
+    for var_name in pv_names:
+        spec = child_visitor.state.var_to_term.get(var_name)
+        if is_dynamic_term(spec):
+            child_terms[var_name] = DynamicTerm(attribute_ref(row_alias, nested_term_field(var_name)))
+        elif isinstance(spec, StoredRptObjectTerm):
+            child_terms[var_name] = StoredUntypedTerm(allow_iri=True)
+        else:
+            child_terms[var_name] = spec
+
     # A column the sub-select can leave unbound (an OPTIONAL inside it, or a
     # MIN / MAX / SUM … that can be unbound) stays so outside (#59).
     _bind_outer_scope(
         visitor,
         row_alias,
-        [str(v) for v in inner_pv],
+        pv_names,
         unbound={str(v) for v in inner_pv if str(v) in child_visitor.state.maybe_unbound},
+        term_specs=child_terms,
     )
     if graph_column is not None:
         # The graph each row came from is the GRAPH variable's value (#195).
@@ -195,7 +229,14 @@ def _emit_subselect(
                 f"a sub-SELECT inside GRAPH ?{graph_var} needs a pattern outside OPTIONAL that reads the "
                 f"graph's documents"
             )
-        _bind_outer_scope(visitor, row_alias, [graph_var], unbound=set(), fields={graph_var: graph_column})
+        _bind_outer_scope(
+            visitor,
+            row_alias,
+            [graph_var],
+            unbound=set(),
+            fields={graph_var: graph_column},
+            term_specs={graph_var: StaticTerm(TAG_URI, stored=True)},
+        )
 
 
 def _inherit_graph_scope(visitor: AlgebraVisitor, child_visitor: AlgebraVisitor, inner: Any) -> str | None:
@@ -240,6 +281,7 @@ def _inherit_graph_scope(visitor: AlgebraVisitor, child_visitor: AlgebraVisitor,
     expr = visitor.state.var_to_expr.get(name)
     if expr is not None and name not in visitor.state.maybe_unbound:
         child_visitor.state.var_to_expr[column] = expr
+        child_visitor._set_var_term(column, visitor.state.var_to_term.get(name) or StaticTerm(TAG_URI, stored=True))  # noqa: SLF001
         return None
     if expr is not None and name in visitor.state.graph_vars_unbound_on_entry:
         # An OPTIONAL of this GRAPH group bound ?g first (review of #198).
@@ -324,38 +366,91 @@ def _emit_values(visitor: AlgebraVisitor, values_node: Any) -> None:
     from .visitor import _term_to_python
 
     rows_python: list[dict[str, Any]] = []
+    rows_tags: list[dict[str, str | None]] = []
     for row in res:
         # rdflib's row dict keys are ``Variable`` objects; we
         # index by string name for stable JSON output.
         term_by_name = {str(k): v for k, v in row.items()}
-        rows_python.append(
-            {
-                name: (
-                    None
-                    if not isinstance(term_by_name.get(name), (URIRef, Literal))
-                    else _term_to_python(term_by_name[name])
-                )
-                for name in var_names
-            }
-        )
+        val_row: dict[str, Any] = {}
+        tag_row: dict[str, str | None] = {}
+        for name in var_names:
+            term = term_by_name.get(name)
+            if isinstance(term, BNode):
+                val_row[name] = f"_:{term}"
+                tag_row[name] = rdflib_term_tag(term)
+            elif isinstance(term, (URIRef, Literal)):
+                val_row[name] = _term_to_python(term)
+                tag_row[name] = rdflib_term_tag(term)
+            else:
+                val_row[name] = None
+                tag_row[name] = None
+        rows_python.append(val_row)
+        rows_tags.append(tag_row)
 
     # A variable with UNDEF in some row is unbound in that solution.
     unbound = {name for name in var_names if any(row[name] is None for row in rows_python)}
-    if _is_semi_join(visitor, var_names, rows_python, unbound):
-        _emit_semi_join(visitor, var_names, rows_python)
+    if _is_semi_join(visitor, var_names, rows_python, rows_tags, unbound):
+        _emit_semi_join(visitor, var_names, rows_python, rows_tags)
         return
+
+    # Determine per-column term spec: homogeneous columns stay StaticTerm
+    # (no extra key in the bound row dicts); heterogeneous columns carry a
+    # flat ``$t_<var>`` metadata field per row.
+    dynamic_cols: set[str] = set()
+    static_col_specs: dict[str, StaticTerm] = {}
+    for name in var_names:
+        non_null_tags = {t[name] for t in rows_tags if t[name] is not None}
+        if len(non_null_tags) == 1:
+            only_tag = next(iter(non_null_tags))
+            assert only_tag is not None  # filtered above
+            if only_tag == TAG_URI:
+                vals = [r[name] for r, t in zip(rows_python, rows_tags, strict=True) if t[name] is not None]
+                all_iri = all(isinstance(v, str) and looks_like_iri(v) for v in vals)
+                none_iri = all(not (isinstance(v, str) and looks_like_iri(v)) for v in vals)
+                static_col_specs[name] = StaticTerm(
+                    TAG_URI,
+                    iri_shaped=True if all_iri else (False if none_iri else None),
+                    ident_shaped=True,
+                )
+            elif only_tag == TAG_STRING:
+                vals = [r[name] for r, t in zip(rows_python, rows_tags, strict=True) if t[name] is not None]
+                all_iri = all(isinstance(v, str) and looks_like_iri(v) for v in vals)
+                none_iri = all(not (isinstance(v, str) and looks_like_iri(v)) for v in vals)
+                any_ident = any(isinstance(v, str) and (":" in v or "/" in v) for v in vals)
+                static_col_specs[name] = StaticTerm(
+                    TAG_STRING,
+                    iri_shaped=True if all_iri else (False if none_iri else None),
+                    ident_shaped=any_ident,
+                )
+            else:
+                static_col_specs[name] = StaticTerm(only_tag)
+        elif len(non_null_tags) > 1:
+            dynamic_cols.add(name)
+            field = nested_term_field(name)
+            for val_row, tag_row in zip(rows_python, rows_tags, strict=True):
+                val_row[field] = tag_row[name]
 
     values_bind = visitor.builder.bind(rows_python, hint="values")
     row_alias = visitor.builder.fresh_alias(prefix="row")
     visitor.builder.for_values(row_alias, values_bind)
 
-    _bind_outer_scope(visitor, row_alias, var_names, unbound=unbound)
+    col_specs: dict[str, TermSpec | None] = {}
+    for name in var_names:
+        if name in dynamic_cols:
+            col_specs[name] = DynamicTerm(attribute_ref(row_alias, nested_term_field(name)))
+        elif name in static_col_specs:
+            col_specs[name] = static_col_specs[name]
+        else:
+            col_specs[name] = None
+
+    _bind_outer_scope(visitor, row_alias, var_names, unbound=unbound, term_specs=col_specs)
 
 
 def _is_semi_join(
     visitor: AlgebraVisitor,
     var_names: list[str],
     rows: list[dict[str, Any]],
+    rows_tags: list[dict[str, str | None]],
     unbound: set[str],
 ) -> bool:
     """Whether a VALUES block only keeps the solutions it matches.
@@ -365,18 +460,64 @@ def _is_semi_join(
     same: each solution then joins with at most one row and takes nothing
     from it. That is the shape of a federation seed (a trailing VALUES on
     the leg's join keys). A repeated row multiplies its solutions (bag
-    semantics), and Python equality is at least as coarse as AQL's on
-    these JSON values, so a block Python finds distinct is distinct in AQL.
+    semantics), and uniqueness is checked on ``(value, term_tag)`` pairs
+    so distinct RDF terms sharing a JSON number (``30`` vs ``30.0``) do
+    not collapse.
     """
     if unbound or not visitor.builder.has_for_clause():
         return False
     for name in var_names:
         if name not in visitor.state.var_to_expr or name in visitor.state.maybe_unbound:
             return False
-    return len({tuple(row[name] for name in var_names) for row in rows}) == len(rows)
+    keys = {
+        tuple((type(row[name]) is bool, row[name], tags[name]) for name in var_names)
+        for row, tags in zip(rows, rows_tags, strict=True)
+    }
+    return len(keys) == len(rows)
 
 
-def _emit_semi_join(visitor: AlgebraVisitor, var_names: list[str], rows: list[dict[str, Any]]) -> None:
+def _semi_join_col_needs_runtime_tag(
+    existing_spec: TermSpec | None,
+    surviving_cells: list[tuple[Any, str | None]],
+) -> bool:
+    """Whether *existing_spec* needs a runtime tag in a semi-join ``IN`` tuple."""
+    if existing_spec is None or isinstance(existing_spec, StaticTerm):
+        return False
+    if is_dynamic_term(existing_spec):
+        return True
+    if isinstance(existing_spec, StoredRptObjectTerm):
+        for val, tag in surviving_cells:
+            if tag in (None, TAG_INTEGER, TAG_BOOLEAN):
+                continue
+            if tag == TAG_STRING and isinstance(val, str) and ":" not in val and "/" not in val:
+                continue
+            return True
+        return False
+    if not isinstance(existing_spec, StoredUntypedTerm):
+        return True
+    # StoredUntypedTerm: string/integer/boolean without IRI ambiguity never
+    # collide with other JSON types in AQL ``IN``.
+    for val, tag in surviving_cells:
+        if tag is None:
+            continue
+        if tag in (TAG_INTEGER, TAG_BOOLEAN):
+            continue
+        if tag == TAG_STRING and (
+            not existing_spec.allow_iri or not (isinstance(val, str) and looks_like_iri(val))
+        ):
+            continue
+        if tag == TAG_URI and existing_spec.allow_iri and isinstance(val, str) and looks_like_iri(val):
+            continue
+        return True
+    return False
+
+
+def _emit_semi_join(
+    visitor: AlgebraVisitor,
+    var_names: list[str],
+    rows: list[dict[str, Any]],
+    rows_tags: list[dict[str, str | None]],
+) -> None:
     """A VALUES semi-join (:func:`_is_semi_join`) as an ``IN`` test.
 
     AQL shape::
@@ -386,27 +527,71 @@ def _emit_semi_join(visitor: AlgebraVisitor, var_names: list[str], rows: list[di
         FILTER <bound expr> IN <values>              -- one variable
         FILTER [<expr 1>, <expr 2>] IN <values>      -- several
 
-    The row loop it replaces compares every solution with every row; a
-    seeded federation leg of 10,000 keys against a 10,000-document
-    collection took 5.1 s that way. ArangoDB's ``sort-in-values`` rule
-    sorts an ``IN`` list once and binary-searches it, but only when the
-    list is a variable computed outside the loops; a constant list (a
-    bind value written in place, or a LET the optimizer folds into one)
-    after another FILTER on the same loop is searched linearly (197 ms
-    for the same leg). ``NOOPT`` keeps the LET a variable: 5 ms.
-
-    A subject is tested in its ``NOT_NULL(_uri, _id)`` form, not
-    :func:`~arango_sparql.translate.builder.subject_in`: the rule does not
-    sort an ``IN`` under an ``||``, so that form searched linearly (509 ms
-    for 10,000 subjects, against 18 ms).
+    Rows whose RDF term tag is statically disjoint from the outer variable's
+    :data:`TermSpec` are pruned at compile time (keeping the fast scalar
+    ``IN`` path whenever the outer term is static); columns whose outer
+    term is dynamic or untyped-ambiguous carry ``[val, tag]`` pairs inside
+    the same ``NOOPT`` ``IN`` list so ArangoDB's ``sort-in-values`` binary
+    search still applies.
     """
-    if len(var_names) == 1:
+    # Prune rows statically incompatible with outer term specs.
+    kept_pairs: list[tuple[dict[str, Any], dict[str, str | None]]] = []
+    for row, tags in zip(rows, rows_tags, strict=True):
+        compatible = True
+        for name in var_names:
+            row_tag = tags[name]
+            existing_spec = visitor.state.var_to_term.get(name)
+            if row_tag is not None:
+                val = row[name]
+                # Rebuild the rdflib constant so static_term_for_constant
+                # owns the URI/string shape hints (one path for VALUES).
+                if row_tag == TAG_URI and isinstance(val, str):
+                    cell_spec = static_term_for_constant(URIRef(val)) or StaticTerm(TAG_URI)
+                elif row_tag == TAG_STRING and isinstance(val, str):
+                    cell_spec = static_term_for_constant(Literal(val)) or StaticTerm(TAG_STRING)
+                else:
+                    cell_spec = StaticTerm(row_tag)
+                if specs_disjoint(cell_spec, existing_spec):
+                    compatible = False
+                    break
+        if compatible:
+            kept_pairs.append((row, tags))
+
+    if not kept_pairs:
+        visitor.builder.filter_raw("false")
+        return
+
+    tag_cols = {
+        name
+        for name in var_names
+        if _semi_join_col_needs_runtime_tag(
+            visitor.state.var_to_term.get(name),
+            [(row[name], tags[name]) for row, tags in kept_pairs],
+        )
+    }
+
+    if len(var_names) == 1 and not tag_cols:
         (name,) = var_names
-        bound = [row[name] for row in rows]
+        bound: list[Any] = [row[name] for row, _ in kept_pairs]
         tested = visitor.state.var_to_expr[name]
     else:
-        bound = [[row[name] for name in var_names] for row in rows]
-        tested = "[" + ", ".join(visitor.state.var_to_expr[name] for name in var_names) + "]"
+        tested_parts: list[str] = []
+        for name in var_names:
+            expr = visitor.state.var_to_expr[name]
+            tested_parts.append(expr)
+            if name in tag_cols:
+                tested_parts.append(
+                    term_tag_aql(visitor.builder, expr, visitor.state.var_to_term.get(name))
+                )
+        bound = []
+        for row, tags in kept_pairs:
+            entry: list[Any] = []
+            for name in var_names:
+                entry.append(row[name])
+                if name in tag_cols:
+                    entry.append(tags[name])
+            bound.append(entry)
+        tested = "[" + ", ".join(tested_parts) + "]"
     values_bind = visitor.builder.bind(bound, hint="values")
     values_alias = visitor.builder.fresh_alias(prefix="values")
     visitor.builder.let_first(values_alias, f"NOOPT({values_bind})")
@@ -420,11 +605,12 @@ def _bind_outer_scope(
     *,
     unbound: set[str],
     fields: dict[str, str] | None = None,
+    term_specs: Mapping[str, TermSpec | None] | None = None,
 ) -> None:
     """Bind ``<row>.<var>`` into the outer ``var_to_expr`` for each var.
 
     Shared variables (already bound by a prior outer pattern)
-    receive an equality FILTER instead of being rebound — that's
+    receive a term-aware equality FILTER instead of being rebound — that's
     the SPARQL join recipe used uniformly across the visitor (see
     ``_emit_triple``'s right-side Variable branch). Two callers
     share this helper because sub-SELECT and VALUES need the same
@@ -444,22 +630,31 @@ def _bind_outer_scope(
     """
     for var_name in var_names:
         new_expr = attribute_ref(row_alias, (fields or {}).get(var_name, var_name))
+        row_spec = (term_specs or {}).get(var_name)
         existing = visitor.state.var_to_expr.get(var_name)
         if existing is None:
             visitor.state.var_to_expr[var_name] = new_expr
+            visitor._set_var_term(var_name, row_spec)  # noqa: SLF001
             if var_name in unbound:
                 visitor.state.maybe_unbound.add(var_name)
             continue
         if existing == new_expr:
             continue
+        existing_spec = visitor.state.var_to_term.get(var_name)
         existing_open = var_name in visitor.state.maybe_unbound
         new_open = var_name in unbound
+        eq_cond = same_term_filter(visitor.builder, new_expr, row_spec, existing, existing_spec)
         tests = [f"{existing} == null"] if existing_open else []
         if new_open:
             tests.append(f"{new_expr} == null")
-        tests.append(f"{new_expr} == {existing}")
+        if eq_cond != "false" or not tests:
+            tests.append(eq_cond)
         visitor.builder.filter_raw(tests[0] if len(tests) == 1 else "(" + " || ".join(tests) + ")")
         if existing_open:
             visitor.state.var_to_expr[var_name] = f"NOT_NULL({existing}, {new_expr})"
+            merged_spec = coalesce_term_spec(visitor.builder, existing, existing_spec, new_expr, row_spec)
+            visitor._set_var_term(var_name, merged_spec)  # noqa: SLF001
             if not new_open:
                 visitor.state.maybe_unbound.discard(var_name)
+        elif isinstance(row_spec, StaticTerm) and not new_open and not isinstance(existing_spec, StaticTerm):
+            visitor._set_var_term(var_name, row_spec)  # noqa: SLF001
