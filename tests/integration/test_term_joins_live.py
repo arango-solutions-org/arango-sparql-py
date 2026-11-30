@@ -26,6 +26,7 @@ from tests.helpers.oxi import drop_null_bindings, normalize_oxi_row, oxi_binding
 from tests.helpers.term_join_cases import (
     ANSWERED,
     DATA,
+    EX,
     PEOPLE,
     REFUSED,
     knows_edges,
@@ -114,7 +115,10 @@ def test_a_join_whose_equal_values_are_equal_terms_matches_oxigraph(
 @pytest.mark.parametrize("mapping", sorted(_ONTOLOGIES))
 @pytest.mark.parametrize("where,expected", REFUSED)
 def test_a_join_on_terms_its_aql_value_cannot_tell_apart_is_refused(
-    db: Any, mapping: str, where: str, expected: list[str | None]
+    db: Any, oxi_store: Any, mapping: str, where: str, expected: list[str | None]
 ) -> None:
+    sparql = query(where)
+    subjects = [normalize_oxi_row(r).get("s") for r in oxi_bindings(oxi_store, sparql)]
+    assert sorted(subjects, key=str) == sorted((EX + k if k else None for k in expected), key=str)
     with pytest.raises(UnsupportedSparqlError, match="#233"):
-        translate(query(where), resolver=SchemaResolver.from_turtle(_ONTOLOGIES[mapping]))
+        translate(sparql, resolver=SchemaResolver.from_turtle(_ONTOLOGIES[mapping]))

@@ -22,12 +22,12 @@ import rdflib
 EX = "http://ex.org/"
 XSD = "http://www.w3.org/2001/XMLSchema#"
 
-#: ``score`` is declared xsd:decimal; d's is 2.0, a decimal equal to the integer 2.
+#: ``score`` is declared xsd:decimal, ``rating`` is xsd:double, ``born`` is xsd:date.
 PEOPLE: dict[str, dict[str, Any]] = {
-    "a": {"name": "A", "age": 30, "score": "2.5", "knows": ["b", "c"]},
+    "a": {"name": "A", "age": 30, "score": "2.5", "rating": "2.5", "born": "2000-01-01", "knows": ["b", "c"]},
     "b": {"name": "B", "age": 40, "knows": ["c"]},
     "c": {"name": "C", "age": 20},
-    "d": {"name": "D", "age": 10, "score": "2.0"},
+    "d": {"name": "D", "age": 10, "score": "2.0", "rating": "2.0"},
 }
 EDGES = ("knows",)
 
@@ -41,6 +41,10 @@ def _data_ttl() -> str:
                 parts += [f":{p} :{t}" for t in v]
             elif p == "score":
                 parts.append(f':score "{v}"^^xsd:decimal')
+            elif p == "rating":
+                parts.append(f':rating "{v}"^^xsd:double')
+            elif p == "born":
+                parts.append(f':born "{v}"^^xsd:date')
             else:
                 parts.append(f":{p} {v}" if isinstance(v, int) else f':{p} "{v}"')
         lines.append(" ; ".join(parts) + " .")
@@ -60,6 +64,8 @@ _DATATYPE = """
 :name a owl:DatatypeProperty ; rdfs:domain :Person ; phys:attributeName "name" .
 :age a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:integer ; phys:attributeName "age" .
 :score a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:decimal ; phys:attributeName "score" .
+:rating a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:double ; phys:attributeName "rating" .
+:born a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:date ; phys:attributeName "born" .
 """
 
 
@@ -95,8 +101,8 @@ def lpg_ontology(vertices: str, edges: str) -> str:
 
 
 def _stored(prop: str, value: Any) -> Any:
-    # A decimal is stored as the JSON number it holds.
-    return float(value) if prop == "score" else value
+    # A decimal or double is stored as the JSON number it holds; a date as its ISO text.
+    return float(value) if prop in ("score", "rating") else value
 
 
 def triple_rows() -> list[dict[str, Any]]:
@@ -105,9 +111,11 @@ def triple_rows() -> list[dict[str, Any]]:
         row: dict[str, Any] = {"subject_uri": str(s), "predicate": str(p)}
         if isinstance(o, rdflib.URIRef):
             row["object_uri"] = str(o)
+        elif str(p) == EX + "born":
+            row["object_value"] = str(o)
         else:
             value = o.toPython()
-            row["object_value"] = float(value) if str(p) == EX + "score" else value
+            row["object_value"] = float(value) if str(p) in (EX + "score", EX + "rating") else value
         rows.append(row)
     return rows
 
@@ -168,6 +176,32 @@ REFUSED = [
         [],
         id="strlang_bind_joined",
     ),
+    # Review of #245: computed double vs stored decimal; EXISTS BIND reading outer integer.
+    pytest.param(
+        "SELECT ?s WHERE { ?p :rating ?d BIND(?d + 0 AS ?y) ?s :score ?y }",
+        [],
+        id="double_bind_to_decimal",
+    ),
+    pytest.param(
+        "SELECT ?s WHERE { { SELECT (MAX(?d) AS ?y) WHERE { ?p :rating ?d } } ?s :score ?y }",
+        [],
+        id="double_max_to_decimal",
+    ),
+    pytest.param(
+        "SELECT ?s WHERE { ?p :rating ?d BIND(?d / 1 AS ?y) ?s :score ?y }",
+        [],
+        id="double_div_to_decimal",
+    ),
+    pytest.param(
+        "SELECT ?s WHERE { { SELECT (AVG(?d) AS ?y) WHERE { ?p :rating ?d } } ?s :score ?y }",
+        [],
+        id="double_avg_to_decimal",
+    ),
+    pytest.param(
+        "SELECT ?s WHERE { ?s :age ?a FILTER EXISTS { BIND(?a AS ?x) VALUES ?x { 30.0 } } }",
+        [],
+        id="exists_bind_outer_decimal",
+    ),
 ]
 
 #: Joins whose equal AQL values are equal terms: answered, as pyoxigraph does.
@@ -189,6 +223,22 @@ ANSWERED = [
     pytest.param("SELECT ?s ?x WHERE { ?s :knows ?x VALUES ?x { :c } }", id="iri_object_values"),
     # ?v is not projected: how a decimal is rendered is #233's other half.
     pytest.param("SELECT ?s WHERE { ?s :score ?v VALUES ?v { 2.5 2.00 } }", id="decimal_for_a_decimal"),
+    pytest.param(
+        f'SELECT ?s WHERE {{ ?s :born ?b VALUES ?b {{ "2000-01-01"^^<{XSD}date> }} }}',
+        id="unzoned_date_for_a_date",
+    ),
+    pytest.param(
+        "SELECT ?s ?o WHERE { ?s ^:knows ?o VALUES ?o { <urn:x:missing> :a } }",
+        id="inverse_path_urn_values",
+    ),
+    pytest.param(
+        "SELECT ?s WHERE { ?s :rating ?d BIND(?d + 0 AS ?y) ?t :rating ?y }",
+        id="double_bind_to_double",
+    ),
+    pytest.param(
+        "SELECT ?s WHERE { ?s :age ?a FILTER EXISTS { BIND(?a AS ?x) VALUES ?x { 30 } } }",
+        id="exists_bind_outer_integer",
+    ),
     pytest.param(
         "SELECT ?s ?y WHERE { { SELECT ?s (?x + 10 AS ?y) WHERE { ?s :age ?x } } ?t :age ?y }",
         id="integer_subselect_column",

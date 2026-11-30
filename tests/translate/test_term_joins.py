@@ -25,7 +25,11 @@ _TTL = """
 :Person a owl:Class ; phys:collectionName "Person" .
 :knows a owl:ObjectProperty ; phys:edgeCollectionName "knows" ; rdfs:domain :Person ; rdfs:range :Person .
 :name a owl:DatatypeProperty ; rdfs:domain :Person .
+:age a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:integer .
+:dec a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:decimal .
+:dbl a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:double .
 :born a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:date .
+:ts a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:dateTime .
 """
 _PREFIX = "PREFIX : <http://ex.org/>\n"
 
@@ -75,6 +79,33 @@ def _translate(where: str) -> None:
             "SELECT ?s WHERE { { SELECT ?s WHERE { ?s :name ?n BIND(30.0 AS ?a) } } ?s :born ?a }",
             id="unprojected_column",
         ),
+        # Unzoned xsd:date has a single canonical lexical form in pyoxigraph.
+        pytest.param(
+            'SELECT ?s WHERE { ?s :born ?b VALUES ?b { "2000-01-01"^^<http://www.w3.org/2001/XMLSchema#date> } }',
+            id="unzoned_date_against_a_declared_date",
+        ),
+        # Object-property paths always bind stored IRIs, including URNs.
+        pytest.param("SELECT ?s WHERE { ?s ^:knows ?o VALUES ?o { <urn:x:a> } }", id="inverse_path_urn"),
+        pytest.param("SELECT ?s WHERE { ?s :knows+ ?o VALUES ?o { <urn:x:a> } }", id="plus_path_urn"),
+        pytest.param(
+            "SELECT ?s WHERE { ?s :knows/:knows ?o VALUES ?o { <urn:x:a> } }", id="sequence_path_urn"
+        ),
+        # Matching computed numeric types are safe.
+        pytest.param(
+            "SELECT ?s WHERE { ?s :dbl ?d BIND(?d + 0 AS ?y) ?t :dbl ?y }", id="double_bind_to_double"
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { { SELECT (AVG(?d) AS ?m) WHERE { ?p :dbl ?d } } ?s :dbl ?m }",
+            id="avg_double_to_double",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { { SELECT (AVG(?a) AS ?m) WHERE { ?p :age ?a } } ?s :dec ?m }",
+            id="avg_integer_to_decimal",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?s :age ?a FILTER EXISTS { BIND(?a AS ?x) VALUES ?x { 1 } } }",
+            id="exists_bind_outer_integer_matches_integer",
+        ),
     ],
 )
 def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> None:
@@ -115,16 +146,70 @@ def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> Non
         pytest.param(
             "SELECT ?s WHERE { ?s :name ?n BIND(BNODE() AS ?b) ?t :name ?b }", "?b", id="unknown_function"
         ),
-        # A date is compared by its lexical form, of which an instant has several.
+        # Zoned dates and dateTimes have multiple lexical forms for one term (Z vs +00:00).
         pytest.param(
-            'SELECT ?s WHERE { ?s :born ?b VALUES ?b { "2000-01-01"^^<http://www.w3.org/2001/XMLSchema#date> } }',
+            'SELECT ?s WHERE { ?s :born ?b VALUES ?b { "2000-01-01Z"^^<http://www.w3.org/2001/XMLSchema#date> } }',
             "?b",
-            id="date_against_a_declared_date",
+            id="zoned_date_against_a_declared_date",
+        ),
+        pytest.param(
+            'SELECT ?s WHERE { ?s :ts ?b VALUES ?b { "2000-01-01T00:00:00Z"^^<http://www.w3.org/2001/XMLSchema#dateTime> } }',
+            "?b",
+            id="datetime_against_a_declared_datetime",
         ),
         pytest.param(
             'SELECT ?s WHERE { ?s :born ?b OPTIONAL { ?t :name ?n FILTER EXISTS { VALUES ?b { "x"@en } } } }',
             "?b",
             id="exists_in_an_optional_body",
+        ),
+        # Review of #245: computed numeric values must not keep _STORED and bypass _safe.
+        pytest.param(
+            "SELECT ?s WHERE { ?s :dbl ?d BIND(?d + 0 AS ?y) ?t :dec ?y }",
+            "?y",
+            id="double_arithmetic_to_decimal",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?s :dbl ?d BIND(?d AS ?y) ?t :dec ?y }",
+            "?y",
+            id="double_bind_copy_to_decimal",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { { SELECT (SUM(?d) AS ?y) WHERE { ?p :dbl ?d } } ?s :dec ?y }",
+            "?y",
+            id="double_sum_to_decimal",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { { SELECT (MAX(?d) AS ?y) WHERE { ?p :dbl ?d } } ?s :dec ?y }",
+            "?y",
+            id="double_max_to_decimal",
+        ),
+        # Review of #245: division and AVG promote float/double, not always decimal.
+        pytest.param(
+            "SELECT ?s WHERE { ?s :dbl ?d BIND(?d / 2 AS ?y) ?t :dec ?y }",
+            "?y",
+            id="double_division_to_decimal",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { { SELECT (AVG(?d) AS ?y) WHERE { ?p :dbl ?d } } ?s :dec ?y }",
+            "?y",
+            id="double_avg_to_decimal",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { { SELECT (AVG(?n) AS ?y) WHERE { ?p :name ?n } } ?s :dec ?y }",
+            "?y",
+            id="untyped_avg_to_decimal",
+        ),
+        # Review of #245: EXISTS must propagate outer shapes into BIND.
+        pytest.param(
+            "SELECT ?s WHERE { ?s :age ?a FILTER EXISTS { BIND(?a AS ?x) VALUES ?x { 1.0 } } }",
+            "?x",
+            id="exists_bind_outer_integer_against_decimal",
+        ),
+        # Alternative path mixing an object property and a datatype property can bind a literal.
+        pytest.param(
+            "SELECT ?s WHERE { ?s (:knows|:name) ?o VALUES ?o { <urn:x:a> } }",
+            "?o",
+            id="mixed_alternative_path_urn",
         ),
     ],
 )
