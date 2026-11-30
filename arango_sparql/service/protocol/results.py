@@ -47,10 +47,11 @@ from __future__ import annotations
 import csv
 import io
 import json
-import re
 import xml.sax.saxutils as _xml_escape
 from collections.abc import Iterable, Mapping
 from typing import Any
+
+from ...iri_shape import looks_like_iri as _looks_like_iri
 
 __all__ = [
     "render_ask",
@@ -72,26 +73,6 @@ MEDIA_TYPE_TO_FORMAT: dict[str, str] = {
     "text/csv": "csv",
     "text/tab-separated-values": "tsv",
 }
-
-
-# IRI shape — leading scheme of two-or-more letters, ``://``, then
-# at least one non-whitespace character. Deliberately permissive
-# (``urn:`` and ``mailto:`` style URIs do not match — by design,
-# because every IRI an ArangoDB document or literal would carry is
-# either an ``http(s)://`` namespace IRI or a synthesised
-# ``arango://`` URI from the resolver).
-_IRI_SHAPE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+\-.]*://\S+$")
-
-
-def _looks_like_iri(value: str) -> bool:
-    """Return ``True`` when *value* matches the IRI heuristic.
-
-    Used by :func:`_classify_value` to decide whether a string-typed
-    binding should serialise as a ``uri`` or a plain ``literal``.
-    See module docstring for the heuristic's scope.
-    """
-
-    return bool(_IRI_SHAPE_RE.match(value))
 
 
 # ---------------------------------------------------------------------------
