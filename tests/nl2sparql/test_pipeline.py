@@ -283,6 +283,26 @@ class TestEngineRepointRegressions:
         codes = {w.get("code") for w in outcome.warnings}
         assert "W_NL_TRANSLATION_FAILED" in codes
 
+    def test_final_retranslate_sparql_error_degrades_gracefully(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A SparqlError from the final re-translate takes the same failure path as
+        the ValueError above: a W_NL_TRANSLATION_FAILED outcome carrying the message."""
+        import arango_sparql.nl2sparql.pipeline as pipeline_mod
+
+        def _refuse(*_args: object, **_kwargs: object) -> None:
+            raise SparqlError("refused at re-translate", code="E_TEST_REFUSED")
+
+        monkeypatch.setattr(pipeline_mod, "_translate", _refuse)
+        client = ScriptedLLMClient([_llm_response(_wrap(GOOD_SPARQL))], latency_ms=0)
+        pipeline = NlPipeline(client=client, resolver=_resolver(), ontology_ttl=ONTOLOGY)
+        outcome = pipeline.run("people with names")
+
+        assert outcome.aql == ""
+        assert outcome.sparql
+        failed = [w for w in outcome.warnings if w.get("code") == "W_NL_TRANSLATION_FAILED"]
+        assert failed and "refused at re-translate" in failed[0]["message"]
+
 
 # ---------------------------------------------------------------------------
 # explain()

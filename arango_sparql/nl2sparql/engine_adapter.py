@@ -63,12 +63,9 @@ from arango_query_core.nl.grounding import LabelIndex, _local_name
 from arango_query_core.nl.seams import GuardrailVerdict, ValidationResult
 
 if TYPE_CHECKING:
-    # Seam 6/7/8 index types exist only in newer query-core (seam 8's
-    # ClassPathIndex from >= 0.2.0). They are used solely in (lazy, __future__)
-    # annotations here, so importing them at runtime would break `[nl]` against
-    # an older pin — guard behind TYPE_CHECKING so the adapter loads on either
-    # query-core version.
-    from arango_query_core.nl import ClassPathIndex, LabelIndex, PredicateIndex
+    # Index types used only in (lazy, __future__) annotations; the adapter never
+    # constructs one, it only calls methods on the one the caller injects.
+    from arango_query_core.nl import ClassPathIndex, PredicateIndex
 
 from ..api import translate as _api_translate
 from ..errors import SparqlError, UnsupportedSparqlError
@@ -78,34 +75,6 @@ from .cost import estimate_llm_cost_usd
 from .models import LLMCallRecord, LLMResponse
 from .prompt import PromptBuilder, extract_sparql_from_response
 from .repair import format_repair_context
-
-if TYPE_CHECKING:
-    # Seam 7 (predicate/schema-convention grounding, 07.4) — PredicateIndex is
-    # only added to arango_query_core.nl.grounding at the seam-7 SHA Plan 02
-    # Task 2 pins. Guard the import so this module still loads cleanly against
-    # the still-old pin between Task 1 (this file) and Task 2 (the pin bump) —
-    # Pitfall 1's atomicity requirement is about BOTH adapters implementing the
-    # seam before the pin makes it mandatory, not about importing a symbol that
-    # doesn't exist yet at Task-1 time. Purely a type-checking-time import; no
-    # runtime dependency (the adapter never constructs a PredicateIndex itself,
-    # only calls methods on one the caller injects).
-    from arango_query_core.nl.grounding import PredicateIndex
-
-if TYPE_CHECKING:
-    # Seam 8 (relationship-path grounding, 07.6) — ClassPathIndex is only
-    # added to arango_query_core.nl.pathindex at Plan 01's still-unpushed,
-    # still-unpinned engine commit (30ac7f5). Guard the import so this module
-    # still loads cleanly against the still-old 3438305 pin, which this plan
-    # deliberately does NOT bump (Plan 03 owns push + pin bump, D-01) — mirrors
-    # the PredicateIndex guard above for the identical reason. Purely a
-    # type-checking-time import; no runtime dependency (the adapter never
-    # constructs a ClassPathIndex itself, only calls methods on one the
-    # caller injects).
-    from arango_query_core.nl.pathindex import ClassPathIndex
-
-# The four usage keys the engine's LLMProvider protocol expects in the
-# returned usage dict — kept in sync with ``arango_query_core.nl.engine._USAGE_KEYS``.
-_USAGE_KEYS = ("prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens")
 
 # Dump-vs-retrieve mode threshold (D-01): schemas at or below this many total
 # predicates render in FULL ("dump" mode); larger schemas fall back to

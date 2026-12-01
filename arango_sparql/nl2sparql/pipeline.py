@@ -64,20 +64,9 @@ from arango_query_core.nl.grounding import LabelIndex
 from arango_query_core.nl.postconditions import Postcondition
 
 if TYPE_CHECKING:
-    # Seam 7 (predicate/schema-convention grounding, 07.4) — PredicateIndex is
-    # only added to arango_query_core.nl.grounding at the seam-7 SHA Plan 02
-    # Task 2 pins. Guard the import so this module still loads cleanly against
-    # the still-old pin between Task 1 (this file) and Task 2 (the pin bump).
-    from arango_query_core.nl.grounding import PredicateIndex
-
-if TYPE_CHECKING:
-    # Seam 8 (relationship-path grounding, 07.6) — ClassPathIndex is only
-    # added to arango_query_core.nl.pathindex at Plan 01's still-unpushed,
-    # still-unpinned engine commit (30ac7f5). Guard the import so this module
-    # still loads cleanly against the still-old 3438305 pin, which this plan
-    # deliberately does NOT bump (Plan 03 owns push + pin bump, D-01) —
-    # mirrors the PredicateIndex guard above for the identical reason.
-    from arango_query_core.nl.pathindex import ClassPathIndex
+    # Index types used only in (lazy, __future__) annotations; the pipeline never
+    # constructs one, it only passes on the one the caller injects.
+    from arango_query_core.nl import ClassPathIndex, PredicateIndex
 
 from ..api import TranslateResult
 from ..api import translate as _translate
@@ -274,17 +263,7 @@ class NlPipeline:
             translate_result: TranslateResult = _translate(
                 result.query, resolver=self.resolver, params=params
             )
-        except SparqlError as exc:
-            return self._failure_outcome(
-                nl=nl,
-                sparql=result.query,
-                records=list(bridge.records),
-                warnings=[],
-                t0=t0,
-                repaired=repaired,
-                reason=str(exc),
-            )
-        except ValueError as exc:
+        except (SparqlError, ValueError) as exc:
             return self._failure_outcome(
                 nl=nl,
                 sparql=result.query,
