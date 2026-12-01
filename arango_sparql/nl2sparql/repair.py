@@ -1,29 +1,25 @@
-"""Bounded repair loop for the NL → SPARQL pipeline.
+"""Repair budget and repair hint for the NL → SPARQL pipeline.
 
-When the deterministic translator (``arango_sparql.api.translate``)
-rejects an LLM-emitted SPARQL query — typically because the parser
-chokes on malformed syntax (:class:`SparqlParseError`) or the visitor
-hits an unsupported algebra node (:class:`UnsupportedSparqlError`) —
-the repair loop:
+The generate → validate → repair loop itself runs in the shared engine
+(``arango_query_core.nl.engine.NLQueryEngine``). This module keeps the two
+pieces of it that are SPARQL's own:
 
-1. Captures the error message.
-2. Re-renders the prompt with the error appended to the *user* turn
-   (system stays byte-stable — important for provider-side prompt
-   caching).
-3. Sends the prompt back to the same LLM.
-4. Tries the translator again.
+* :class:`RepairLoop` — the repair budget. :class:`NlPipeline` reads
+  ``RepairLoop.max_repairs`` (clamped to ``[0, MAX_REPAIRS_CEILING]``) and
+  hands it to the engine as ``max_retries``.
+* :func:`format_repair_context` — the ``[CODE] message`` hint the engine
+  sends back to the model after the translator refuses a candidate.
 
-Repair is bounded: the default cap is :data:`DEFAULT_MAX_REPAIRS`
-(2) — overridable per-request via the ``max_repairs`` field on the
-API contract or process-wide via the ``NL2SPARQL_MAX_REPAIRS`` env
-var. Exhausting the cap raises the *last* error encountered so the
-caller sees the most informative diagnostic.
+:meth:`RepairLoop.run`, the loop the pipeline ran before the engine, has no
+caller left and is deprecated; it and :class:`RepairOutcome` go in the next
+minor release.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -61,7 +57,7 @@ MAX_REPAIRS_CEILING = 5
 
 @dataclass
 class RepairOutcome:
-    """Result envelope returned from :class:`RepairLoop.run`.
+    """Result envelope returned from the deprecated :meth:`RepairLoop.run`.
 
     ``attempts`` is ``0`` when the first attempt succeeds, ``N`` when
     the loop fired N repair iterations before succeeding, or
@@ -83,15 +79,10 @@ _GeneratorFn = Callable[[str], str]
 
 
 class RepairLoop:
-    """Drive the SPARQL → translate → re-prompt loop with a bounded budget.
+    """The NL pipeline's repair budget: ``max_repairs``, clamped to ``[0, MAX_REPAIRS_CEILING]``.
 
-    The loop is intentionally translator-agnostic: it accepts a
-    *generator* that produces SPARQL given a repair-context string and
-    a *translator* that validates SPARQL by raising
-    :class:`SparqlError` on failure. The pipeline wires the LLM call
-    into the generator and ``arango_sparql.api.translate`` into the
-    translator; tests substitute scripted callables that simulate the
-    failure modes without touching either.
+    With no ``max_repairs``, the budget is read from ``NL2SPARQL_MAX_REPAIRS``.
+    :meth:`run` is the pre-engine loop, kept only until its removal.
     """
 
     def __init__(self, *, max_repairs: int | None = None) -> None:
@@ -106,13 +97,19 @@ class RepairLoop:
         translator: _TranslatorFn,
         generator: _GeneratorFn,
     ) -> RepairOutcome:
-        """Try ``first_sparql`` against ``translator``; on failure, repair.
+        """Deprecated: try ``first_sparql`` against ``translator``; on failure, repair.
 
-        ``generator(repair_context)`` is called for each retry with
-        the formatted error message — the pipeline's bridge to the
-        LLM keeps the system prompt stable and only mutates the user
-        turn, preserving any prefix-cache hit.
+        ``generator(repair_context)`` is called for each retry with the
+        formatted error message. Nothing in the library calls this since the
+        pipeline moved to the shared engine; use :class:`NlPipeline` or
+        ``arango_query_core.nl.engine.NLQueryEngine``.
         """
+        warnings.warn(
+            "RepairLoop.run() is deprecated; NlPipeline runs the shared engine's loop. "
+            "RepairLoop keeps only the max_repairs budget.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         sparql = first_sparql
         last_error: SparqlError | None = None
         for attempt in range(self.max_repairs + 1):

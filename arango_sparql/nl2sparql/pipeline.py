@@ -56,7 +56,6 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from arango_query_core.nl import FewShotIndex
@@ -89,19 +88,10 @@ from .cost import estimate_llm_cost_usd
 from .engine_adapter import EngineProviderBridge, SparqlAdapter
 from .models import LLMCallRecord, LLMResponse, PipelineOutcome
 from .postconditions import soft_postcondition_note
-from .prompt import PromptBuilder, build_explain_messages, extract_sparql_from_response
+from .prompt import build_explain_messages
 from .repair import RepairLoop
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass
-class _SingleCallOutcome:
-    """Internal envelope for one LLM round-trip (carried into the audit trail)."""
-
-    sparql: str
-    record: LLMCallRecord
-    raw_content: str
 
 
 class NlPipeline:
@@ -407,21 +397,6 @@ class NlPipeline:
             latency_ms=int((time.perf_counter() - t0) * 1000),
             repaired=False,
         )
-
-    def _call_llm(
-        self,
-        builder: PromptBuilder,
-        nl: str,
-        *,
-        repair_context: str,
-    ) -> _SingleCallOutcome:
-        """Send one prompt to the LLM and parse the response into SPARQL."""
-        builder.repair_context = repair_context
-        messages = builder.render_messages(nl)
-        record, content = self._call_llm_raw(messages)
-        sparql = extract_sparql_from_response(content) if not record.error else ""
-        record.sparql = sparql
-        return _SingleCallOutcome(sparql=sparql, record=record, raw_content=content)
 
     def _call_llm_raw(self, messages: list[dict[str, str]]) -> tuple[LLMCallRecord, str]:
         """Invoke the underlying client; return (audit record, raw content).

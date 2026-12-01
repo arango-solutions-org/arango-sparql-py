@@ -23,9 +23,12 @@ from __future__ import annotations
 
 import pytest
 
+from arango_sparql.api import translate
+from arango_sparql.errors import SparqlError
 from arango_sparql.nl2sparql import (
     LLMResponse,
     NlPipeline,
+    RepairLoop,
     ScriptedLLMClient,
 )
 from arango_sparql.translate.resolver import SchemaResolver
@@ -413,3 +416,75 @@ class TestPostconditions:
         pipeline = NlPipeline(client=client, resolver=_resolver(), ontology_ttl=ONTOLOGY)
         assert pipeline.postconditions == ()
         assert pipeline.run("Find all people").llm_calls == 1
+
+
+# ---------------------------------------------------------------------------
+# RepairLoop: the budget the pipeline hands the engine, and the deprecated run()
+# ---------------------------------------------------------------------------
+
+
+class TestRepairLoopBudget:
+    @pytest.mark.parametrize(("asked", "kept"), [(0, 0), (3, 3), (5, 5), (9, 5), (-1, 0)])
+    def test_an_explicit_budget_is_clamped_to_the_ceiling(self, asked: int, kept: int) -> None:
+        assert RepairLoop(max_repairs=asked).max_repairs == kept
+
+    @pytest.mark.parametrize(("env", "kept"), [(None, 2), ("3", 3), ("99", 5), ("-4", 0), ("abc", 2)])
+    def test_no_budget_reads_the_env_var(
+        self, monkeypatch: pytest.MonkeyPatch, env: str | None, kept: int
+    ) -> None:
+        if env is None:
+            monkeypatch.delenv("NL2SPARQL_MAX_REPAIRS", raising=False)
+        else:
+            monkeypatch.setenv("NL2SPARQL_MAX_REPAIRS", env)
+        assert RepairLoop().max_repairs == kept
+
+    def test_the_pipeline_keeps_its_budget_on_repair_loop(self) -> None:
+        client = ScriptedLLMClient([_llm_response(_wrap(GOOD_SPARQL))], latency_ms=0)
+        pipeline = NlPipeline(client=client, resolver=_resolver(), max_repairs=9)
+        assert pipeline.repair_loop.max_repairs == 5
+
+
+class TestDeprecatedRepairLoopRun:
+    @staticmethod
+    def _translator(sparql: str) -> object:
+        return translate(sparql, resolver=_resolver())
+
+    def test_run_warns_that_it_is_deprecated(self) -> None:
+        with pytest.deprecated_call(match=r"RepairLoop\.run\(\) is deprecated"):
+            RepairLoop(max_repairs=0).run(
+                first_sparql=GOOD_SPARQL, translator=self._translator, generator=lambda _: ""
+            )
+
+    def test_run_still_repairs_then_succeeds(self) -> None:
+        hints: list[str] = []
+
+        def generator(hint: str) -> str:
+            hints.append(hint)
+            return GOOD_SPARQL
+
+        with pytest.deprecated_call():
+            outcome = RepairLoop(max_repairs=2).run(
+                first_sparql=BAD_SPARQL, translator=self._translator, generator=generator
+            )
+        assert (outcome.sparql, outcome.attempts, outcome.succeeded, outcome.last_error) == (
+            GOOD_SPARQL,
+            1,
+            True,
+            None,
+        )
+        assert len(hints) == 1 and hints[0].startswith("[E_SPARQL_PARSE]")
+
+    def test_run_still_stops_at_the_budget_with_the_last_error(self) -> None:
+        calls: list[str] = []
+
+        def generator(hint: str) -> str:
+            calls.append(hint)
+            return BAD_SPARQL
+
+        with pytest.deprecated_call():
+            outcome = RepairLoop(max_repairs=2).run(
+                first_sparql=BAD_SPARQL, translator=self._translator, generator=generator
+            )
+        assert (outcome.attempts, outcome.succeeded) == (2, False)
+        assert isinstance(outcome.last_error, SparqlError)
+        assert len(calls) == 2
