@@ -19,8 +19,13 @@ variable, records what kind of term each binder gives it:
   no step a sequence ends where the step before it does. A path that can
   match with no step (``:p?``, ``:p*``) binds two variable ends to any node
   of the graph, literals included (#243), and a variable end to the constant
-  at its other end, which is checked against the rest of the pattern
-  (``{ 2 :age? ?o . ?t :sc ?o }`` joins the integer 2 with a stored score);
+  at its other end, which is checked against the rest of the pattern and
+  against any other such constant (``{ 2 :age? ?o . ?t :sc ?o }`` joins the
+  integer 2 with a stored score). A constant end next to a step that can be
+  empty meets whatever that end of the path can be, and the other constant
+  end (``?s (:sc/^:knows?) 2`` joins 2 with ``:sc``'s value; ``2 :knows?
+  2.0`` joins two constants); next to a step that must match it is the
+  triple-pattern constant this check leaves to value comparison;
 * a class as the store reads it (``?c`` in ``?s a ?c``): a class IRI on a
   triples table, but the raw type-field value (``"Person"``) on documents
   (#206), so the class-hierarchy idiom ``?c rdfs:subClassOf* :X . ?s a ?c``
@@ -388,10 +393,13 @@ class _Walker:
     def _bgp(self, triples: Iterable[tuple[Any, Any, Any]]) -> Binders:
         out: Binders = {}
         # What a zero-length path's constant end binds its variable end to,
-        # kept apart so it is checked against the rest of the pattern
-        # (``{ 2 :age? ?o . ?t :sc ?o }`` joins the integer 2 with ?t's score).
+        # kept apart so it is checked against the rest of the pattern and
+        # against each other (``{ 2 :age? ?o . ?t :sc ?o }``,
+        # ``{ 2 :knows? ?o . 2.0 :knows? ?o }``).
         constants: Binders = {}
         for s, p, o in triples:
+            if not isinstance(p, (URIRef, Variable)):
+                self._check_constant_ends(s, p, o)
             if _can_be_empty(p):
                 # A path that can match with no step binds one end to the
                 # other: a variable end can be the constant at the other end,
@@ -399,12 +407,9 @@ class _Walker:
                 # included (§18.4; #243).
                 for var, const in ((s, o), (o, s)):
                     if isinstance(var, Variable) and isinstance(const, (URIRef, Literal)):
-                        shape = (
-                            _literal_shape(const)
-                            if isinstance(const, Literal)
-                            else _Shape(_IRI, example=const.n3())
-                        )
-                        constants = _merge(constants, {str(var): frozenset({shape})})
+                        bound = {str(var): frozenset({_constant_shape(const)})}
+                        self._check(bound, constants, "two zero-length paths")
+                        constants = _merge(constants, bound)
                 if isinstance(s, Variable) and isinstance(o, Variable):
                     node = self._any_stored(f"any node {_n3(p)} can bind")
                     out = _merge(out, {str(s): node, str(o): node})
@@ -417,6 +422,32 @@ class _Walker:
         if constants:
             self._check(constants, out, "a zero-length path")
         return _merge(out, constants)
+
+    def _check_constant_ends(self, s: Any, path: Any, o: Any) -> None:
+        """A constant end of a property path, where the step next to it can
+        match with no step, meets whatever the path's end can be: in
+        ``?s (:sc/^:knows?) 2`` the constant 2 joins ``:sc``'s stored value,
+        and in ``2 :knows? 2.0`` the other constant. (Next to a step that
+        must match, a constant is the triple-pattern constant this check
+        leaves to value comparison, as ``?s :age 30.0``.)"""
+        for const, end_name, can_end, shapes in (
+            (o, "object", _end_can_be_empty(path, "object"), lambda: self._object_shapes(path)),
+            (s, "subject", _end_can_be_empty(path, "subject"), lambda: self._subject_shapes(path)),
+        ):
+            if not isinstance(const, (URIRef, Literal)) or not can_end:
+                continue
+            end = shapes()
+            other = s if end_name == "object" else o
+            if isinstance(other, (URIRef, Literal)) and _can_be_empty(path):
+                end |= frozenset({_constant_shape(other)})
+            mine = _constant_shape(const)
+            for b in end:
+                if not _safe(mine, b):
+                    _refuse(
+                        f"the {end_name} {const.n3()} of {_n3(path)} meets, through a step that can be empty,",
+                        mine,
+                        b,
+                    )
 
     def _object_shapes(self, predicate: Any) -> frozenset[_Shape]:
         where = f"the value of {_n3(predicate)}"
@@ -506,13 +537,7 @@ class _Walker:
             for a in left[var]:
                 for b in right[var]:
                     if not _safe(a, b):
-                        raise UnsupportedSparqlError(
-                            f"?{var} is joined in {where} on {a.describe()} and {b.describe()}: "
-                            "the translator compares their AQL values, not their RDF terms, "
-                            'so different terms with the same value (30 and 30.0, "A" and '
-                            '"A"@en, a string and an IRI) would join as equal. Refused '
-                            f"until terms are carried through the join ({_ISSUE})."
-                        )
+                        _refuse(f"?{var} is joined in {where}", a, b)
 
     def _expression_patterns(self, expr: Any, env: Binders) -> None:
         """Check every ``EXISTS`` pattern inside *expr* against the row it
@@ -804,6 +829,38 @@ def _double_exact(lexical: str) -> bool:
         return decimal.Decimal(repr(float(value))) == value
     except (decimal.InvalidOperation, ValueError, OverflowError):
         return False
+
+
+def _refuse(what: str, a: _Shape, b: _Shape) -> None:
+    """Raise the refusal for a pair of terms whose AQL values can be equal
+    while the terms differ."""
+    raise UnsupportedSparqlError(
+        f"{what} on {a.describe()} and {b.describe()}: "
+        "the translator compares their AQL values, not their RDF terms, "
+        'so different terms with the same value (30 and 30.0, "A" and '
+        '"A"@en, a string and an IRI) would join as equal. Refused '
+        f"until terms are carried through the join ({_ISSUE})."
+    )
+
+
+def _constant_shape(term: Any) -> _Shape:
+    """The kind of a constant term."""
+    return _literal_shape(term) if isinstance(term, Literal) else _Shape(_IRI, example=term.n3())
+
+
+def _end_can_be_empty(path: Any, end: str) -> bool:
+    """Whether the step of *path* at its *end* (``"subject"`` or
+    ``"object"``) can match with no step, so that end can be the node the
+    step before (or after) it reaches."""
+    if isinstance(path, MulPath):
+        return path.mod in ("*", "?") or _end_can_be_empty(path.path, end)
+    if isinstance(path, SequencePath) and path.args:
+        return _end_can_be_empty(path.args[-1] if end == "object" else path.args[0], end)
+    if isinstance(path, AlternativePath):
+        return any(_end_can_be_empty(arg, end) for arg in path.args)
+    if isinstance(path, InvPath):
+        return _end_can_be_empty(path.arg, "subject" if end == "object" else "object")
+    return False
 
 
 def _can_be_empty(path: Any) -> bool:

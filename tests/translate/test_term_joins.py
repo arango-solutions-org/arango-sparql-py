@@ -143,6 +143,11 @@ def _translate(where: str) -> None:
             id="unprojected_decimal_column",
         ),
         pytest.param("SELECT ?s WHERE { ?s :age ?x VALUES ?x { UNDEF } }", id="undef_only"),
+        # Seventh check of #245: answered where a mutant would over-refuse.
+        pytest.param("SELECT ?s WHERE { ?s :label ?x VALUES ?x { UNDEF } }", id="undef_on_a_lang_range"),
+        pytest.param(
+            "SELECT ?t WHERE { :a (:knows?/:code) ?o . ?t :code ?o }", id="iri_constant_before_an_empty_step"
+        ),
     ],
 )
 def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> None:
@@ -501,7 +506,9 @@ def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> Non
             "SELECT ?t WHERE { ?t :dec ?o . ?o :age? 2 }", "?o", id="zero_length_constant_subject_end"
         ),
         pytest.param(
-            "SELECT ?t WHERE { 2 (:age/:dec)? ?o . ?t :dec ?o }", "?o", id="zero_length_sequence_constant"
+            "SELECT ?t WHERE { 2 (:age/:dec)? ?o . ?t :dec ?o }",
+            'the subject "2"^^<http://www.w3.org/2001/XMLSchema#integer>',
+            id="zero_length_sequence_constant",
         ),
         # Two variable ends bind any node, literals included (#243).
         pytest.param("SELECT ?s ?o WHERE { ?s :knows* ?o VALUES ?o { 2 } }", "?o", id="zero_length_any_node"),
@@ -527,12 +534,96 @@ def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> Non
             "?x",
             id="if_two_values_variables",
         ),
+        # Seventh check of #245. A constant meets a stored value through a
+        # step that can be empty (F1), another constant (F2, F3), or the raw
+        # type value (F5, the path form of the #206 idiom).
+        pytest.param(
+            "SELECT ?s WHERE { ?s (:dec/^:knows?) 2 }", "the object", id="constant_past_empty_inverse"
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { :b (:knows?/^:code) ?s }", "the subject", id="iri_constant_to_a_string"
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { 2 (:knows?/^:dec) ?s }", "the subject", id="constant_before_empty_step"
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?s (:code/:knows?) :b }", "the object", id="iri_constant_after_a_string"
+        ),
+        pytest.param(
+            "SELECT ?o WHERE { 2 :knows? ?o . 2.0 :knows? ?o }", "?o", id="two_zero_length_constants"
+        ),
+        pytest.param("SELECT * WHERE { 2 :knows? 2.0 }", "the object", id="zero_length_between_constants"),
+        pytest.param('SELECT * WHERE { "x" :knows? "x"@en }', "the object", id="zero_length_between_strings"),
+        pytest.param(
+            "SELECT ?s WHERE { ?s a/<http://www.w3.org/2000/01/rdf-schema#subClassOf>* :Person }",
+            "the object",
+            id="class_idiom_path_form",
+        ),
+        # Pins for rules the seventh check's mutants did not reach.
+        pytest.param(
+            "SELECT ?t WHERE { ?s :age ?a BIND(IF(?a = 3, 7, 2.0) AS ?x) ?t :age ?x }",
+            "?x",
+            id="if_else_not_error",
+        ),
+        pytest.param(
+            "SELECT ?t WHERE { VALUES (?k ?m) { (1 1) (UNDEF UNDEF) } BIND(IF(?k = ?m, 7, 1/0) AS ?x) ?t :age ?x }",
+            "?x",
+            id="if_two_variables_integer_branch",
+        ),
+        pytest.param(
+            'SELECT ?t WHERE { ?s :code ?a BIND(IF(?a = "x"@en, 7, 1/0) AS ?x) ?t :age ?x }',
+            "?x",
+            id="if_condition_not_exact",
+        ),
+        pytest.param(
+            'SELECT ?t WHERE { BIND(IF("a" + 1 = 1, 7, 1/0) AS ?x) ?t :age ?x }',
+            "?x",
+            id="if_condition_no_value",
+        ),
+        pytest.param(
+            "SELECT ?t WHERE { ?s :name ?v ; :dec ?a BIND(?v + ?a AS ?x) ?t :age ?x }",
+            "?x",
+            id="sum_with_a_declared",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?s :name ?v BIND(?v + 1 AS ?x) VALUES ?x { 3.0 } }",
+            "?x",
+            id="stored_sum_vs_decimal",
+        ),
+        pytest.param("SELECT ?t WHERE { ?s :dec ?a BIND(?a AS ?x) ?t :name ?x }", "?x", id="copy_vs_untyped"),
+        pytest.param(
+            'SELECT ?s WHERE { ?s :born ?d VALUES ?d { "2000-01-01" } }', "?d", id="date_string_with_digits"
+        ),
+        pytest.param(
+            'SELECT ?s WHERE { GRAPH ?g { VALUES ?g { "x:y" } ?s :age ?a } }', "?g", id="graph_string_inside"
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?s :age ?a BIND(EXISTS { VALUES ?a { 2.0 } } AS ?e) }",
+            "?a",
+            id="exists_in_bind",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { { ?s :age ?a } UNION { ?s :dec ?a } VALUES ?a { 2 } }",
+            "?a",
+            id="union_right_arm",
+        ),
+        pytest.param("SELECT ?t WHERE { BIND(-0.0e0 AS ?x) ?t :dbl ?x }", "?x", id="negated_double_constant"),
+        pytest.param(
+            "SELECT ?s WHERE { ?s :dec/:knows? ?o VALUES ?o { 2 } }", "?o", id="sequence_object_past_empty"
+        ),
+        pytest.param(
+            "SELECT ?o WHERE { ?s (:knows?/^:dec) ?o VALUES ?s { 2 } }",
+            "?s",
+            id="sequence_subject_past_empty",
+        ),
+        pytest.param("SELECT ?t WHERE { ?o ^(:knows?) 2 . ?t :dec ?o }", "?o", id="inverse_of_empty"),
+        pytest.param("SELECT ?s WHERE { ?s :dec+ ?o VALUES ?o { 2 } }", "?o", id="one_or_more_object"),
     ],
 )
 def test_a_join_on_terms_its_aql_value_cannot_tell_apart_is_refused(where: str, named: str) -> None:
     with pytest.raises(UnsupportedSparqlError, match="#233") as refused:
         _translate(where)
-    assert str(refused.value).startswith(f"{named} is joined in ")
+    assert str(refused.value).startswith(f"{named} ")
     assert refused.value.code == "E_SPARQL_UNSUPPORTED"
 
 
