@@ -31,6 +31,7 @@ _TTL = """
 :dbl a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:double .
 :born a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:date .
 :code a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:string .
+:fl a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:float .
 :ts a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:dateTime .
 :label a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range rdf:langString .
 :amount a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:decimal, xsd:double .
@@ -65,8 +66,10 @@ def _translate(where: str) -> None:
             'SELECT ?s ?x WHERE { { SELECT ?s (IF(?n = "A", ?s, 1/0) AS ?x) WHERE { ?s :name ?n } } ?x :knows ?y }',
             id="error_branch_is_no_value",
         ),
+        # A string function on a declared xsd:string is a plain string.
         pytest.param(
-            "SELECT ?s WHERE { ?s :name ?n BIND(UCASE(?n) AS ?u) ?t :name ?u }", id="ucase_of_stored"
+            "SELECT ?s WHERE { ?s :code ?n BIND(UCASE(?n) AS ?u) ?t :code ?u }",
+            id="ucase_of_a_declared_string",
         ),
         pytest.param(
             "SELECT ?s ?c WHERE { { SELECT (COUNT(?k) AS ?c) WHERE { ?p :knows ?k } } ?s :homepage ?c }",
@@ -89,14 +92,6 @@ def _translate(where: str) -> None:
         pytest.param(
             "SELECT ?s WHERE { ?s :knows/:knows ?o VALUES ?o { <urn:x:a> } }", id="sequence_path_urn"
         ),
-        # Matching computed numeric types are safe.
-        pytest.param(
-            "SELECT ?s WHERE { ?s :dbl ?d BIND(?d + 0 AS ?y) ?t :dbl ?y }", id="double_bind_to_double"
-        ),
-        pytest.param(
-            "SELECT ?s WHERE { { SELECT (AVG(?d) AS ?m) WHERE { ?p :dbl ?d } } ?s :dbl ?m }",
-            id="avg_double_to_double",
-        ),
         # Review of b2a74c5: a GROUP BY key, MIN or MAX of a declared date
         # is one of the stored values, in their lexical form.
         pytest.param(
@@ -113,10 +108,6 @@ def _translate(where: str) -> None:
         ),
         # A boolean is never an integer in AQL (true == 1 is false).
         pytest.param("SELECT ?s WHERE { ?s :age ?a VALUES ?a { true } }", id="boolean_on_a_declared_integer"),
-        # Double arithmetic is exact in AQL: both are IEEE doubles.
-        pytest.param(
-            "SELECT ?s WHERE { ?s :dbl ?v BIND(?v * 2.0e0 AS ?y) ?t :dbl ?y }", id="double_arithmetic"
-        ),
         pytest.param(
             "SELECT ?s WHERE { ?s :age ?a FILTER EXISTS { BIND(?a AS ?x) VALUES ?x { 1 } } }",
             id="exists_bind_outer_integer_matches_integer",
@@ -321,6 +312,75 @@ def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> Non
         pytest.param(
             "SELECT ?s WHERE { ?s :code ?c VALUES ?c { <http://ex.org/x> } }", "?c", id="iri_on_a_string"
         ),
+        # Third check of #245. Arithmetic on a declared double: x/0 and an
+        # overflow are INF in SPARQL but null in AQL, which joins every row.
+        pytest.param(
+            "SELECT ?s WHERE { ?s :dbl ?d BIND(?d + 0 AS ?y) ?t :dbl ?y }", "?y", id="double_plus_zero"
+        ),
+        pytest.param(
+            "SELECT ?s ?t WHERE { ?s :dbl ?d BIND(?d / 0 AS ?y) ?t :dbl ?y }",
+            "?y",
+            id="double_by_zero_to_double",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?s :dbl ?v BIND(?v * 1e308 AS ?y) ?t :dbl ?y }", "?y", id="double_overflow"
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { { SELECT (AVG(?d) AS ?m) WHERE { ?p :dbl ?d } } ?s :dbl ?m }",
+            "?m",
+            id="avg_of_doubles",
+        ),
+        # Integer arithmetic is exact in AQL only below 2^53.
+        pytest.param(
+            "SELECT ?s WHERE { ?s :age ?v BIND(?v + 1 AS ?y) ?t :age ?y }", "?y", id="integer_arithmetic"
+        ),
+        # A string function on a number or an IRI is an error in SPARQL.
+        pytest.param(
+            "SELECT ?s WHERE { ?s :age ?v BIND(LCASE(?v) AS ?k) ?t :code ?k }", "?k", id="lcase_of_a_number"
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?s :knows ?v BIND(STRLEN(?v) AS ?k) ?t :age ?k }", "?k", id="strlen_of_an_iri"
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?s :name ?n BIND(UCASE(?n) AS ?u) ?t :name ?u }", "?u", id="ucase_of_untyped"
+        ),
+        pytest.param(
+            "SELECT ?t WHERE { { SELECT (GROUP_CONCAT(?v) AS ?k) WHERE { ?s :age ?v } } ?t :code ?k }",
+            "?k",
+            id="group_concat_of_numbers",
+        ),
+        # STR of an IRI is a plain literal, not the IRI a stored string of its
+        # text is rendered as.
+        pytest.param(
+            "SELECT ?s WHERE { ?s :knows ?o BIND(STR(?o) AS ?k) ?t :homepage ?k }",
+            "?k",
+            id="str_of_an_iri_untyped",
+        ),
+        # STR of a decimal is its canonical form, which AQL writes differently.
+        pytest.param(
+            "SELECT ?s WHERE { ?s :dec ?v BIND(STR(?v) AS ?k) ?t :code ?k }", "?k", id="str_of_a_decimal"
+        ),
+        # A copy of a language-tagged value joins only the same tag.
+        pytest.param(
+            "SELECT ?s WHERE { ?x :label ?l BIND(?l AS ?y) ?s :label ?y }", "?y", id="copy_of_a_lang_string"
+        ),
+        # A float constant is not compared as pyoxigraph compares floats.
+        pytest.param(
+            'SELECT ?s WHERE { ?s :fl ?v VALUES ?v { "0.1"^^<http://www.w3.org/2001/XMLSchema#float> } }',
+            "?v",
+            id="float_constant",
+        ),
+        pytest.param(
+            'SELECT ?s WHERE { ?s :dbl ?v VALUES ?v { "INF"^^<http://www.w3.org/2001/XMLSchema#double> } }',
+            "?v",
+            id="infinite_double_constant",
+        ),
+        # An XSD cast to a derived type converts differently in AQL.
+        pytest.param(
+            "SELECT ?s WHERE { ?x :age ?a BIND(<http://www.w3.org/2001/XMLSchema#int>(?a) AS ?y) ?s :age ?y }",
+            "?y",
+            id="cast_to_a_derived_integer",
+        ),
     ],
 )
 def test_a_join_on_terms_its_aql_value_cannot_tell_apart_is_refused(where: str, named: str) -> None:
@@ -384,7 +444,6 @@ _PLAIN_TTL = """
         ),
         # W3C bind03: ?o may be an IRI, but ``?o + 1`` on an IRI is an error,
         # not a value; on a stored number it keeps the stored type.
-        pytest.param("SELECT ?z ?s1 { ?s ?p ?o . BIND(?o+1 AS ?z) ?s1 ?p1 ?z }", id="w3c_bind03"),
         # W3C bindings/values2: :name declares no range, so its value is
         # rendered by its text, and an IRI of the IRI shape is that IRI.
         pytest.param(
@@ -394,3 +453,14 @@ _PLAIN_TTL = """
 )
 def test_a_variable_predicate_join_its_reachable_ranges_decide_translates(where: str) -> None:
     translate(_PREFIX + where, resolver=SchemaResolver.from_turtle(_PLAIN_TTL))
+
+
+def test_w3c_bind03_is_answered_on_values_of_no_declared_range() -> None:
+    # ``?o + 1`` on a stored value of no declared range is typed as the
+    # service renders it (Arthur's decision, 2026-12-01), so it joins another
+    # such value: W3C bind03, whose ontology declares no ranges.
+    ttl = "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n<http://ex.org/p> a owl:DatatypeProperty ."
+    translate(
+        _PREFIX + "SELECT ?z ?s1 { ?s ?p ?o . BIND(?o+1 AS ?z) ?s1 ?p1 ?z }",
+        resolver=SchemaResolver.from_turtle(ttl),
+    )

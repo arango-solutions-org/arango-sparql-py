@@ -201,6 +201,26 @@ REFUSED = [
         [],
         id="exists_bind_outer_decimal",
     ),
+    # Third check of #245: answered by AQL value where the result can differ.
+    # Arithmetic on a declared double: x/0 and overflow are INF in SPARQL but
+    # null in AQL, which then joins every row; so any is of unknown term.
+    pytest.param(
+        "SELECT ?s WHERE { ?s :rating ?d BIND(?d + 0 AS ?y) ?t :rating ?y }",
+        ["a", "d"],
+        id="double_bind_to_double",
+    ),
+    # LCASE of a value of no declared range: an error in SPARQL on a number.
+    pytest.param(
+        "SELECT ?s ?k WHERE { ?s :name ?n BIND(LCASE(?n) AS ?k) ?t :name ?k }",
+        [],
+        id="string_function_on_an_untyped_value",
+    ),
+    # Integer arithmetic on a declared integer is exact in AQL only below 2^53.
+    pytest.param(
+        "SELECT ?s ?y WHERE { { SELECT ?s (?x + 10 AS ?y) WHERE { ?s :age ?x } } ?t :age ?y }",
+        ["a", "c", "d"],
+        id="integer_subselect_column",
+    ),
     # Second review of #245. Each was answered at b2a74c5, wrongly.
     # An inverse path's subject is the property's value: a's age 30 is not 30.0.
     pytest.param("SELECT ?s ?v WHERE { ?v ^:age ?s VALUES ?v { 30.0 } }", [], id="inverse_path_subject"),
@@ -245,16 +265,8 @@ ANSWERED = [
         id="inverse_path_urn_values",
     ),
     pytest.param(
-        "SELECT ?s WHERE { ?s :rating ?d BIND(?d + 0 AS ?y) ?t :rating ?y }",
-        id="double_bind_to_double",
-    ),
-    pytest.param(
         "SELECT ?s WHERE { ?s :age ?a FILTER EXISTS { BIND(?a AS ?x) VALUES ?x { 30 } } }",
         id="exists_bind_outer_integer",
-    ),
-    pytest.param(
-        "SELECT ?s ?y WHERE { { SELECT ?s (?x + 10 AS ?y) WHERE { ?s :age ?x } } ?t :age ?y }",
-        id="integer_subselect_column",
     ),
     pytest.param(
         "SELECT ?s ?a WHERE { ?s :age ?a FILTER NOT EXISTS { VALUES ?a { 30 } } }",
@@ -263,10 +275,6 @@ ANSWERED = [
     pytest.param(
         "SELECT ?s ?a WHERE { ?s :age ?a MINUS { VALUES ?a { 30 UNDEF } } }",
         id="minus_integer_values_undef",
-    ),
-    pytest.param(
-        "SELECT ?s ?k WHERE { ?s :name ?n BIND(LCASE(?n) AS ?k) ?t :name ?k }",
-        id="string_bind_joined",
     ),
     # :name declares no range: its value is what the serialiser renders, so an
     # IRI of the IRI shape is compared by its text (Arthur's decision, 2026-12-01).
@@ -280,7 +288,7 @@ ANSWERED = [
 
 #: Answered cases the in-memory AQL interpreter cannot run (a sub-select over
 #: a subquery, MINUS's hoisted probe): checked live only.
-LIVE_ONLY = frozenset({"integer_subselect_column", "minus_integer_values_undef"})
+LIVE_ONLY = frozenset({"minus_integer_values_undef"})
 
 
 def query(where: str) -> str:
