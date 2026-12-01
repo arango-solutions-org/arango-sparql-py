@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
+import rdflib
 
 from arango_sparql.api import translate
 from arango_sparql.translate.resolver import SchemaResolver
@@ -616,6 +617,77 @@ UNION_OFF_DOMAIN = Store(
     data=':s a :Person, :Org, :Agent ; :name "S" ; :salary 10 . :p a :Person, :Agent ; :name "P" ; :salary 7 .',
 )
 
+#: #242: ``:s`` in Person and Org, reached by a path of two hops
+#: (``Person/y → Person/x → Person/s``). ``:knows`` declares no range.
+_PATH_ONTOLOGY = (
+    PREFIXES
+    + """
+:Person a owl:Class ; phys:collectionName "Person" ; rdfs:subClassOf :Agent .
+:Org a owl:Class ; phys:collectionName "Org" ; rdfs:subClassOf :Agent .
+:Agent a owl:Class ; phys:mappingStyle "UNION" .
+:name a owl:DatatypeProperty ; rdfs:domain :Agent .
+:knows a owl:ObjectProperty ; phys:edgeCollectionName "knows" ; rdfs:domain :Person .
+"""
+)
+UNION_PATH_COPIES = Store(
+    ontology=_PATH_ONTOLOGY,
+    docs={
+        "Person": [{"_id": f"Person/{k}", "_uri": EX + k} for k in ("s", "x", "y")],
+        "Org": [{"_id": "Org/s", "_uri": EX + "s"}],
+        "knows": [
+            {"_id": "knows/1", "_from": "Person/x", "_to": "Person/s"},
+            {"_id": "knows/2", "_from": "Person/y", "_to": "Person/x"},
+        ],
+    },
+    data=":s a :Person, :Org, :Agent . :x a :Person, :Agent ; :knows :s . :y a :Person, :Agent ; :knows :x .",
+)
+#: As UNION_PATH_COPIES, with a default collection, so the zero-length arm of
+#: ``?x :knows* ?s`` (a free start) has documents to range over (#243 is
+#: that arm with none).
+UNION_PATH_COPIES_DEFAULT = Store(
+    UNION_PATH_COPIES.ontology,
+    UNION_PATH_COPIES.docs,
+    UNION_PATH_COPIES.data,
+    resolver_kwargs={"default_collection": "Person"},
+)
+#: Edges into both copies of ``:s`` (``x → Person/s``, ``z → Org/s``), both
+#: reached from ``:y``: ``?y :knows+ ?s`` is one pair, ``:knows/:knows`` two
+#: paths. The copies' names differ, so a row per name stays.
+UNION_PATH_BOTH_COPIES = Store(
+    ontology=_PATH_ONTOLOGY,
+    docs={
+        "Person": [{"_id": f"Person/{k}", "_uri": EX + k, "name": k.upper()} for k in ("s", "x", "y", "z")],
+        "Org": [{"_id": "Org/s", "_uri": EX + "s", "name": "S2"}],
+        "knows": [
+            {"_id": "knows/1", "_from": "Person/x", "_to": "Person/s"},
+            {"_id": "knows/2", "_from": "Person/y", "_to": "Person/x"},
+            {"_id": "knows/3", "_from": "Person/z", "_to": "Org/s"},
+            {"_id": "knows/4", "_from": "Person/y", "_to": "Person/z"},
+        ],
+    },
+    data=':s a :Person, :Org, :Agent ; :name "S", "S2" . :x a :Person, :Agent ; :name "X" ; :knows :s . '
+    ':y a :Person, :Agent ; :name "Y" ; :knows :x, :z . :z a :Person, :Agent ; :name "Z" ; :knows :s .',
+)
+
+#: As UNION_PATH_COPIES with ``:s``'s copies in two named graphs, read through
+#: the lax default graph: two quads of ``:s a :Agent``, each joined with every
+#: walk into ``:s``.
+UNION_PATH_GRAPH_COPIES = Store(
+    ontology=_PATH_ONTOLOGY,
+    docs={
+        "Person": [{"_id": f"Person/{k}", "_uri": EX + k, "_graph": EX + "g2"} for k in ("s", "x", "y")],
+        "Org": [{"_id": "Org/s", "_uri": EX + "s", "_graph": EX + "g1"}],
+        "knows": [
+            {"_id": "knows/1", "_from": "Person/x", "_to": "Person/s", "_graph": EX + "g2"},
+            {"_id": "knows/2", "_from": "Person/y", "_to": "Person/x", "_graph": EX + "g2"},
+        ],
+    },
+    data=":g1 { :s a :Org, :Agent . }\n:g2 { :s a :Person, :Agent . :x a :Person, :Agent ; :knows :s . "
+    ":y a :Person, :Agent ; :knows :x . }",
+    trig=True,
+    union_default_graph=True,
+)
+
 #: Review of #171: ``:likes`` declares the range Org, but the edge points at
 #: the Person copy of ``:s``.
 UNION_RANGE_OUTSIDE = Store(
@@ -974,6 +1046,68 @@ _CASES: list[tuple[str, Store, str, str | None]] = [
             ),
         ]
     ],
+    # #242: a path into a subject stored in two members answered once per copy
+    # its walks ended at (the walk forwards meets each copy by IRI), and
+    # ``:p*``'s zero-length arm once per copy. A path into it now leaves one
+    # row per IRI, walked back from every copy.
+    *[
+        (f"union_path_copies_{name}", UNION_PATH_COPIES, query, None)
+        for name, query in [
+            ("plus", "SELECT ?x ?s WHERE { ?s a :Agent . ?x :knows+ ?s }"),
+            ("sequence", "SELECT ?x ?s WHERE { ?s a :Agent . ?x :knows/:knows ?s }"),
+            ("sequence_count", "SELECT (COUNT(*) AS ?c) WHERE { ?s a :Agent . ?x :knows/:knows ?s }"),
+            ("inverse_sequence", "SELECT ?x ?s WHERE { ?s a :Agent . ?s ^(:knows/:knows) ?x }"),
+            ("alternative", "SELECT ?x ?s WHERE { ?s a :Agent . ?x (:knows|:knows/:knows) ?s }"),
+            ("star_inverse", "SELECT ?x ?s WHERE { ?s a :Agent . ?s (^:knows)* ?x }"),
+            ("optional_plus", "SELECT ?x ?s WHERE { ?s a :Agent OPTIONAL { ?x :knows+ ?s } }"),
+            # A constant start: one traversal of the edge collection
+            # (``paths._edge_closure``), its end compared by IRI.
+            ("plus_traversal", "SELECT ?s WHERE { ?s a :Agent . :y :knows+ ?s }"),
+            ("star_traversal", "SELECT ?s WHERE { ?s a :Agent . :y :knows* ?s }"),
+            # Guards: the 1-hop triple, and a path out of the subject (every
+            # copy kept, each walked from its own document).
+            ("one_hop", "SELECT ?x ?s WHERE { ?s a :Agent . ?x :knows ?s }"),
+            ("plus_out", "SELECT ?s ?x WHERE { ?s a :Agent . ?s :knows+ ?x }"),
+        ]
+    ],
+    (
+        "union_path_copies_star",
+        UNION_PATH_COPIES_DEFAULT,
+        "SELECT ?x ?s WHERE { ?s a :Agent . ?x :knows* ?s }",
+        None,
+    ),
+    *[
+        (f"union_path_both_copies_{name}", UNION_PATH_BOTH_COPIES, query, None)
+        for name, query in [
+            ("plus", "SELECT ?x ?s WHERE { ?s a :Agent . ?x :knows+ ?s }"),
+            ("sequence", "SELECT ?x ?s WHERE { ?s a :Agent . ?x :knows/:knows ?s }"),
+            # The copies differ on the name they hold: a row per name stays,
+            # each with every walk into either copy.
+            ("plus_name", "SELECT ?x ?s ?n WHERE { ?s a :Agent ; :name ?n . ?x :knows+ ?s }"),
+            ("sequence_name", "SELECT ?x ?s ?n WHERE { ?s a :Agent ; :name ?n . ?x :knows/:knows ?s }"),
+        ]
+    ],
+    (
+        "union_path_graph_copies_plus",
+        UNION_PATH_GRAPH_COPIES,
+        "SELECT ?x ?s WHERE { ?s a :Agent . ?x :knows+ ?s }",
+        None,
+    ),
+    *[
+        (f"union_edge_copies_{name}", UNION_EDGE_COPIES, query, None)
+        for name, query in [
+            # With a declared range the walk back looked in every copy of the
+            # range from each copy's row: once per copy even at one hop.
+            ("path_range_person", "SELECT ?x ?s WHERE { ?s a :Agent . ?x :knows+ ?s }"),
+            ("path_range_supertype", "SELECT ?x ?s WHERE { ?s a :Agent . ?x :likes+ ?s }"),
+        ]
+    ],
+    (
+        "union_edge_out_copies_path",
+        UNION_EDGE_OUT_COPIES,
+        "SELECT ?x ?s WHERE { ?s a :Agent . ?x :likes+ ?s }",
+        None,
+    ),
     # #210, point 2 (recheck of #196): the OUTER subject is a supertype whose
     # copies are all kept (a walk out of it), so every row repeats once per
     # copy of ?s. On main the rows where ?x is unbound were missing; with
@@ -1675,6 +1809,25 @@ def oracle_rows(store: Store, query: str) -> list[dict[str, Any]]:
         oracle, "PREFIX : <http://ex.org/>\n" + query, union_default_graph=store.union_default_graph
     )
     return [normalize_oxi_row(r) for r in rows]
+
+
+def rdflib_rows(store: Store, query: str) -> list[dict[str, Any]]:
+    """rdflib's answer on the case's facts (shared with the live tests).
+
+    The oracle where pyoxigraph departs from SPARQL 1.1 and rdflib does not:
+    a sub-SELECT inside ``GRAPH ?g``, which §18.6 evaluates once per named
+    graph (``test_named_graph_scope_cross.py``), and a zero-length path from
+    a term the graph does not hold, which §18.4 answers with that term
+    (``test_zero_length_path_cross.py``, #243)."""
+    dataset = rdflib.Dataset(default_union=store.union_default_graph)
+    dataset.parse(data=PREFIXES + store.data, format="trig")
+    rows = []
+    for row in dataset.query("PREFIX : <http://ex.org/>\n" + query):
+        values = row.asdict()  # type: ignore[union-attr]
+        rows.append(
+            {str(k): v.toPython() if isinstance(v, rdflib.Literal) else str(v) for k, v in values.items()}
+        )
+    return rows
 
 
 @pytest.mark.parametrize("store, query", case_params(interpreter=True))

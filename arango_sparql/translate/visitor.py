@@ -3472,13 +3472,18 @@ class AlgebraVisitor:
         mapped collection would read collections the database may not have
         (ERR 1203, the ``Document`` default of the ``/sparql`` route among
         them), so an edge into another copy there is a known limit (#105).
+        A union row standing for every copy of its IRI (``copy_members``)
+        is the exception: its members, which the union has just read, are
+        walked from, range or not (a property path into it, #242).
         """
         by_collection = self._range_classes(range_iris)
         row = self.state.copy_members.get(alias)
-        if row is not None and by_collection and not only_outside:
+        if row is not None and not only_outside:
             # A union row standing for every copy of its IRI: an edge into a
             # member's copy outside the range was found from that copy's own
             # row, which the copy check may have dropped (review of #171).
+            # With no range too (a path into the row, #242): the union has
+            # just read the members, so they exist.
             for collection, classes in row.members.items():
                 by_collection.setdefault(collection, classes)
         if not by_collection:

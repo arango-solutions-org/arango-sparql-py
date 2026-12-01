@@ -15,6 +15,7 @@ from __future__ import annotations
 import pytest
 
 from arango_sparql.api import TranslateResult, translate
+from arango_sparql.errors import UnsupportedSparqlError
 from arango_sparql.translate.paths import EDGE_CLOSURE_MAX_DEPTH
 from arango_sparql.translate.resolver import SchemaResolver
 
@@ -24,7 +25,10 @@ _PREFIXES = """
 @prefix phys: <https://arango.solutions/phys#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 """
-_PG = (
+#: Without a reified relationship: a zero-length path between two free
+#: variables lists every node, which a reified relationship's nodes refuse
+#: (``graph_nodes``, #243).
+_PG_PLAIN = (
     _PREFIXES
     + """
 :Person a owl:Class ; phys:collectionName "Person" .
@@ -34,6 +38,11 @@ _PG = (
 :friend a owl:ObjectProperty, owl:SymmetricProperty ; phys:edgeCollectionName "friends" ; rdfs:domain :Person .
 :typed a owl:ObjectProperty ; phys:edgeCollectionName "edges" ; phys:mappingStyle "GENERIC_WITH_TYPE" ;
     phys:typeField "type" ; phys:typeValue "TYPED" ; rdfs:domain :Person ; rdfs:range :Person .
+"""
+)
+_PG = (
+    _PG_PLAIN
+    + """
 :reified a owl:ObjectProperty ; phys:edgeCollectionName "reified" ; phys:reifiedEdge "true" ; rdfs:domain :Person .
 """
 )
@@ -88,7 +97,7 @@ def _walks(aql: str) -> bool:
     ],
 )
 def test_an_edge_collection_of_its_own_is_walked(query: str) -> None:
-    assert _walks(_translate(query).aql)
+    assert _walks(_translate(query, _PG_PLAIN).aql)
 
 
 @pytest.mark.parametrize(
@@ -108,8 +117,17 @@ def test_everything_else_keeps_the_bounded_arms(query: str, ttl: str) -> None:
     assert not _walks(_translate(query, ttl).aql)
 
 
+def test_a_zero_length_path_over_every_node_refuses_reified_relationships() -> None:
+    # Their relationship nodes are edge documents whose triples the node
+    # listing does not read (#243): refused, not answered without them.
+    with pytest.raises(UnsupportedSparqlError, match="reified relationships .*reified"):
+        _translate("SELECT ?s ?o WHERE { ?s :knows* ?o }")
+    # One end bound needs no listing.
+    assert _walks(_translate("SELECT ?o WHERE { :a :knows* ?o }").aql)
+
+
 def test_zero_or_one_is_unchanged() -> None:
-    assert not _walks(_translate("SELECT ?s ?o WHERE { ?s :knows? ?o }").aql)
+    assert not _walks(_translate("SELECT ?s ?o WHERE { ?s :knows? ?o }", _PG_PLAIN).aql)
 
 
 def test_the_walk_is_bound_and_checked_against_the_edge_count() -> None:

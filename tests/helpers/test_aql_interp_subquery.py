@@ -127,3 +127,19 @@ def test_rows_subquery_falls_back_to_one_empty_binding() -> None:
         {"@c1": "people"},
         {"people": [_doc("alice", group="a"), _doc("bob", group="a")]},
     ) == [{"group": "a", "count": 2}]
+
+
+def test_a_let_subquery_returning_scalars_is_a_list_of_scalars() -> None:
+    # As ArangoDB 3.12.12 answers it (``tests/integration/
+    # test_zero_length_path_live.py``): ``[[10, 20]]``, not a list of rows.
+    aql = "FOR doc1 IN @@c1\nLET xs = (\n  FOR x IN [1, 2]\n  RETURN x * 10\n)\nRETURN { xs: xs }"
+    assert run_aql_subset(aql, {"@c1": "one"}, {"one": [_doc("a")]}) == [{"xs": [10, 20]}]
+
+
+def test_an_object_indexed_by_a_missing_key_is_null() -> None:
+    # ``@m[k]`` for a key the object lacks is null in AQL, not an error (a
+    # variable predicate's ``@attr_uris[k]`` for an undeclared attribute).
+    aql = "FOR doc1 IN @@c1\nRETURN { v: @_p1_m[@_p2_k] }"
+    assert run_aql_subset(aql, {"@c1": "one", "_p1_m": {"a": 1}, "_p2_k": "b"}, {"one": [_doc("a")]}) == [
+        {"v": None}
+    ]

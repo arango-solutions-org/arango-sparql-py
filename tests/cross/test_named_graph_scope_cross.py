@@ -28,9 +28,15 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-import rdflib
 
-from tests.cross.test_multi_document_iri_cross import EX, PREFIXES, Store, oracle_rows, translate_case
+from tests.cross.test_multi_document_iri_cross import (
+    EX,
+    PREFIXES,
+    Store,
+    oracle_rows,
+    rdflib_rows,
+    translate_case,
+)
 from tests.helpers.aql_interp import run_aql_subset
 from tests.helpers.oxi import assert_bindings_equal, drop_null_bindings
 
@@ -161,20 +167,6 @@ SCOPE = _stores(_SCOPE_FACTS)
 SPLIT = _stores(_SPLIT_FACTS)
 SPLIT_STRICT = _stores(_SPLIT_FACTS, lax=False)
 MAPPINGS = ("pg", "lpg", "rpt")
-
-
-def rdflib_rows(store: Store, query: str) -> list[dict[str, Any]]:
-    """rdflib's answer on the case's facts: the oracle for a sub-SELECT inside
-    ``GRAPH ?g``, which it evaluates once per named graph (§18.6)."""
-    dataset = rdflib.Dataset(default_union=store.union_default_graph)
-    dataset.parse(data=PREFIXES + store.data, format="trig")
-    rows = []
-    for row in dataset.query("PREFIX : <http://ex.org/>\n" + query):
-        values = row.asdict()  # type: ignore[union-attr]
-        rows.append(
-            {str(k): v.toPython() if isinstance(v, rdflib.Literal) else str(v) for k, v in values.items()}
-        )
-    return rows
 
 
 def expected_rows(store: Store, query: str, oracle: str) -> list[dict[str, Any]]:
