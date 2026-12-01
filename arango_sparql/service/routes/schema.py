@@ -77,6 +77,7 @@ from ..security import (
     _get_session,
     _sanitize_error,
     _Session,
+    _typed_422,
     background_database,
 )
 
@@ -554,6 +555,20 @@ def _pending_warning(warming: bool) -> dict[str, Any]:
     }
 
 
+def _analyzer_503(exc: AnalyzerNotInstalledError) -> HTTPException:
+    """An explicit analyzer request on a deployment without the analyzer
+    extra: operator error, so 503 with the install hint the UI renders as
+    an actionable banner."""
+    return HTTPException(
+        status_code=503,
+        detail={
+            "error": _sanitize_error(str(exc)),
+            "code": "E_ANALYZER_NOT_INSTALLED",
+            "install_hint": ANALYZER_INSTALL_HINT,
+        },
+    )
+
+
 def _enforce_force_reacquire_policy() -> None:
     """PRD §6.3.4 row 4 — when both opt-outs are off, ``/schema/force-
     reacquire`` cannot serve any path and must return 503. Done here
@@ -617,36 +632,16 @@ def schema_introspect(
             include_owl=include_owl,
         )
     except AnalyzerNotInstalledError as exc:
-        # Explicit ``strategy=analyzer`` on a deployment without the
-        # analyzer extra. This is operator error (the request asked
-        # for a path the deployment doesn't offer) — return 503 with
-        # the install hint so the UI can render an actionable banner.
         log_endpoint_timing(
             "/schema/introspect",
             round((time.perf_counter() - t0) * 1000, 1),
             status="error",
             code="E_ANALYZER_NOT_INSTALLED",
         )
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "error": _sanitize_error(str(exc)),
-                "code": "E_ANALYZER_NOT_INSTALLED",
-                "install_hint": ANALYZER_INSTALL_HINT,
-            },
-        ) from exc
+        raise _analyzer_503(exc) from exc
     except MappingError as exc:
-        # Bundle wire-shape validation failed — the analyzer
-        # produced something we cannot consume. Surface as 422 with
-        # the typed code so the UI can distinguish from transport-
-        # layer errors.
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "error": _sanitize_error(str(exc)),
-                "code": exc.code,
-            },
-        ) from exc
+        # The analyzer produced a bundle we cannot consume.
+        raise _typed_422(exc) from exc
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
     if bundle is None:
@@ -753,19 +748,9 @@ def schema_owl(
             status="error",
             code="E_ANALYZER_NOT_INSTALLED",
         )
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "error": _sanitize_error(str(exc)),
-                "code": "E_ANALYZER_NOT_INSTALLED",
-                "install_hint": ANALYZER_INSTALL_HINT,
-            },
-        ) from exc
+        raise _analyzer_503(exc) from exc
     except MappingError as exc:
-        raise HTTPException(
-            status_code=422,
-            detail={"error": _sanitize_error(str(exc)), "code": exc.code},
-        ) from exc
+        raise _typed_422(exc) from exc
 
     if bundle is None:
         elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
@@ -791,15 +776,9 @@ def schema_owl(
             status="error",
             code=exc.code,
         )
-        raise HTTPException(
-            status_code=422,
-            detail={"error": _sanitize_error(str(exc)), "code": exc.code},
-        ) from exc
+        raise _typed_422(exc) from exc
     except MappingError as exc:
-        raise HTTPException(
-            status_code=422,
-            detail={"error": _sanitize_error(str(exc)), "code": exc.code},
-        ) from exc
+        raise _typed_422(exc) from exc
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
     warnings = (bundle.metadata or {}).get("warnings") or []
@@ -971,13 +950,7 @@ def _schema_summary_impl(
     try:
         bundle = _summary_input_to_bundle(req)
     except MappingError as exc:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "error": _sanitize_error(str(exc)),
-                "code": exc.code,
-            },
-        ) from exc
+        raise _typed_422(exc) from exc
     except Exception as exc:
         # Turtle parse failures land here — surface with a typed
         # code so the UI can distinguish "your TTL is malformed"
@@ -1098,14 +1071,7 @@ def schema_statistics(
             strategy="auto",
         )
     except AnalyzerNotInstalledError as exc:
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "error": _sanitize_error(str(exc)),
-                "code": "E_ANALYZER_NOT_INSTALLED",
-                "install_hint": ANALYZER_INSTALL_HINT,
-            },
-        ) from exc
+        raise _analyzer_503(exc) from exc
 
     if bundle is None:
         log_endpoint_timing(
@@ -1330,22 +1296,9 @@ def schema_force_reacquire(
             )
         )
     except AnalyzerNotInstalledError as exc:
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "error": _sanitize_error(str(exc)),
-                "code": "E_ANALYZER_NOT_INSTALLED",
-                "install_hint": ANALYZER_INSTALL_HINT,
-            },
-        ) from exc
+        raise _analyzer_503(exc) from exc
     except MappingError as exc:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "error": _sanitize_error(str(exc)),
-                "code": exc.code,
-            },
-        ) from exc
+        raise _typed_422(exc) from exc
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
     summary = _summary_from_bundle(bundle)

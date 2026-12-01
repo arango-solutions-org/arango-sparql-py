@@ -40,7 +40,7 @@ from fastapi.responses import JSONResponse
 
 from .._env import read_arango_password, read_arango_url, read_arango_username
 from .._privacy import tenant_name
-from ..errors import ARANGO_ERROR_QUERY_FAIL_CALLED, PATH_DEPTH_EXCEEDED_CODE
+from ..errors import ARANGO_ERROR_QUERY_FAIL_CALLED, PATH_DEPTH_EXCEEDED_CODE, SparqlError
 from . import control_plane
 from .app import _PUBLIC_MODE, _svc_logger, app
 from .platform_auth import (
@@ -662,6 +662,15 @@ def _translate_errors(prefix: str, status_code: int = 500):
             status_code=status_code,
             detail=f"{prefix}: {_sanitize_error(str(e))}",
         ) from e
+
+
+def _typed_422(exc: SparqlError) -> HTTPException:
+    """The 422 every route returns for a typed :class:`SparqlError`: ``{error, code}``.
+
+    Callers ``raise _typed_422(exc) from exc`` and keep their own ``except``
+    tuple, so which errors become a 422 stays explicit per route.
+    """
+    return HTTPException(status_code=422, detail={"error": _sanitize_error(str(exc)), "code": exc.code})
 
 
 @app.exception_handler(RequestValidationError)

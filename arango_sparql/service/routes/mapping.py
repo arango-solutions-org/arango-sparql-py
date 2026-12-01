@@ -70,6 +70,7 @@ from ..security import (
     _get_session,
     _sanitize_error,
     _Session,
+    _typed_422,
 )
 
 logger = _log.getLogger("arango_sparql.service.routes.mapping")
@@ -290,7 +291,7 @@ async def import_owl(
 
     try:
         bundle = turtle_to_mapping(turtle, format=negotiated_format, source_notes=effective_notes)
-    except OwlBombError as exc:
+    except (OwlBombError, OwlParseError) as exc:
         log_endpoint_timing(
             "/mapping/import-owl",
             round((time.perf_counter() - t0) * 1000, 1),
@@ -298,39 +299,12 @@ async def import_owl(
             code=exc.code,
             bytes=len(turtle.encode("utf-8")),
         )
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "error": _sanitize_error(str(exc)),
-                "code": exc.code,
-            },
-        ) from exc
-    except OwlParseError as exc:
-        log_endpoint_timing(
-            "/mapping/import-owl",
-            round((time.perf_counter() - t0) * 1000, 1),
-            status="error",
-            code=exc.code,
-            bytes=len(turtle.encode("utf-8")),
-        )
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "error": _sanitize_error(str(exc)),
-                "code": exc.code,
-            },
-        ) from exc
+        raise _typed_422(exc) from exc
     except SparqlError as exc:
         # Defensive catch-all for any other typed translation error
         # the OWL importer surfaces (currently none, but the
         # ``SparqlError`` hierarchy is the documented contract).
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "error": _sanitize_error(str(exc)),
-                "code": exc.code,
-            },
-        ) from exc
+        raise _typed_422(exc) from exc
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
     triple_count = (bundle.metadata or {}).get("tripleCount", 0)
@@ -410,30 +384,8 @@ def export_owl(
             # surface the parsed triple count. The triple cap still
             # applies (PRD §8.6 T7 motif).
             bundle = turtle_to_mapping(req.ontology_ttl or "")
-    except OwlBombError as exc:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "error": _sanitize_error(str(exc)),
-                "code": exc.code,
-            },
-        ) from exc
-    except OwlParseError as exc:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "error": _sanitize_error(str(exc)),
-                "code": exc.code,
-            },
-        ) from exc
-    except MappingError as exc:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "error": _sanitize_error(str(exc)),
-                "code": exc.code,
-            },
-        ) from exc
+    except (OwlBombError, OwlParseError, MappingError) as exc:
+        raise _typed_422(exc) from exc
 
     negotiated = _negotiate_export_format(request)
     export_format = negotiated or "turtle"
@@ -446,13 +398,7 @@ def export_owl(
         # _negotiate_export_format only ever returns a resolvable
         # rdflib format name, but keep the typed envelope symmetric
         # with the import route's handling of the same exception.
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "error": _sanitize_error(str(exc)),
-                "code": exc.code,
-            },
-        ) from exc
+        raise _typed_422(exc) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=500,
