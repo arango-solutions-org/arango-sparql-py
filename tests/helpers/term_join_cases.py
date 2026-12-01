@@ -143,7 +143,6 @@ REFUSED = [
     pytest.param(
         'SELECT ?s WHERE { ?s :name ?n VALUES ?s { "http://ex.org/a" } }', [], id="string_for_a_subject"
     ),
-    pytest.param("SELECT ?s WHERE { ?s :name ?n VALUES ?n { <http://ex.org/A> } }", [], id="iri_for_a_name"),
     pytest.param(
         "SELECT ?s ?y WHERE { { SELECT ?s (?x * 1.0 AS ?y) WHERE { ?s :age ?x } } ?t :age ?y }",
         [],
@@ -269,6 +268,9 @@ ANSWERED = [
         "SELECT ?s ?k WHERE { ?s :name ?n BIND(LCASE(?n) AS ?k) ?t :name ?k }",
         id="string_bind_joined",
     ),
+    # :name declares no range: its value is what the serialiser renders, so an
+    # IRI of the IRI shape is compared by its text (Arthur's decision, 2026-12-01).
+    pytest.param("SELECT ?s WHERE { ?s :name ?n VALUES ?n { <http://ex.org/A> } }", id="iri_for_a_name"),
     # A UNION is no join: its arms' terms never meet.
     pytest.param(
         "SELECT ?s ?a WHERE { { VALUES ?a { 30.0 } } UNION { ?s :age ?a } }",

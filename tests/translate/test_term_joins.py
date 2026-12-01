@@ -30,6 +30,7 @@ _TTL = """
 :dec a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:decimal .
 :dbl a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:double .
 :born a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:date .
+:code a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:string .
 :ts a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:dateTime .
 :label a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range rdf:langString .
 :amount a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:decimal, xsd:double .
@@ -120,6 +121,13 @@ def _translate(where: str) -> None:
             "SELECT ?s WHERE { ?s :age ?a FILTER EXISTS { BIND(?a AS ?x) VALUES ?x { 1 } } }",
             id="exists_bind_outer_integer_matches_integer",
         ),
+        # Recheck of #245: an identity cast is the value; a langString range
+        # holds strings, which no number equals.
+        pytest.param(
+            "SELECT ?s WHERE { ?x :age ?a BIND(<http://www.w3.org/2001/XMLSchema#integer>(?a) AS ?y) ?s :age ?y }",
+            id="identity_cast",
+        ),
+        pytest.param("SELECT ?s WHERE { ?s :label ?v VALUES ?v { 2 } }", id="integer_on_a_lang_string_range"),
     ],
 )
 def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> None:
@@ -288,6 +296,31 @@ def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> Non
             "?a",
             id="byte_out_of_range",
         ),
+        # Recheck of #245, M3: a double divided by zero is INF, a value.
+        pytest.param(
+            "SELECT ?s ?t WHERE { ?s :dbl ?d BIND(?d / 0 AS ?y) ?t :age ?y }", "?y", id="double_by_zero"
+        ),
+        # S1: a decimal a double cannot hold equals the double nearest it in AQL.
+        pytest.param(
+            "SELECT ?s WHERE { ?s :dec ?v VALUES ?v { 2.50000000000000001 } }",
+            "?v",
+            id="decimal_beyond_a_double",
+        ),
+        # S2: a widening or narrowing cast converts as XPath does not.
+        pytest.param(
+            "SELECT ?s WHERE { ?x :dec ?v BIND(<http://www.w3.org/2001/XMLSchema#double>(?v) AS ?y) ?s :dbl ?y }",
+            "?y",
+            id="cast_decimal_to_double",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?x :dbl ?v BIND(<http://www.w3.org/2001/XMLSchema#integer>(?v) AS ?y) ?s :age ?y }",
+            "?y",
+            id="cast_double_to_integer",
+        ),
+        # A declared xsd:string is a literal: an IRI with the same text is not it.
+        pytest.param(
+            "SELECT ?s WHERE { ?s :code ?c VALUES ?c { <http://ex.org/x> } }", "?c", id="iri_on_a_string"
+        ),
     ],
 )
 def test_a_join_on_terms_its_aql_value_cannot_tell_apart_is_refused(where: str, named: str) -> None:
@@ -302,7 +335,7 @@ def test_the_refusal_names_the_variable_both_terms_and_the_join() -> None:
         _translate('SELECT ?s WHERE { ?s :name ?n VALUES ?n { "A"@en } }')
     message = str(refused.value)
     assert message.startswith(
-        '?n is joined in a join on a stored literal (the value of <http://ex.org/name>) and "A"@en'
+        '?n is joined in a join on a stored value (the value of <http://ex.org/name>) and "A"@en'
     )
     assert "compares their AQL values, not their RDF terms" in message
     assert "arango-solutions-org/arango-sparql-py#233" in message
