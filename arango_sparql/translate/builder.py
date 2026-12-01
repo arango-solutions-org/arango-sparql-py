@@ -294,12 +294,20 @@ def indent_aql(text: str) -> str:
     return "\n".join("  " + line for line in text.splitlines())
 
 
-def _union_clause(alias: str, arm_aqls: list[str], op: str) -> str:
-    """``FOR <alias> IN <op>((<arm1>), …)``, each arm's lines indented two
-    spaces inside its own ``(`` / ``)`` lines (EXPLAIN-readable, and the
-    layout the cross-test interpreter reads)."""
+def _union_expression(arm_aqls: list[str], op: str) -> str:
+    """``<op>((<arm1>), …)``, each arm's lines indented two spaces inside its
+    own ``(`` / ``)`` lines (EXPLAIN-readable, and the layout the cross-test
+    interpreter reads). AQL's ``UNION`` functions take at least two arrays,
+    so a single arm is paired with ``[]``."""
     arm_blocks = ",\n".join("(\n" + indent_aql(arm) + "\n)" for arm in arm_aqls)
-    return f"FOR {alias} IN {op}(\n{arm_blocks}\n)"
+    if len(arm_aqls) == 1:
+        arm_blocks += ",\n[]"
+    return f"{op}(\n{arm_blocks}\n)"
+
+
+def _union_clause(alias: str, arm_aqls: list[str], op: str) -> str:
+    """``FOR <alias> IN <op>((<arm1>), …)`` (see :func:`_union_expression`)."""
+    return f"FOR {alias} IN {_union_expression(arm_aqls, op)}"
 
 
 class _ClauseKind(Enum):
@@ -339,6 +347,11 @@ class AqlQueryBuilder:
     _bind_vars: dict[str, Any] = field(default_factory=dict)
     _body_clauses: list[_Clause] = field(default_factory=list)
     """FOR / FILTER / LET / RAW clauses, in the order the visitor adds them."""
+    _root_lets: list[_Clause] = field(default_factory=list)
+    """LETs for the top of the whole query (:meth:`let_root`): a child's are
+    passed up by :meth:`absorb_child`, and the root builder renders them."""
+    _is_child: bool = False
+    """Spawned by :meth:`create_child`; its root LETs wait for absorption."""
     _scanned_aliases: list[str] = field(default_factory=list)
     """Aliases bound by a collection scan in *this* builder's body
     (:meth:`for_` / :meth:`for_sharded`); see :meth:`scanned_aliases`."""
@@ -479,7 +492,15 @@ class AqlQueryBuilder:
         self._scanned_aliases.append(alias)
         return self
 
-    def split_scan_on_value(self, alias: str, value: str, match: Callable[[str], str]) -> bool:
+    def split_scan_on_value(
+        self,
+        alias: str,
+        value: str,
+        match: Callable[[str], str],
+        *,
+        attribute: bool = False,
+        structural_fields: frozenset[str] = frozenset(),
+    ) -> bool:
         """Join the scan ``FOR <alias> IN @@coll`` to *value*, which can be null.
 
         An unbound variable is compatible with any value (SPARQL 1.1 §18.3),
@@ -501,7 +522,10 @@ class AqlQueryBuilder:
 
         Returns ``False``, changing nothing, when *alias* is not a plain
         collection scan of this builder (a traversal vertex, a union row,
-        a view search, a sharded family): the caller then filters instead.
+        a view search, a sharded family), or when *value* reads a variable
+        this builder defines after that scan, which the scan could not see
+        (an attribute joined to a value computed from the same document,
+        #226): the caller then filters instead.
         """
         pattern = re.compile(rf"FOR {re.escape(alias)} IN (@@\w+)")
         for index, clause in enumerate(self._body_clauses):
@@ -510,15 +534,70 @@ class AqlQueryBuilder:
             found = pattern.fullmatch(clause.text)
             if found is None:
                 continue
+            if self._defined_after(index, value) or re.search(rf"(?<![@.\w]){re.escape(alias)}\b", value):
+                # The value reads a variable defined after the scan, or the
+                # scanned document itself (``doc1.email`` joined to doc1's
+                # own attribute: ERR 1203 on the split; recheck of #236).
+                return False
+            if self._anchored_after(index, alias, attribute=attribute, structural_fields=structural_fields):
+                return False
             collection = found.group(1)
             hit = self.fresh_alias()
             free = self.fresh_alias()
-            arms = [
-                f"FOR {hit} IN {collection}\nFILTER ({value} != null && {match(hit)})\nRETURN {hit}",
-                f"FOR {free} IN {collection}\nFILTER {value} == null\nRETURN {free}",
-            ]
+            if attribute:
+                # The null test before the FOR: written in one FILTER with the
+                # match, ArangoDB planned the attribute's index lookup on
+                # ``attr == null`` for a null value, which every document
+                # lacking the attribute satisfies (11 s against 2.5 s; recheck
+                # of #236). Here a null value never enters the lookup.
+                hit_arm = (
+                    f"FILTER {value} != null\nFOR {hit} IN {collection}\nFILTER {match(hit)}\nRETURN {hit}"
+                )
+            else:
+                hit_arm = f"FOR {hit} IN {collection}\nFILTER ({value} != null && {match(hit)})\nRETURN {hit}"
+            arms = [hit_arm, f"FOR {free} IN {collection}\nFILTER {value} == null\nRETURN {free}"]
             self._body_clauses[index] = _Clause(_ClauseKind.FOR, _union_clause(alias, arms, "UNION"))
             return True
+        return False
+
+    def _anchored_after(
+        self,
+        index: int,
+        alias: str,
+        *,
+        attribute: bool = False,
+        structural_fields: frozenset[str] = frozenset(),
+    ) -> bool:
+        """Whether a FILTER after clause *index* already pins *alias* by an
+        equality its index can serve: its IRI (``alias._uri == …``), and for
+        an attribute split a plain ``FILTER alias.<field> == <value>`` on a
+        data field. That lookup is kept as it is, which a split around the
+        scan would lose (0.05 s became 0.20 s for ``_uri``, 0.01 s became
+        0.28 s for an attribute; rechecks of #236). The mapping's graph,
+        tenant and type fields (*structural_fields*) narrow the scan but are
+        not such a lookup, and an ``OR`` (a compatible join, an LPG label
+        test) is no pin: counted, they turned the split off and left one
+        FILTER that scans per row."""
+        iri = re.compile(rf"(?<![@.\w]){re.escape(alias)}\._(?:uri|id) == ")
+        plain = re.compile(rf"FILTER {re.escape(alias)}\.(`[^`]+`|\w+) == (@\w+|[A-Za-z_]\w*(?:\.\w+)*)")
+        for clause in self._body_clauses[index + 1 :]:
+            if clause.kind != _ClauseKind.FILTER:
+                continue
+            if iri.search(clause.text):
+                return True
+            found = plain.fullmatch(clause.text) if attribute else None
+            if found and found.group(1).strip("`") not in structural_fields:
+                return True
+        return False
+
+    def _defined_after(self, index: int, expression: str) -> bool:
+        """Whether *expression* reads a variable that a ``FOR`` or ``LET`` of
+        this builder after clause *index* defines."""
+        names = set(re.findall(r"(?<![@.\w])([A-Za-z_]\w*)", expression))
+        for clause in self._body_clauses[index + 1 :]:
+            defined = re.match(r"(?:FOR|LET) ([A-Za-z_]\w*)(?:, ([A-Za-z_]\w*))?", clause.text)
+            if defined and names & {name for name in defined.groups() if name}:
+                return True
         return False
 
     def sort_here(self, expression: str, *, descending: bool) -> AqlQueryBuilder:
@@ -608,6 +687,58 @@ class AqlQueryBuilder:
                 f"FOR {vertex_alias}, {edge_alias} IN {direction} {start_alias} {coll_ref}",
             )
         )
+        return self
+
+    def for_reachable(
+        self,
+        vertex_alias: str,
+        edge_alias: str,
+        start_alias: str,
+        edge_collection: str,
+        *,
+        direction: str,
+        min_depth: int,
+        max_depth: str,
+        order: str,
+        unique_vertices: str,
+        prune: str | None = None,
+    ) -> AqlQueryBuilder:
+        """Emit a breadth-first walk that reaches each vertex once::
+
+            FOR <v>, <e> IN <min>..<max> <DIRECTION> <start> @@<edgeColl>
+              [PRUNE <prune>] OPTIONS { order: <order>, uniqueVertices: <unique> }
+
+        For ``:p+`` / ``:p*`` over an edge collection
+        (:func:`arango_sparql.translate.paths._emit_edge_closure_arm`):
+        *order* and *unique_vertices* are the bind placeholders of ``"bfs"``
+        and ``"global"``, *max_depth* the placeholder of the depth bound (AQL
+        takes only a constant there), and *prune* an expression of *vertex_alias*
+        and *edge_alias* whose placeholders the caller bound. ``ANY`` is a
+        real traversal here, unlike :meth:`for_traversal`: each vertex is
+        reached once, so a self-loop's two directions cannot repeat it.
+        """
+        for name, alias in (("vertex", vertex_alias), ("edge", edge_alias), ("start", start_alias)):
+            if not _AQL_IDENT_RE.match(alias):
+                raise ValueError(f"invalid traversal {name} alias: {alias!r}")
+        if direction not in ("OUTBOUND", "INBOUND", "ANY"):
+            raise ValueError(f"invalid traversal direction: {direction!r}")
+        if isinstance(min_depth, bool) or not isinstance(min_depth, int) or min_depth < 0:
+            raise ValueError(f"traversal min depth must be a non-negative int, got {min_depth!r}")
+        for name, placeholder in (
+            ("max depth", max_depth),
+            ("order", order),
+            ("uniqueVertices", unique_vertices),
+        ):
+            if not placeholder.startswith("@") or placeholder.startswith("@@"):
+                raise ValueError(
+                    f"traversal {name} must be a value bind placeholder (@name), got {placeholder!r}"
+                )
+        coll_ref = self.bind_collection(edge_collection)
+        text = f"FOR {vertex_alias}, {edge_alias} IN {min_depth}..{max_depth} {direction} {start_alias} {coll_ref}"
+        if prune is not None:
+            text += f" PRUNE {prune}"
+        text += f" OPTIONS {{ order: {order}, uniqueVertices: {unique_vertices} }}"
+        self._body_clauses.append(_Clause(_ClauseKind.FOR, text))
         return self
 
     def for_sharded(
@@ -822,6 +953,9 @@ class AqlQueryBuilder:
           binds to the same collection name into a single
           collection lock at execution time, so the only cost
           is one extra entry in the bind-vars dict.
+        * ``_root_lets`` — LETs for the top of the whole query
+          (:meth:`let_root`); :meth:`absorb_child` moves them up, and
+          only the root (``_is_child`` false) renders them.
         * ``_body_clauses`` / ``_sort_keys`` / ``_limit_clause`` /
           ``_return_clause`` — the child's clauses live in the
           child's own ``finalize()`` output, not in the parent's
@@ -829,6 +963,7 @@ class AqlQueryBuilder:
           child.
         """
         child = AqlQueryBuilder()
+        child._is_child = True
         child._bind_counter = self._bind_counter
         child._alias_counter = self._alias_counter
         child._coll_counter = self._coll_counter
@@ -849,6 +984,11 @@ class AqlQueryBuilder:
         with no warning), which is worth catching loudly.
         """
         inner_aql, child_binds = child.finalize()
+        # Root LETs travel with the child's binds: a child that is discarded
+        # (a UNION arm's first pass, a probe tried and dropped) is never
+        # absorbed, so neither its binds nor its root LETs reach the query.
+        self._root_lets.extend(child._root_lets)
+        child._root_lets = []  # absorbing the same child again adds none twice
         for name, value in child_binds.items():
             existing = self._bind_vars.get(name, _MISSING)
             if existing is _MISSING:
@@ -911,8 +1051,11 @@ class AqlQueryBuilder:
         """
         if not _AQL_IDENT_RE.match(row_alias):
             raise ValueError(f"invalid FOR alias: {row_alias!r}")
-        if len(arm_aqls) < 2:
-            raise AqlEmitError(f"for_union requires at least 2 arms, got {len(arm_aqls)}")
+        # One arm de-duplicated is a set (a ``:p+`` walked as a traversal,
+        # :mod:`arango_sparql.translate.paths`): paired with ``[]``.
+        minimum = 1 if distinct else 2
+        if len(arm_aqls) < minimum:
+            raise AqlEmitError(f"for_union requires at least {minimum} arm(s), got {len(arm_aqls)}")
         for i, arm in enumerate(arm_aqls):
             if not arm or not arm.strip():
                 raise AqlEmitError(
@@ -922,6 +1065,30 @@ class AqlQueryBuilder:
         self._body_clauses.append(_Clause(_ClauseKind.FOR, _union_clause(row_alias, arm_aqls, op)))
         if scans_documents:
             self._scanned_aliases.append(row_alias)
+        return self
+
+    def let_union(self, alias: str, arm_aqls: list[str], *, distinct: bool) -> AqlQueryBuilder:
+        """Emit ``LET <alias> = UNION[|_DISTINCT]((<arm1>), …)``.
+
+        The :meth:`for_union` arms bound to a list instead of iterated, for a
+        caller that reads the rows twice: the property-path depth guard
+        (:mod:`arango_sparql.translate.paths`) compares them with the next
+        repetition's rows before iterating them. One arm is allowed (it is
+        paired with ``[]``, as AQL's ``UNION`` needs two arrays).
+        """
+        if not _AQL_IDENT_RE.match(alias):
+            raise ValueError(f"invalid LET alias: {alias!r}")
+        if not arm_aqls:
+            raise AqlEmitError("let_union requires at least 1 arm")
+        for i, arm in enumerate(arm_aqls):
+            if not arm or not arm.strip():
+                raise AqlEmitError(
+                    f"let_union arm {i} is empty; every UNION arm must be a non-empty AQL block"
+                )
+        op = "UNION_DISTINCT" if distinct else "UNION"
+        self._body_clauses.append(
+            _Clause(_ClauseKind.LET, f"LET {alias} = {_union_expression(arm_aqls, op)}")
+        )
         return self
 
     def has_for_clause(self) -> bool:
@@ -972,6 +1139,22 @@ class AqlQueryBuilder:
                 f"FOR {row_alias} IN {inline_expr}",
             )
         )
+        return self
+
+    def let_root(self, alias: str, expression: str) -> AqlQueryBuilder:
+        """Emit ``LET <alias> = <expression>`` at the top of the whole query.
+
+        For a value that reads nothing of any enclosing scope: computed once
+        per query even when emitted inside a subquery (an OPTIONAL body, an
+        EXISTS probe, a UNION arm), where :meth:`let_first` would recompute
+        it once per outer row (#234). The LET waits in this builder until
+        :meth:`absorb_child` hands it to the parent; the root renders it
+        first. *expression* may use bind variables minted in this builder
+        or its children, which reach the root the same way.
+        """
+        if not _AQL_IDENT_RE.match(alias):
+            raise ValueError(f"invalid LET alias: {alias!r}")
+        self._root_lets.append(_Clause(_ClauseKind.LET, f"LET {alias} = {expression}"))
         return self
 
     def let_first(self, alias: str, expression: str) -> AqlQueryBuilder:
@@ -1265,6 +1448,8 @@ class AqlQueryBuilder:
             refs = ", ".join(self.bind_collection(name) for name in self._with_collections)
             with_clause = f"WITH {refs}"
         ordered: list[_Clause] = []
+        if not self._is_child:
+            ordered.extend(self._root_lets)
         ordered.extend(self._body_clauses)
         if self._sort_keys:
             ordered.append(_Clause(_ClauseKind.SORT, "SORT " + ", ".join(self._sort_keys)))

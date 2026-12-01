@@ -37,7 +37,7 @@ import re
 import warnings
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, get_args
 from urllib.parse import quote
 
 from rdflib import OWL, RDF, RDFS, Graph, Literal, Namespace, URIRef
@@ -46,7 +46,7 @@ from rdflib.collection import Collection
 from ..errors import SchemaResolutionError
 from .advisories import AdvisoryLog
 from .builder import parse_flag
-from .mapping import MappingError, property_field_path
+from .mapping import MappingError, RelationshipStyle, property_field_path
 from .predicates import PredicateHandler
 
 if TYPE_CHECKING:
@@ -70,6 +70,10 @@ _LOCAL_NAME_RE = re.compile(r"[#/]([^#/]+)$")
 #: are arango-query-core's supertype styles; any other value is refused
 #: rather than read as a plain collection.
 CLASS_MAPPING_STYLES = frozenset({"COLLECTION", "DOCUMENT", "LABEL", "LABELS", "MULTI_LABEL", "RPT", "UNION"})
+
+#: ``phys:mappingStyle`` values an object property may carry (PRD §6.1); any
+#: other value is refused rather than read as a dedicated edge collection (#89).
+RELATIONSHIP_MAPPING_STYLES = frozenset(get_args(RelationshipStyle))
 
 # Synthetic-IRI namespace used by :meth:`SchemaResolver.from_mapping_bundle`
 # when a :class:`~arango_sparql.translate.mapping.MappingBundle` carries no
@@ -312,7 +316,13 @@ class SchemaResolver(AdvisoryLog):
 
     property_path_max_depth: int = 10
     """Maximum repetitions when lowering ``:p+`` / ``:p*`` / ``:p?``; see
-    :mod:`arango_sparql.translate.paths`."""
+    :mod:`arango_sparql.translate.paths`. A ``*`` / ``+`` path whose answer
+    needs more repetitions is refused when the query runs: the AQL stops with
+    ``FAIL`` and a message starting ``E_SPARQL_PATH_DEPTH`` (ArangoDB ERR
+    1569), never answering with the pairs found within the limit (issue #183).
+    A ``*`` / ``+`` over an object property in an edge collection of its own
+    is walked by a traversal instead and has no limit
+    (:func:`arango_sparql.translate.paths._edge_closure`). Must be at least 1."""
 
     predicates: Mapping[str, PredicateHandler] = field(default_factory=dict)
     """Caller-registered predicates (magic properties), by IRI: the seam in
@@ -436,6 +446,8 @@ class SchemaResolver(AdvisoryLog):
     _triple_store_checked: bool = field(default=False)
     _tenant_scoped_classes: tuple[ResolvedClass, ...] | None = field(default=None)
     """Cached result of :meth:`tenant_scoped_classes`."""
+    _structural_fields: frozenset[str] | None = field(default=None)
+    """Cached result of :meth:`structural_fields`."""
     _store_sources: tuple[tuple[str, ...], tuple[ResolvedClass, ...]] | None = field(default=None)
     """Cached class survey behind :meth:`store_sources`."""
     _nested_properties: tuple[str, ...] | None = field(default=None)
@@ -820,6 +832,17 @@ class SchemaResolver(AdvisoryLog):
                 mapping_style = "GENERIC_WITH_TYPE"
             elif edge_collection:
                 mapping_style = "DEDICATED_COLLECTION"
+        if edge_collection and mapping_style is not None and mapping_style not in RELATIONSHIP_MAPPING_STYLES:
+            # Read as a dedicated edge collection, an unknown or misspelt
+            # GENERIC_WITH_TYPE dropped its type test and returned every
+            # relationship's edges, with no error (#89). Only an edge-backed
+            # property can be misread that way; an edgeless one (FOREIGN_KEY,
+            # EMBEDDED, ...) is left out of ``?s ?p ?o`` scans and must not
+            # refuse them.
+            raise SchemaResolutionError(
+                f"object property {key!r} has phys:mappingStyle {mapping_style!r}, which this translator "
+                f"does not support (known: {', '.join(sorted(RELATIONSHIP_MAPPING_STYLES))})"
+            )
         domain_iri = self._first_object(ref, RDFS.domain)
         range_iris = self.class_list(ref, RDFS.range)
         # ``phys:attributeName`` maps an OWL-style conceptual property name to
@@ -1175,6 +1198,24 @@ class SchemaResolver(AdvisoryLog):
                 self._class_cache.update(cache)
             self._tenant_scoped_classes = tuple(found)
         return tuple(c for c in self._tenant_scoped_classes if (c.style == "RPT") == rpt)
+
+    def structural_fields(self) -> frozenset[str]:
+        """Document fields the mapping uses for scoping, not data: the graph
+        field and every class's ``phys:tenantField`` and ``phys:typeField``.
+        An equality FILTER on one of them narrows a scan but is not the
+        lookup a query wants to keep, so it does not stop a split of the
+        scan (``AqlQueryBuilder.split_scan_on_value``; recheck of #236)."""
+        if self._structural_fields is None:
+            fields = {self.graph_field}
+            for cls in self.ontology.subjects(RDF.type, OWL.Class):
+                if not isinstance(cls, URIRef):
+                    continue
+                for key in ("tenantField", "typeField"):
+                    value = self._physical_string(cls, key)
+                    if value:
+                        fields.add(value)
+            self._structural_fields = frozenset(fields)
+        return self._structural_fields
 
     def store_sources(self) -> tuple[tuple[str, ...], tuple[ResolvedClass, ...]]:
         """The stores a triple can be in: the document collections and the

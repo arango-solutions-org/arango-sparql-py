@@ -39,6 +39,18 @@ _FOR_RE = re.compile(r"FOR\s+(\w+)\s+IN\s+@@(\w+)")
 # vertex (``v2``) and the edge (``e3``). DEDICATED_COLLECTION emits this
 # bare; GENERIC_WITH_TYPE follows it with a ``FILTER e3.<field> == @x``.
 _FOR_TRAVERSAL_RE = re.compile(r"FOR\s+(\w+)\s*,\s*(\w+)\s+IN\s+(OUTBOUND|INBOUND|ANY)\s+(\w+)\s+@@(\w+)")
+# The breadth-first walk that answers ``:p+`` / ``:p*`` over an edge
+# collection (``builder.for_reachable``): ``FOR v3, e4 IN 1..@_p1_depth
+# OUTBOUND doc2 @@c4_next [PRUNE <expr>] OPTIONS { order: @_p3_order,
+# uniqueVertices: @_p4_unique }``. Only ``bfs`` with ``global`` uniqueness is
+# emitted, and only that is run (``_reachable``).
+_FOR_REACHABLE_RE = re.compile(
+    r"FOR\s+(\w+)\s*,\s*(\w+)\s+IN\s+(\d+)\.\.@(_\w+)\s+(OUTBOUND|INBOUND|ANY)\s+(\w+)\s+@@(\w+)"
+    r"(?:\s+PRUNE\s+(.+?))?\s+OPTIONS\s+\{\s*order:\s*@(_\w+),\s*uniqueVertices:\s*@(_\w+)\s*\}\s*$"
+)
+# ``LENGTH(@@coll)``: the number of documents in a collection (the edge count
+# the traversal's depth bound is checked against).
+_COLLECTION_LENGTH_RE = re.compile(r"LENGTH\(@@(\w+)\)")
 _FILTER_RE = re.compile(r"FILTER\s+(.+)$")
 _LET_RE = re.compile(r"LET\s+(\w+)\s*=\s*(.+)$")
 _RETURN_RE = re.compile(r"RETURN(?:\s+(DISTINCT))?\s+\{\s*(.+?)\s*\}\s*$")
@@ -104,6 +116,10 @@ _FOR_LET_RE = re.compile(r"FOR\s+(\w+)\s+IN\s+([A-Za-z_]\w*)\s*$")
 # ``FOR doc3 IN UNION(`` is followed by arms, each a ``(`` line, a complete
 # query and a ``)`` or ``),`` line, and a bare ``)`` closes the union.
 _FOR_UNION_START_RE = re.compile(r"FOR\s+(\w+)\s+IN\s+(UNION|UNION_DISTINCT)\(\s*$")
+# The same arms bound to a list rather than iterated — the property-path
+# depth guard (issue #183, ``builder.let_union``): ``LET reach7 =
+# UNION_DISTINCT(`` … ``)``. A single arm is paired with a ``[]`` line.
+_LET_UNION_START_RE = re.compile(r"LET\s+(\w+)\s*=\s*(UNION|UNION_DISTINCT)\(\s*$")
 _LIMIT_RE = re.compile(r"LIMIT\s+(?:(\d+)\s*,\s*)?(\d+)")
 _SORT_RE = re.compile(r"SORT\s+(.+)$")
 # COLLECT clause patterns the visitor emits today:
@@ -270,6 +286,14 @@ def _not_null(*args: Any) -> Any:
     return None
 
 
+class AqlFailCalled(Exception):
+    """``FAIL(message)`` ran: ArangoDB aborts the query with ERR 1569."""
+
+
+def _fail(message: Any = None) -> Any:
+    raise AqlFailCalled(message)
+
+
 # Whitelisted name → callable / value for the eval namespace. Anything
 # not in this map and not a doc attribute / bind var triggers an
 # explicit error so we notice when the visitor emits AQL the
@@ -323,6 +347,9 @@ _AQL_BUILTINS: dict[str, Any] = {
     ),
     # The tenant test of a walked document (issue #118).
     "FIRST": lambda v: v[0] if isinstance(v, list) and v else None,
+    "APPEND": lambda a, b: [*(a or []), *(b if isinstance(b, list) else [] if b is None else [b])],
+    # ``list[*].attr`` (array expansion), rewritten by ``_eval_expr``.
+    "_expand": lambda values, attr: [v.get(attr) if isinstance(v, dict) else None for v in values or []],
     "SPLIT": lambda v, sep: None if v is None else str(v).split(sep),
     "TO_ARRAY": lambda v: [] if v is None else (v if isinstance(v, list) else [v]),
     "INTERSECTION": lambda a, b: [x for x in (a or []) if x in (b or [])],
@@ -336,6 +363,10 @@ _AQL_BUILTINS: dict[str, Any] = {
     "IS_STRING": lambda v: isinstance(v, str),
     "IS_NUMBER": lambda v: isinstance(v, int | float) and not isinstance(v, bool),
     "IS_BOOL": lambda v: isinstance(v, bool),
+    # ``MINUS(a, b)``: the distinct values of *a* not in *b*, by value — the
+    # property-path depth guard compares row objects with it (issue #183).
+    "MINUS": lambda a, b: _unique([x for x in (a or []) if x not in (b or [])]),
+    "FAIL": _fail,
     "true": True,
     "false": False,
     "null": None,
@@ -653,6 +684,35 @@ def _replace_inline_scalar_subqueries(
     return rewritten, values
 
 
+def _replace_negated_ternaries(
+    expr: str,
+    env: dict[str, dict[str, Any]],
+    bind_vars: dict[str, Any],
+    let_env: dict[str, Any] | None,
+) -> tuple[str, dict[str, Any]]:
+    """Replace each ``!(<cond> ? <yes> : <no>)`` with a token for its value.
+
+    The regex ternary rewrite in :func:`_eval_expr` takes the first ``(`` as
+    the ternary's own, which here is the negation's: the PRUNE of an edge
+    closure walk (``e != null && !(<tenant test>)``, ``paths.
+    _emit_edge_closure_arm``) negates the tenant test's ternary. Evaluated
+    on its own, the group is a top-level ternary, which is split exactly.
+    """
+    values: dict[str, Any] = {}
+    search_from = 0
+    while (start := expr.find("!(", search_from)) >= 0:
+        end = _matching_delimiter(expr, start + 1, "(", ")")
+        inner = expr[start + 2 : end]
+        if _split_top_level_ternary(inner) is None:
+            search_from = start + 2
+            continue
+        token = f"_negated_{len(values)}"
+        values[token] = not _eval_expr(inner, env, bind_vars, let_env)
+        expr = f"{expr[:start]}{token}{expr[end + 1 :]}"
+        search_from = start + len(token)
+    return expr, values
+
+
 def _eval_expr(
     expr: str,
     env: dict[str, dict[str, Any]],
@@ -694,6 +754,8 @@ def _eval_expr(
         let_env,
     )
     scoped_let = {**(let_env or {}), **scalar_values}
+    expr, negated = _replace_negated_ternaries(expr, env, bind_vars, scoped_let)
+    scoped_let.update(negated)
     if ternary := _split_top_level_ternary(expr):
         condition, when_true, when_false = ternary
         branch = when_true if _eval_expr(condition, env, bind_vars, scoped_let) else when_false
@@ -723,6 +785,7 @@ def _eval_expr(
             for attr, attr_value in value.items():
                 namespace.setdefault(f"{alias}__{attr}", attr_value)
     py = _TERNARY_RE.sub(r"((\2) if (\1) else \3)", expr)
+    py = re.sub(r"\b([A-Za-z_]\w*)\[\*\]\.(\w+)", r"_expand(\1, '\2')", py)
     py = _QUOTED_ATTR_RE.sub(lambda m: f"_aql_attr({m.group(1)}, {m.group(2)!r})", py)
     py = _DOC_ATTR_RE.sub(_bare_attr, py)
     py = _BIND_RE.sub(lambda m: m.group(1), py)
@@ -814,6 +877,57 @@ def _read_block(lines: list[str], i: int, into: list[str], closer: re.Pattern[st
     return i
 
 
+def _read_union_arms(lines: list[str], i: int) -> tuple[list[str], int]:
+    """Split the arms of a ``UNION(`` / ``UNION_DISTINCT(`` opened on the
+    line before *i*; return them and the index after the union's ``)``.
+
+    Parenthesis depth splits the arms: 1 between arms, 0 at the union's
+    closing ``)``. Arms may nest blocks of their own. A bare ``[]`` arm (a
+    single-arm union's second array) contributes no rows.
+    """
+    union_arms: list[str] = []
+    arm_lines: list[str] = []
+    depth = 1
+    while i < len(lines):
+        arm_line = lines[i]
+        i += 1
+        depth += arm_line.count("(") - arm_line.count(")")
+        if depth == 0:
+            return union_arms, i
+        if depth == 1 and arm_line.rstrip(",") == ")":
+            union_arms.append("\n".join(arm_lines[1:]))  # drop the arm's ``(``
+            arm_lines = []
+            continue
+        if depth == 1 and not arm_lines and arm_line.rstrip(",") == "[]":
+            continue
+        arm_lines.append(arm_line)
+    raise AssertionError("unterminated UNION( in AQL")  # pragma: no cover - malformed AQL
+
+
+def _union_rows(
+    arms: list[str],
+    distinct: bool,
+    bind_vars: dict[str, Any],
+    docs: dict[str, list[dict[str, Any]]],
+    env: Any,
+    let_env: Any,
+) -> list[Any]:
+    """Every row of every arm, run as a correlated subquery with this row in
+    scope, in arm order (AQL ``UNION`` keeps duplicates, ``UNION_DISTINCT``
+    the first of equal rows)."""
+    rows: list[Any] = []
+    seen: set[str] = set()
+    for arm in arms:
+        for arm_row in run_aql_subset(arm, bind_vars, docs, _outer_env=env, _outer_let=let_env):
+            if distinct:
+                key = repr(sorted(arm_row.items())) if isinstance(arm_row, dict) else repr(arm_row)
+                if key in seen:
+                    continue
+                seen.add(key)
+            rows.append(arm_row)
+    return rows
+
+
 def run_aql_subset(
     aql: str,
     bind_vars: dict[str, Any],
@@ -842,6 +956,9 @@ def run_aql_subset(
     outer environment in scope; ``_outer_env`` / ``_outer_let`` carry
     that scope into the recursive call and are private to it.
     """
+    # A collection's document count is a constant of the store: substituted
+    # before parsing, so expressions never see an ``@@`` placeholder.
+    aql = _COLLECTION_LENGTH_RE.sub(lambda m: str(len(docs.get(bind_vars[f"@{m.group(1)}"], []))), aql)
     # Strip each line so a nested (indented) probe subquery re-parses
     # cleanly — the line-anchored regexes below expect no leading space.
     lines = [line.strip() for line in aql.splitlines() if line.strip()]
@@ -930,28 +1047,35 @@ def run_aql_subset(
             )
             (post_collect_steps if seen_collect else pre_collect_plan).append(rows_step)
             continue
+        if m := _LET_UNION_START_RE.match(line):
+            let_arms, i = _read_union_arms(lines, i)
+            let_union_step: tuple[str, Any, Any] = (
+                "LET_UNION",
+                m.group(1),
+                (let_arms, m.group(2) == "UNION_DISTINCT"),
+            )
+            (post_collect_steps if seen_collect else pre_collect_plan).append(let_union_step)
+            continue
         if m := _FOR_UNION_START_RE.match(line):
             if seen_collect:  # pragma: no cover
                 raise AssertionError(f"FOR after COLLECT not supported: {line!r}")
-            # Parenthesis depth splits the arms: 1 between arms, 0 at the
-            # union's closing ``)``. Arms may nest blocks of their own.
-            union_arms: list[str] = []
-            arm_lines: list[str] = []
-            depth = 1
-            while i < len(lines):
-                arm_line = lines[i]
-                i += 1
-                depth += arm_line.count("(") - arm_line.count(")")
-                if depth == 0:
-                    break
-                if depth == 1 and arm_line.rstrip(",") == ")":
-                    union_arms.append("\n".join(arm_lines[1:]))  # drop the arm's ``(``
-                    arm_lines = []
-                    continue
-                arm_lines.append(arm_line)
-            else:  # pragma: no cover - malformed AQL
-                raise AssertionError("unterminated FOR … IN UNION( in AQL")
+            union_arms, i = _read_union_arms(lines, i)
             pre_collect_plan.append(("FOR_UNION", m.group(1), (union_arms, m.group(2) == "UNION_DISTINCT")))
+        elif m := _FOR_REACHABLE_RE.match(line):
+            if seen_collect:  # pragma: no cover
+                raise AssertionError(f"FOR after COLLECT not supported: {line!r}")
+            v_alias, e_alias, min_depth, max_var, direction, start_alias, edge_var, prune, order, unique = (
+                m.groups()
+            )
+            if (bind_vars[order], bind_vars[unique]) != ("bfs", "global"):  # pragma: no cover
+                raise AssertionError(f"only a bfs walk with global vertex uniqueness is run: {line!r}")
+            pre_collect_plan.append(
+                (
+                    "REACHABLE",
+                    (v_alias, e_alias, start_alias, direction, int(min_depth), bind_vars[max_var], prune),
+                    bind_vars[f"@{edge_var}"],
+                )
+            )
         elif m := _FOR_TRAVERSAL_RE.match(line):
             if seen_collect:  # pragma: no cover
                 raise AssertionError(f"FOR after COLLECT not supported: {line!r}")
@@ -1047,20 +1171,13 @@ def run_aql_subset(
             for doc in docs.get(collection, []):
                 run_plan(idx + 1, {**env, alias: doc}, let_env)
         elif kind == "FOR_UNION":
-            # Each arm runs as a correlated subquery with this row in scope;
-            # every row of every arm, in arm order, binds the union alias
-            # (AQL ``UNION`` keeps duplicates, ``UNION_DISTINCT`` the first of
-            # equal rows).
+            # Each row of the union binds the union alias in turn.
             arms, distinct = b
-            seen: set[str] = set()
-            for arm in arms:
-                for arm_row in run_aql_subset(arm, bind_vars, docs, _outer_env=env, _outer_let=let_env):
-                    if distinct:
-                        key = repr(sorted(arm_row.items())) if isinstance(arm_row, dict) else repr(arm_row)
-                        if key in seen:
-                            continue
-                        seen.add(key)
-                    run_plan(idx + 1, {**env, a: arm_row}, let_env)
+            for arm_row in _union_rows(arms, distinct, bind_vars, docs, env, let_env):
+                run_plan(idx + 1, {**env, a: arm_row}, let_env)
+        elif kind == "LET_UNION":
+            arms, distinct = b
+            run_plan(idx + 1, env, {**let_env, a: _union_rows(arms, distinct, bind_vars, docs, env, let_env)})
         elif kind == "FOR_VALUES":
             # ``FOR <alias> IN @_pN_values`` — SPARQL VALUES rows (or
             # the federation entry point's seed bindings) bound as a
@@ -1100,6 +1217,18 @@ def run_aql_subset(
                     if target is None:  # dangling edge — no endpoint to bind
                         continue
                     run_plan(idx + 1, {**env, v_alias: target, e_alias: edge}, let_env)
+        elif kind == "REACHABLE":
+            v_alias, e_alias, start_alias, direction, min_depth, max_depth, prune = a
+            for target, edge in _reachable(
+                env,
+                let_env,
+                (v_alias, e_alias, start_alias),
+                direction,
+                (min_depth, max_depth),
+                prune,
+                docs.get(b, []),
+            ):
+                run_plan(idx + 1, {**env, v_alias: target, e_alias: edge}, let_env)
         elif kind == "FILTER":
             if _eval_filter(a, env, bind_vars, let_env):
                 run_plan(idx + 1, env, let_env)
@@ -1120,6 +1249,60 @@ def run_aql_subset(
         else:  # LET
             assert b is not None
             run_plan(idx + 1, env, {**let_env, b: _eval_expr(a, env, bind_vars, let_env)})
+
+    def _reachable(
+        env: dict[str, Any],
+        let_env: dict[str, Any],
+        aliases: tuple[str, str, str],
+        direction: str,
+        depths: tuple[int, int],
+        prune: str | None,
+        edges: list[dict[str, Any]],
+    ) -> list[tuple[dict[str, Any], dict[str, Any] | None]]:
+        """``(vertex, edge)`` per vertex a breadth-first walk reaches, as
+        ArangoDB runs ``OPTIONS { order: "bfs", uniqueVertices: "global" }``:
+        each vertex once, the start counted as visited from the outset, at
+        depths ``min_depth..max_depth``. ``PRUNE`` sees every vertex reached,
+        the start too (with a null edge), and stops the walk past one it
+        holds for; the vertex itself is still produced."""
+        v_alias, e_alias, start_alias = aliases
+        min_depth, max_depth = depths
+        # A FOR document, or one a LET read (a symmetric step's far end).
+        start = env.get(start_alias, let_env.get(start_alias))
+        if not isinstance(start, dict) or "_id" not in start:  # pragma: no cover - start is a document
+            return []
+        ends = {"OUTBOUND": (("_from", "_to"),), "INBOUND": (("_to", "_from"),)}.get(
+            direction, (("_from", "_to"), ("_to", "_from"))
+        )
+
+        def pruned(vertex: dict[str, Any], edge: dict[str, Any] | None) -> bool:
+            scope = {**env, e_alias: edge, v_alias: vertex}
+            return prune is not None and _eval_filter(prune, scope, bind_vars, let_env)
+
+        out: list[tuple[dict[str, Any], dict[str, Any] | None]] = []
+        visited = {start["_id"]}
+        if min_depth == 0:
+            out.append((start, None))
+        frontier = [] if pruned(start, None) else [start]
+        depth = 0
+        while frontier and depth < max_depth:
+            depth += 1
+            following: list[dict[str, Any]] = []
+            for vertex in frontier:
+                for edge in edges:
+                    for near, far in ends:
+                        if edge.get(near) != vertex["_id"]:
+                            continue
+                        target = id_index.get(edge.get(far))
+                        if target is None or target["_id"] in visited:
+                            continue
+                        visited.add(target["_id"])
+                        if depth >= min_depth:
+                            out.append((target, edge))
+                        if not pruned(target, edge):
+                            following.append(target)
+            frontier = following
+        return out
 
     # ``DOCUMENT(id)`` reads the document a handle names, in any collection
     # (a symmetric step's far end: ``DOCUMENT(e._from == s._id ? e._to :
@@ -1181,6 +1364,11 @@ def run_aql_subset(
                     )
                 elif kind == "SUBQUERY_UNIQUE":
                     let_env[field_a] = _unique_scalars(field_b, bind_vars, docs, env, let_env)
+                elif kind == "LET_UNION":
+                    union_arms_after, union_distinct = field_b
+                    let_env[field_a] = _union_rows(
+                        union_arms_after, union_distinct, bind_vars, docs, env, let_env
+                    )
                 else:  # LET — stored as ("LET", expr, alias)
                     assert field_b is not None
                     let_env[field_b] = _eval_expr(field_a, env, bind_vars, let_env)
