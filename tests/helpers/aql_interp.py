@@ -776,7 +776,9 @@ def _eval_expr(
         if isinstance(doc, dict):
             for attr, value in doc.items():
                 namespace[f"{alias}__{attr}"] = value
-    namespace.update(bind_vars)
+    # An object bind parameter indexed by a key it lacks is null in AQL
+    # (``@attr_uris[k]`` for an attribute no property declares), not an error.
+    namespace.update({k: _AqlObject(v) if type(v) is dict else v for k, v in bind_vars.items()})
     namespace.update(scoped_let)
     # A document bound by LET reads like one bound by FOR: ``LET v2 =
     # DOCUMENT(…)`` (a symmetric step's far end) then ``v2._uri``.
@@ -837,6 +839,21 @@ def _split_sort_keys(clause: str) -> list[tuple[str, str]]:
             raise AssertionError(f"sort key missing ASC/DESC: {raw!r}")
         out.append((head.strip(), direction))
     return out
+
+
+class _AqlObject(dict):  # type: ignore[type-arg]
+    """A JSON object read as AQL reads one: a missing key is null."""
+
+    def __missing__(self, key: Any) -> None:
+        return None
+
+
+def _subquery_values(rows: list[dict[str, Any]]) -> list[Any]:
+    """A ``LET x = (…)`` subquery's value as ArangoDB gives it: the list of
+    what each row RETURNs. A ``RETURN <scalar>`` row is held as
+    ``{"_scalar": value}`` here, so it is unwrapped (``RETURN row.object``
+    is a list of values, not of objects)."""
+    return [row["_scalar"] if isinstance(row, dict) and row.keys() == {"_scalar"} else row for row in rows]
 
 
 def _unique_scalars(
@@ -1243,7 +1260,7 @@ def run_aql_subset(
             # <alias> to the resulting list of row dicts so the following
             # FOR-inline can iterate (and ``[null]``-pad) it.
             inner_rows = run_aql_subset(b, bind_vars, docs, _outer_env=env, _outer_let=let_env)
-            run_plan(idx + 1, env, {**let_env, a: inner_rows})
+            run_plan(idx + 1, env, {**let_env, a: _subquery_values(inner_rows)})
         elif kind == "SUBQUERY_UNIQUE":
             run_plan(idx + 1, env, {**let_env, a: _unique_scalars(b, bind_vars, docs, env, let_env)})
         else:  # LET
@@ -1359,8 +1376,8 @@ def run_aql_subset(
                 elif kind == "SUBQUERY_ROWS":
                     # Stored as ("SUBQUERY_ROWS", alias, inner_aql) — bind
                     # the alias to the full row list (not a count).
-                    let_env[field_a] = run_aql_subset(
-                        field_b, bind_vars, docs, _outer_env=env, _outer_let=let_env
+                    let_env[field_a] = _subquery_values(
+                        run_aql_subset(field_b, bind_vars, docs, _outer_env=env, _outer_let=let_env)
                     )
                 elif kind == "SUBQUERY_UNIQUE":
                     let_env[field_a] = _unique_scalars(field_b, bind_vars, docs, env, let_env)

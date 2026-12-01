@@ -33,7 +33,9 @@ project to `arango-cypher-py`.
    one-to-one analog so cross-repo navigation is trivial.
 5. **`pyoxigraph` is the W3C ground truth for tests.** Cross-validation
    tests run the same SPARQL against `pyoxigraph` and against the
-   transpiled AQL, then compare bindings.
+   transpiled AQL, then compare bindings. Where pyoxigraph departs from
+   SPARQL 1.1, `rdflib` is the oracle for those cases only (listed in
+   `.cursor/rules/200-testing.mdc`).
 
 ## Where to look
 

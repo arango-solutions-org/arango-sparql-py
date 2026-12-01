@@ -194,26 +194,47 @@ cases:
     # because ``?`` is bounded at 1 by the SPARQL spec. The one-hop
     # arm picks up the ``FILTER HAS(doc, "p")`` predicate-existence
     # guard the variable-object BGP emitter attaches to every
-    # ``?s :p ?o`` triple; the identity arm has no triple and
-    # therefore no guard.
+    # ``?s :p ?o`` triple. The identity arm pairs every node of the
+    # graph with itself (SPARQL 1.1 §18.4, #243): each document with a
+    # triple and each of its attribute values, listed once per query in
+    # a root ``LET`` (``graph_nodes``).
     sparql: |
       PREFIX : <http://ex.org/>
       SELECT ?s ?o WHERE { ?s :p? ?o }
     expected_aql: |-
-      FOR row3 IN UNION_DISTINCT(
+      LET nodes5 = (
+        FOR row5 IN UNION_DISTINCT(
+        (
+          FOR doc2 IN @@c1_Document
+          LET objects3 = (
+            FOR k3 IN ATTRIBUTES(doc2, true)
+            FILTER k3 NOT IN @_p1_sys_attrs
+            RETURN doc2[k3]
+          )
+          FILTER LENGTH(objects3) > 0
+          FOR n4 IN APPEND([NOT_NULL(doc2._uri, doc2._id)], objects3)
+          FILTER n4 != null
+          RETURN DISTINCT { n: n4 }
+        ),
+        []
+        )
+        RETURN row5.n
+      )
+      FOR row7 IN UNION_DISTINCT(
       (
-        FOR doc1 IN @@c1_Document
-        RETURN { o: NOT_NULL(doc1._uri, doc1._id), s: NOT_NULL(doc1._uri, doc1._id) }
+        FOR row1 IN nodes5
+        RETURN { o: row1, s: row1 }
       ),
       (
-        FOR doc2 IN @@c2_Document
-        FILTER HAS(doc2, "p")
-        RETURN { o: doc2.p, s: NOT_NULL(doc2._uri, doc2._id) }
+        FOR doc6 IN @@c2_Document
+        FILTER HAS(doc6, "p")
+        RETURN { o: doc6.p, s: NOT_NULL(doc6._uri, doc6._id) }
       )
       )
-      RETURN { s: row3.s, o: row3.o }
+      RETURN { s: row7.s, o: row7.o }
     expected_bind_vars:
       "@c1_Document": "Document"
+      "_p1_sys_attrs": ["_graph", "_uri"]
       "@c2_Document": "Document"
 
   - name: mul_path_one_or_more_depth_two
@@ -261,49 +282,69 @@ cases:
       "@c3_Document": "Document"
 
   - name: mul_path_zero_or_more_depth_two
-    # ``?s :p* ?o`` with max_depth=2 → three arms (identity, one-hop,
-    # two-hop) and the three-hop depth-guard walk.
+    # ``?s :p* ?o`` with max_depth=2 → three arms (identity over every
+    # node of the graph, one-hop, two-hop) and the three-hop
+    # depth-guard walk.
     sparql: |
       PREFIX : <http://ex.org/>
       SELECT ?s ?o WHERE { ?s :p* ?o }
     property_path_max_depth: 2
     expected_aql: |-
-      LET reach8 = UNION_DISTINCT(
+      LET nodes5 = (
+        FOR row5 IN UNION_DISTINCT(
+        (
+          FOR doc2 IN @@c1_Document
+          LET objects3 = (
+            FOR k3 IN ATTRIBUTES(doc2, true)
+            FILTER k3 NOT IN @_p2_sys_attrs
+            RETURN doc2[k3]
+          )
+          FILTER LENGTH(objects3) > 0
+          FOR n4 IN APPEND([NOT_NULL(doc2._uri, doc2._id)], objects3)
+          FILTER n4 != null
+          RETURN DISTINCT { n: n4 }
+        ),
+        []
+        )
+        RETURN row5.n
+      )
+      LET reach12 = UNION_DISTINCT(
       (
-        FOR doc1 IN @@c1_Document
-        RETURN { o: NOT_NULL(doc1._uri, doc1._id), s: NOT_NULL(doc1._uri, doc1._id) }
+        FOR row1 IN nodes5
+        RETURN { o: row1, s: row1 }
       ),
       (
-        FOR doc2 IN @@c2_Document
-        FILTER HAS(doc2, "p")
-        RETURN { o: doc2.p, s: NOT_NULL(doc2._uri, doc2._id) }
-      ),
-      (
-        FOR doc3 IN @@c3_Document
-        FILTER HAS(doc3, "p")
-        FOR doc4 IN @@c3_Document
-        FILTER (doc3.p != null && (doc4._uri == doc3.p || (doc4._uri == null && doc4._id == doc3.p)))
-        FILTER HAS(doc4, "p")
-        RETURN { o: doc4.p, s: NOT_NULL(doc3._uri, doc3._id) }
-      )
-      )
-      LET beyond9 = (
-        FOR doc5 IN @@c4_Document
-        FILTER HAS(doc5, "p")
-        FOR doc6 IN @@c4_Document
-        FILTER (doc5.p != null && (doc6._uri == doc5.p || (doc6._uri == null && doc6._id == doc5.p)))
+        FOR doc6 IN @@c2_Document
         FILTER HAS(doc6, "p")
-        FOR doc7 IN @@c4_Document
-        FILTER (doc6.p != null && (doc7._uri == doc6.p || (doc7._uri == null && doc7._id == doc6.p)))
+        RETURN { o: doc6.p, s: NOT_NULL(doc6._uri, doc6._id) }
+      ),
+      (
+        FOR doc7 IN @@c3_Document
         FILTER HAS(doc7, "p")
-        RETURN { o: doc7.p, s: NOT_NULL(doc5._uri, doc5._id) }
+        FOR doc8 IN @@c3_Document
+        FILTER (doc7.p != null && (doc8._uri == doc7.p || (doc8._uri == null && doc8._id == doc7.p)))
+        FILTER HAS(doc8, "p")
+        RETURN { o: doc8.p, s: NOT_NULL(doc7._uri, doc7._id) }
       )
-      FILTER LENGTH(MINUS(beyond9, reach8)) == 0 || FAIL(@_p1_path_depth)
-      FOR row10 IN reach8
-      RETURN { s: row10.s, o: row10.o }
+      )
+      LET beyond13 = (
+        FOR doc9 IN @@c4_Document
+        FILTER HAS(doc9, "p")
+        FOR doc10 IN @@c4_Document
+        FILTER (doc9.p != null && (doc10._uri == doc9.p || (doc10._uri == null && doc10._id == doc9.p)))
+        FILTER HAS(doc10, "p")
+        FOR doc11 IN @@c4_Document
+        FILTER (doc10.p != null && (doc11._uri == doc10.p || (doc11._uri == null && doc11._id == doc10.p)))
+        FILTER HAS(doc11, "p")
+        RETURN { o: doc11.p, s: NOT_NULL(doc9._uri, doc9._id) }
+      )
+      FILTER LENGTH(MINUS(beyond13, reach12)) == 0 || FAIL(@_p1_path_depth)
+      FOR row14 IN reach12
+      RETURN { s: row14.s, o: row14.o }
     expected_bind_vars:
       "_p1_path_depth": "E_SPARQL_PATH_DEPTH: property path <http://ex.org/p>* reaches nodes more than 2 repetitions away, past SchemaResolver.property_path_max_depth (2). The query is refused rather than answered without them; raise property_path_max_depth to answer it."
       "@c1_Document": "Document"
+      "_p2_sys_attrs": ["_graph", "_uri"]
       "@c2_Document": "Document"
       "@c3_Document": "Document"
       "@c4_Document": "Document"
