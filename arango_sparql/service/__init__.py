@@ -18,8 +18,6 @@ Package layout (mirrors arango-cypher-py one-to-one):
   ``_MAX_*`` length constants.
 * :mod:`.mapping` — request-shape adapter that builds a
   :class:`SchemaResolver` from inline Turtle or a JSON mapping payload.
-* :mod:`.registry` — process-wide extension registry (stub today; see
-  module docstring for the shape it grows when SPARQL extensions land).
 * :mod:`.observability` — correlation-ID middleware, structured logging
   helpers, endpoint-timing surface.
 * :mod:`.routes` — endpoint cluster modules (``connect``, ``sparql``,
@@ -117,12 +115,7 @@ from .models import (
 #    resolvers via the public surface without importing the submodule.
 from .mapping import _resolver_from_request
 
-# 4) Process-wide extension registry singleton (stub today — see
-#    :mod:`.registry`). Re-exported so the route layer's import path
-#    stays stable when extensions land.
-from .registry import _build_registry, _default_registry
-
-# 5) Observability surface. Re-exported so tests can do
+# 4) Observability surface. Re-exported so tests can do
 #    ``from arango_sparql.service import log_endpoint_timing, correlation_id_var``
 #    without reaching into the submodule. Note these are tail-end
 #    imports — :mod:`.app` already called :func:`configure_observability`
@@ -138,7 +131,7 @@ from .observability import (
     log_llm_call,
 )
 
-# 6) Security primitives (sessions, rate limit, SSRF, error redaction,
+# 5) Security primitives (sessions, rate limit, SSRF, error redaction,
 #    422 handler). Imports :data:`.app.app` and registers the exception
 #    handler via decorator side effect.
 from .security import (
@@ -177,13 +170,13 @@ from .security import (
     _walk_cause_chain,
 )
 
-# 7) Routes — importing the subpackage runs every endpoint's
+# 6) Routes — importing the subpackage runs every endpoint's
 #    ``@app.post(...)`` / ``@app.get(...)`` decorator and registers it
 #    on :data:`.app.app`. Imported last so its log lines surface after
 #    the security / observability setup noise.
 from . import routes as _routes  # noqa: F401, E402
 
-# 8) Optional SPA static mount (standalone / BYOC "microservice + UI").
+# 7) Optional SPA static mount (standalone / BYOC "microservice + UI").
 #    Installed AFTER every API route above so the catch-all static handler
 #    never shadows an endpoint. No-op unless ARANGO_SPARQL_UI_DIR points at a
 #    built bundle, so library / test / bare-API deployments are unchanged.

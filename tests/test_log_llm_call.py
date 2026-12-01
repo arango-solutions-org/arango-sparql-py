@@ -73,3 +73,13 @@ def test_service_package_WhenImported_ShouldNotExposeRemovedDeadNames() -> None:
         assert not hasattr(service, name), name
     assert not hasattr(observability, "_EndpointTimer")
     assert not hasattr(security, "_COLLECTION_NAME_RE")
+
+
+def test_service_package_WhenImported_ShouldHaveNoExtensionRegistryStub() -> None:
+    import importlib.util
+
+    import arango_sparql.service as service
+
+    assert importlib.util.find_spec("arango_sparql.service.registry") is None
+    for name in ("_build_registry", "_default_registry"):
+        assert not hasattr(service, name), name
