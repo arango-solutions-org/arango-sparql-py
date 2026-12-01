@@ -55,6 +55,7 @@ from .optional_crosssubject import (
 from .optional_subquery import (
     certain_variables,
     emit_optional_subquery,
+    group_filter_scope,
     group_own_value,
     group_scoped_variables,
 )
@@ -879,7 +880,8 @@ class AlgebraVisitor:
         # turn "all groups rejected" into one spurious empty binding.
         if self.builder._empty_result_fallback:  # noqa: SLF001 - own builder
             self.builder.clear_empty_result_fallback()
-        aql_expr = self._translate_expr(node.expr)
+        with group_filter_scope(self, node.p):
+            aql_expr = self._translate_expr(node.expr)
         self.builder.filter_raw(aql_expr)
 
     # ------------------------------------------------------------------
