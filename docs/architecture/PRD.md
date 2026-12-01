@@ -658,12 +658,23 @@ routes the subject (`translate/visitor.py`):
     the lookup filters `_uri != null` so a sparse `_uri` index serves it;
   - an edge into the subject whose property declares a usable range is
     walked back from every copy in the range and in the members, or forward
-    and joined on the IRI (#149).
+    and joined on the IRI (#149);
+  - a property path into the subject (`?x :p+ ?s`, `?x :p* ?s`,
+    `?x :p/:q ?s`, `?s ^:p+ ?x`; its step next to the subject is an edge
+    into it, `path_into_subject`) is walked the same way, from every copy
+    in the members and the range, range or not, so each pair is one
+    answer (#242). Kept per copy, a path answered once per copy its walks
+    ended at, and `:p*`'s zero-length arm once per copy.
 
   Every copy is kept (each row its own solution, as before) when the query
-  walks an edge out of the subject, reaches it by a path, an edge with no
-  usable range or a symmetric edge, uses a variable predicate on it,
-  describes it, or binds `GRAPH ?g` per copy (`copies_interchangeable`).
+  walks an edge out of the subject or a path out of it, reaches it by an
+  edge with no usable range or a symmetric edge, uses a variable predicate
+  on it, describes it, or binds `GRAPH ?g` per copy (`copies_interchangeable`).
+  An edge with no usable range is right that way (each copy's row walks
+  back from its own document, so an edge is the triple of the row it points
+  at), but a path in the same query then walks its one-step arm back from
+  the row's own document too, and misses an edge into another copy: a
+  known limit, as on main.
   An attribute declared multi-valued (`phys:multiValued`) is never the one
   compared: it is read from every copy, its distinct elements, so an element
   two copies' lists share is one triple (#170 fixed for declared lists, CDF

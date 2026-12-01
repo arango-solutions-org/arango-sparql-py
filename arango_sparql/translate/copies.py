@@ -28,7 +28,9 @@ filtered the rows (:func:`drop_repeated_copies`). Its attribute reads
   read ``content`` from their own document.
 
 An edge walked back into such a row starts from every copy in the range and
-the members (``AlgebraVisitor._every_copy``).
+the members (``AlgebraVisitor._every_copy``); with no range, the members. So
+does a property path into it (:func:`path_into_subject`, #242), whose other
+arms meet it forwards by IRI.
 
 A list is one triple per element when the attribute fans out
 (:meth:`~.resolver.SchemaResolver.fans_out`). Comparing whole lists would keep
@@ -54,7 +56,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from rdflib import RDF, Literal, URIRef, Variable
-from rdflib.paths import InvPath
+from rdflib.paths import AlternativePath, InvPath, MulPath, Path, SequencePath
 
 from ..errors import UnsupportedSparqlError
 from .builder import (
@@ -91,14 +93,23 @@ def copies_interchangeable(visitor: AlgebraVisitor, subject: Any) -> bool:
 
     Every triple pattern of the query (``query_triples``: every group,
     OPTIONAL, UNION arm and sub-select) that names the subject must be a type
-    pattern, an attribute read (compared, or read from every copy), or an
-    edge into it whose property declares its range: the walk back starts
-    from every copy in the range (``AlgebraVisitor._every_copy``), and a walk
-    forward joins on the IRI. A walk out of the
-    subject, a path, a variable predicate, an edge into it with no usable
-    range, a symmetric edge (walked out of it too), a DESCRIBE of it, or an
-    unbound ``GRAPH ?g`` (bound per copy) depends on which copy the row
-    holds: then every copy is kept.
+    pattern, an attribute read (compared, or read from every copy), an edge
+    into it whose property declares its range, or a property path into it
+    (:func:`path_into_subject`): the walk back starts from every copy in the
+    range and the members (``AlgebraVisitor._every_copy``), and a walk
+    forward joins on the IRI. A walk out of the subject, a path out of it, a
+    variable predicate, an edge into it with no usable range, a symmetric
+    edge (walked out of it too), a DESCRIBE of it, or an unbound
+    ``GRAPH ?g`` (bound per copy) depends on which copy the row holds: then
+    every copy is kept.
+
+    An edge into it with no usable range keeps every copy, and is right
+    that way: each copy's row walks back from its own document, so each edge
+    is the triple of the one row whose document it points at. A path cannot
+    be split by copy like that (#242): its zero-length arm (``:p*``) matches
+    the IRI, not a document, and ``:p+`` answers a pair once however many
+    copies its walks end at. So a path needs one row per IRI, and the row's
+    walk back looks in its members, range or not.
     """
     if visitor.query_triples is None:
         return False
@@ -112,6 +123,12 @@ def copies_interchangeable(visitor: AlgebraVisitor, subject: Any) -> bool:
         if isinstance(p, InvPath) and isinstance(p.arg, URIRef):
             # ``?s ^:p ?x`` is the edge ``?x :p ?s``.
             s, p, o = o, p.arg, s
+        if isinstance(p, Path):
+            if (s == subject and not path_into_subject(visitor, p, at_object=False)) or (
+                o == subject and not path_into_subject(visitor, p, at_object=True)
+            ):
+                return False
+            continue
         if s == subject:
             if not isinstance(p, URIRef):
                 return False
@@ -131,6 +148,83 @@ def copies_interchangeable(visitor: AlgebraVisitor, subject: Any) -> bool:
         if prop.is_object_property and not visitor._usable_range(prop):
             return False
     return True
+
+
+def path_into_subject(visitor: AlgebraVisitor, path: Path, *, at_object: bool) -> bool:
+    """Whether every walk of *path* meets the subject, at its object end
+    (*at_object*) or its subject end, by an edge into it, so it never reads
+    which copy the row holds (#242).
+
+    The step next to that end decides. An edge into the subject (``:p`` at
+    the object end, ``^:p`` at the subject end) is walked back from every
+    copy of a union row (``AlgebraVisitor._every_copy``: the members, and
+    the range when one is declared) or walked forward to a vertex compared
+    by IRI; the steps further away never touch the subject's document, and a
+    zero-length arm (``:p*``) binds its IRI. An edge out of it (walked from
+    the row's own document), a negated set (any predicate) or a symmetric
+    or exit property (walked out of it too) depends on the copy.
+    """
+    steps = _end_steps(path, at_object)
+    if steps is None:
+        return False
+    for iri, into in steps:
+        if not into:
+            return False
+        if iri == RDF.type:
+            continue
+        prop = visitor.resolver.resolve_property(iri)
+        if prop.edge_target_of or prop.symmetric:
+            return False
+    return True
+
+
+def _end_steps(path: Any, at_object: bool) -> list[tuple[URIRef, bool]] | None:
+    """The predicates of *path* whose triples can touch its object end
+    (*at_object*) or subject end, each with whether that end is the
+    triple's object; ``None`` for a step that is not one predicate."""
+    if isinstance(path, URIRef):
+        return [(path, at_object)]
+    if isinstance(path, InvPath):
+        # ``^q``'s object end is ``q``'s subject end; each triple is ``q``'s.
+        return _end_steps(path.arg, not at_object)
+    if isinstance(path, SequencePath):
+        # From that end inwards, up to the first step that cannot be empty:
+        # with ``:b*`` empty, ``?x :a/:b* ?s`` meets ``?s`` by ``:a``.
+        found: list[tuple[URIRef, bool]] = []
+        for step in reversed(path.args) if at_object else path.args:
+            steps = _end_steps(step, at_object)
+            if steps is None:
+                return None
+            found.extend(steps)
+            if not _can_be_empty(step):
+                break
+        return found
+    if isinstance(path, MulPath):
+        # Its zero-length arm binds the IRI; every other arm ends with the
+        # repeated path's step.
+        return _end_steps(path.path, at_object)
+    if isinstance(path, AlternativePath):
+        out: list[tuple[URIRef, bool]] = []
+        for arm in path.args:
+            steps = _end_steps(arm, at_object)
+            if steps is None:
+                return None
+            out.extend(steps)
+        return out
+    return None
+
+
+def _can_be_empty(path: Any) -> bool:
+    """Whether *path* matches a zero-length path (``:p*``, ``:p?``)."""
+    if isinstance(path, MulPath):
+        return path.mod in ("*", "?") or _can_be_empty(path.path)
+    if isinstance(path, InvPath):
+        return _can_be_empty(path.arg)
+    if isinstance(path, SequencePath):
+        return all(_can_be_empty(step) for step in path.args)
+    if isinstance(path, AlternativePath):
+        return any(_can_be_empty(arm) for arm in path.args)
+    return False
 
 
 def read_from_own_copy(
