@@ -44,7 +44,10 @@ variable, records what kind of term each binder gives it:
   variable, a constant (``-1`` included), ``COALESCE`` of those, ``MIN``,
   ``MAX``, ``SAMPLE`` and a ``GROUP BY`` key (copies), ``COUNT``, and (by
   the decision above) ``+`` / ``-`` of one value of no declared range with
-  integer constants (W3C ``bind03``). ``IF`` is typed when its condition
+  integer constants (W3C ``bind03``), exact only below 2^53, since AQL adds
+  in doubles (a documented limit, Arthur's decision, 2026-12-02: an untyped
+  integer beyond it, such as a 64-bit id, joins the wrong row after + or -).
+  ``IF`` is typed when its condition
   cannot error (``BOUND``, ``EXISTS``), or when its else-branch is an error
   and its condition ``x = constant`` with a pair AQL compares exactly (#226's
   erroring columns): with ``x`` unbound AQL's ``null == c`` is false where
