@@ -8,7 +8,9 @@ Usage::
 
     uvicorn arango_sparql.service:app --host 0.0.0.0 --port 8000
 
-Package layout (mirrors arango-cypher-py one-to-one):
+Package layout (mirrors arango-cypher-py, except that there is no extension
+registry and no ``time_endpoint`` helper: each comes back with the first
+route that uses it):
 
 * :mod:`.app` — :class:`FastAPI` instance, CORS guard,
   :data:`_PUBLIC_MODE` flag, observability middleware install.

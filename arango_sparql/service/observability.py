@@ -608,8 +608,9 @@ def _sanitize_extra_value(v: Any) -> Any:
 # LLM telemetry — log_llm_call, current_llm_provider_and_model
 # ---------------------------------------------------------------------------
 #
-# Mirrors :mod:`arango_cypher.service.observability` byte-for-byte where
-# the semantics carry over. The pricing table itself lives in
+# Mirrors :mod:`arango_cypher.service.observability` where the semantics
+# carry over; ``time_endpoint`` and the service-level
+# ``estimate_llm_cost_usd`` wrapper are deliberately absent here. The pricing table itself lives in
 # :mod:`arango_sparql.nl2sparql.cost` so the pipeline (which has no
 # reason to import the service layer) can still compute a USD figure.
 

@@ -1503,12 +1503,12 @@ def test_translation_refusal_logs_code_and_class_not_the_query(
     assert not any(marker in line for line in lines), lines
 
 
-def test_execute_aql_truncation_warning_matches_execute(
+def test_execute_aql_truncation_warning_text_is_pinned(
     client: TestClient,
     fake_client_factory: type[_FakeArangoClient],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``/execute-aql`` and ``/execute`` share one truncation advisory, word for word."""
+    """``/execute-aql``'s truncation advisory, word for word (``/execute`` uses the same helper)."""
     monkeypatch.setattr("arango_sparql.service.routes.sparql._MAX_RESULT_DOCS", 2)
     _seed_fake_db_rows(monkeypatch, fake_client_factory, [{"name": f"r{i}"} for i in range(5)])
     token = _connect_session(client)
