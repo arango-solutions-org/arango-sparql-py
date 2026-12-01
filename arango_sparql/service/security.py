@@ -558,12 +558,6 @@ _AUTH_HEADER_RE = re.compile(
     re.IGNORECASE,
 )
 
-# ArangoDB collection name grammar — used to validate caller-supplied
-# identifiers before any backtick-interpolation into AQL. Backtick
-# interpolation is not a parameterisation boundary; a stray backtick or
-# newline would break out of the quote.
-_COLLECTION_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,255}$")
-
 
 def _sanitize_error(msg: str) -> str:
     """Strip URLs, IP addresses, and credential-like patterns from an error message."""

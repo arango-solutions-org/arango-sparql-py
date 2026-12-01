@@ -134,10 +134,8 @@ from .observability import (
     configure_observability,
     correlation_id_var,
     current_llm_provider_and_model,
-    estimate_llm_cost_usd,
     log_endpoint_timing,
     log_llm_call,
-    time_endpoint,
 )
 
 # 6) Security primitives (sessions, rate limit, SSRF, error redaction,
@@ -147,7 +145,6 @@ from .security import (
     _AUTH_HEADER_RE,
     _BLOCK_METADATA_HOSTS,
     _BLOCK_METADATA_IPS,
-    _COLLECTION_NAME_RE,
     _CRED_RE,
     _HOST_PORT_RE,
     _PRIVATE_NETWORKS,
