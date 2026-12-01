@@ -11,18 +11,37 @@ such terms meet in a join, the emitted AQL would join them as equal: a
 silent wrong answer (issue #233).
 
 This module walks the algebra before anything is emitted and, for each
-variable, records what kind of term each binder gives it: a stored IRI (a
-subject, an object property's value, a predicate or graph variable), a
-stored literal (a declared ``owl:DatatypeProperty``'s value, typed by its
-``rdfs:range`` when the ontology names exactly one XSD datatype), a stored
-value of no declared kind (a property the ontology does not declare, read as
-an attribute, or the object of a variable predicate or a property path,
-which the results serialisers render as an IRI or a literal by its text,
-:func:`~arango_sparql.iri_shape.looks_like_iri`), a constant (a ``VALUES``
-cell), or a computed value (a ``BIND``, a sub-select column, an aggregate). Wherever two parts of the query join on a variable
-and one side is a constant or computed value, the pair must be one whose
-equal AQL values are equal terms; otherwise the query is refused with
-``E_SPARQL_UNSUPPORTED``, naming the variable and both kinds.
+variable, records what kind of term each binder gives it:
+
+* a stored IRI: a subject, an object property's value, a predicate or graph
+  variable. A path's ends are typed by its steps, so in ``?v ^:age ?s`` the
+  subject ``?v`` is an age, not an IRI, and a zero-length path (``*``,
+  ``?``) can bind either end to anything either end of a step can be;
+* a class as the store reads it (``?c`` in ``?s a ?c``): a class IRI on a
+  triples table, but the raw type-field value (``"Person"``) on documents,
+  so no constant or computed term is compared with it;
+* a stored literal: a declared ``owl:DatatypeProperty``'s value, of its
+  ``rdfs:range`` when that is exactly one XSD datatype, and of unknown term
+  when it declares several, a non-XSD one (``rdf:langString``,
+  ``rdfs:Literal``) or a union;
+* a stored value of no declared kind: a property the ontology does not
+  declare, read as an attribute, which the results serialisers render as an
+  IRI or a literal by its text (:func:`~arango_sparql.iri_shape.looks_like_iri`).
+  A variable predicate's or a negated path's object can be any of these,
+  including the value of every declared datatype property;
+* a constant (a ``VALUES`` cell, a seed), checked for a lexical form its
+  datatype admits (``"3_0"^^xsd:integer`` is not 30);
+* a computed value (a ``BIND``, a sub-select column, an aggregate), typed by
+  its expression. Arithmetic follows XPath promotion per combination of
+  operand kinds; a decimal or float result is of unknown term, since AQL
+  computes it as a binary double (``0.1 + 0.2`` is not the decimal ``0.3``).
+  A ``BIND`` copy, ``MIN`` / ``MAX`` / ``SAMPLE`` or ``GROUP BY`` key of a
+  stored literal is a copy of it, which joins the property it came from.
+
+Wherever two parts of the query join on a variable and one side is a constant
+or computed value, the pair must be one whose equal AQL values are equal
+terms; otherwise the query is refused with ``E_SPARQL_UNSUPPORTED``, naming
+the variable and both kinds.
 
 Two stored binders are not checked: a variable used as a subject in one
 triple and as a datatype property's value in another compares a stored IRI
@@ -41,15 +60,19 @@ renders stored values, ``service/protocol/results.py::_classify_value``):
   The integer types derived from ``xsd:integer`` (``xsd:int``,
   ``xsd:nonNegativeInteger``, …) count as ``xsd:integer``: pyoxigraph joins
   ``"30"^^xsd:int`` with ``30``.
+* A copy of a stored literal with the same property, or with another of the
+  same datatype compared by value.
 * With a stored value of no declared kind: an IRI of the serialiser's IRI
   shape (``scheme://…``), a plain string not of that shape, an
   ``xsd:integer`` or an ``xsd:boolean``; each is the term an equal stored
   value is rendered as.
 * Two constants of the same such datatype.
 * Any pair whose AQL values can never be equal: a number or boolean with an
-  IRI, a number with a string, and a plain string that holds neither ``:``
-  nor ``/`` with a stored IRI (every stored identifier is an absolute IRI,
-  a ``_:`` blank node, or an ``_id`` of the form ``collection/key``).
+  IRI, a number with a string (a stored literal of a declared range is
+  compared as a value of that datatype), a string with no digit with a
+  stored date or time, and a plain string that holds neither ``:`` nor
+  ``/`` with a stored IRI (every stored identifier is an absolute IRI, a
+  ``_:`` blank node, or an ``_id`` of the form ``collection/key``).
 
 Everything else is refused: a language-tagged literal, a numeric literal
 other than an integer (``30.0``, ``3.0e1``), a zoned date, dateTime or other
@@ -59,11 +82,13 @@ and one instant has several, ``Z`` and ``+00:00``); a string against a stored
 IRI, or an IRI against a stored literal; and a computed value whose term the
 translator cannot work out.
 
-Out of scope, and answered as before:
+Out of scope, and answered as before (by AQL value, which can be wrong):
 
-* A ``FILTER`` comparison is not a join: ``=`` compares values in SPARQL
-  too (``30 = 30.0`` is true). ``sameTerm`` and ``=`` between a literal and
-  an IRI still compare AQL values.
+* A ``FILTER`` comparison. ``=`` on numbers compares values in SPARQL too
+  (``30 = 30.0`` is true), but ``FILTER(?n = "A"@en)`` or ``IN ("A"@en)``
+  against a stored ``"A"``, a string against a date (``?b = "2000-01-01"``),
+  ``sameTerm``, and ``=`` between a literal and an IRI still compare AQL
+  values, and are answered as equal where SPARQL says they are not.
 * A constant in a triple pattern (``?s :age 30.0``, ``?s :name "A"@en``)
   is matched by value. Refusing it would refuse the usual way to write a
   lookup; carrying each stored value's term decides it.
@@ -71,6 +96,7 @@ Out of scope, and answered as before:
 
 from __future__ import annotations
 
+import itertools
 import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
@@ -78,7 +104,7 @@ from typing import Any
 
 from rdflib import RDF, RDFS, XSD, Literal, URIRef, Variable
 from rdflib.namespace import OWL
-from rdflib.paths import AlternativePath, InvPath, MulPath, NegatedPath, SequencePath
+from rdflib.paths import AlternativePath, InvPath, MulPath, SequencePath
 
 from ..errors import UnsupportedSparqlError
 from ..iri_shape import looks_like_iri
@@ -91,6 +117,11 @@ _IRI_STORED = "iri_stored"  # an identifier read from the store
 _LITERAL = "literal"  # a constant or computed literal of a known datatype
 _STORED = "stored"  # a declared datatype property's literal, read from the store
 _STORED_ANY = "stored_any"  # a stored value of no declared kind: an IRI or a literal by its text
+_TYPE_STORED = (
+    "type_stored"  # ``?s a ?c``'s ?c: a class IRI on a triples table, the raw type value on documents
+)
+_COPY = "copy"  # a stored literal of a declared range carried out by BIND, MIN/MAX/SAMPLE or GROUP BY
+_STORED_NUMBER = "stored_number"  # arithmetic on stored numbers of no declared range
 _UNKNOWN = "unknown"  # a computed value whose term is not known
 
 _STRING = str(XSD.string)
@@ -103,6 +134,9 @@ _DATE = str(XSD.date)
 _DATETIME = str(XSD.dateTime)
 _ANY_URI = str(XSD.anyURI)
 _LANG_STRING = str(RDF.langString)
+#: A property declares a range, but not exactly one XSD datatype (several,
+#: ``rdf:langString``, ``rdfs:Literal``, a union): its stored terms are unknown.
+_MIXED = "mixed"
 
 #: Numeric promotion rank (SPARQL 1.1 / XPath §17.4): integer < decimal < float < double.
 _NUM_RANK: dict[str, int] = {_INTEGER: 0, _DECIMAL: 1, _FLOAT: 2, _DOUBLE: 3}
@@ -164,11 +198,17 @@ class _Shape:
     """For a constant plain string, its text (a string with no ``:`` or
     ``/`` can never equal a stored identifier)."""
     example: str = ""
+    source: str | None = None
+    """For ``_STORED`` and ``_COPY``, the property whose stored values these are."""
 
     def aql_types(self) -> frozenset[str]:
-        if self.kind in (_IRI, _IRI_STORED):
+        if self.kind in (_IRI, _IRI_STORED, _TYPE_STORED):
             return frozenset({"s"})
-        if self.kind == _LITERAL and self.datatype is not None:
+        if self.kind == _STORED_NUMBER:
+            return frozenset({"n"})
+        # A stored literal of a declared range holds values of that datatype,
+        # so it is compared in AQL as a constant of it is.
+        if self.kind in (_LITERAL, _COPY, _STORED) and self.datatype is not None:
             if self.datatype in (_STRING, _LANG_STRING) or self.datatype in _LEXICAL:
                 return frozenset({"s"})
             if self.datatype in _NUMERIC:
@@ -179,15 +219,23 @@ class _Shape:
 
     @property
     def stored(self) -> bool:
-        return self.kind in (_IRI_STORED, _STORED, _STORED_ANY)
+        return self.kind in (_IRI_STORED, _STORED, _STORED_ANY, _TYPE_STORED)
 
     def describe(self) -> str:
         if self.kind == _IRI_STORED:
             return f"a stored IRI ({self.example})" if self.example else "a stored IRI"
         if self.kind == _STORED_ANY:
             return f"a stored value ({self.example})" if self.example else "a stored value"
+        if self.kind == _TYPE_STORED:
+            return "a class as the store reads it (an IRI, or a document's raw type value)"
+        if self.kind == _STORED_NUMBER:
+            return f"{self.example or 'arithmetic on stored numbers'}, typed as those numbers are"
+        if self.kind == _COPY:
+            return f"{self.example} (declared {_short(self.datatype)})"
         if self.kind == _STORED:
-            typed = f" declared {_short(self.datatype)}" if self.datatype else ""
+            typed = f" declared {_short(self.datatype)}" if self.datatype not in (None, _MIXED) else ""
+            if self.datatype == _MIXED:
+                typed = " of several or non-XSD declared ranges"
             where = f" ({self.example})" if self.example else ""
             return f"a stored literal{typed}{where}"
         if self.kind == _IRI:
@@ -218,6 +266,25 @@ def check_term_joins(algebra: Any, ontology: Any) -> None:
 class _Walker:
     def __init__(self, ontology: Any) -> None:
         self._ontology = ontology
+        self._any_stored_cache: frozenset[_Shape] | None = None
+
+    def _any_stored(self, where: str) -> frozenset[_Shape]:
+        """What a variable predicate's or a negated path's object can be: a
+        document's identity, an undeclared attribute, the value of any declared
+        datatype property. (On documents a variable predicate reads the declared
+        attributes, never ``rdf:type`` with a raw type value; on a triples
+        table ``rdf:type`` gives a class IRI, a stored IRI.)"""
+        if self._any_stored_cache is None:
+            shapes = {_Shape(_IRI_STORED, example=where), _Shape(_STORED_ANY, example=where)}
+            for prop in self._ontology.subjects(RDF.type, OWL.DatatypeProperty):
+                if isinstance(prop, URIRef):
+                    # A declared range is what a variable predicate can reach
+                    # beyond an untyped value; a datatype property with none
+                    # is rendered by its text, as the untyped value already is
+                    # (W3C bindings/values2: ``?s ?p ?o VALUES ?o { :b }``).
+                    shapes |= {s for s in self._object_shapes(prop) if s.datatype is not None}
+            self._any_stored_cache = frozenset(shapes)
+        return self._any_stored_cache
 
     # -- patterns ----------------------------------------------------------
 
@@ -295,9 +362,7 @@ class _Walker:
         out: Binders = {}
         for s, p, o in triples:
             if isinstance(s, Variable):
-                out = _merge(
-                    out, {str(s): frozenset({_Shape(_IRI_STORED, example=f"the subject of {_n3(p)}")})}
-                )
+                out = _merge(out, {str(s): self._subject_shapes(p)})
             if isinstance(p, Variable):
                 out = _merge(out, {str(p): frozenset({_Shape(_IRI_STORED, example="a predicate")})})
             if isinstance(o, Variable):
@@ -307,24 +372,24 @@ class _Walker:
     def _object_shapes(self, predicate: Any) -> frozenset[_Shape]:
         where = f"the value of {_n3(predicate)}"
         if predicate == RDF.type:
-            return frozenset({_Shape(_IRI_STORED, example="a class")})
+            return frozenset({_Shape(_TYPE_STORED)})
         if isinstance(predicate, URIRef):
             if (predicate, RDF.type, OWL.ObjectProperty) in self._ontology:
                 return frozenset({_Shape(_IRI_STORED, example=where)})
             if (predicate, RDF.type, OWL.DatatypeProperty) in self._ontology:
-                ranges = {
-                    str(r)
-                    for r in self._ontology.objects(predicate, RDFS.range)
-                    if str(r).startswith(str(XSD))
-                }
-                declared = _canonical(next(iter(ranges))) if len(ranges) == 1 else None
-                return frozenset({_Shape(_STORED, datatype=declared, example=where)})
+                ranges = {str(r) for r in self._ontology.objects(predicate, RDFS.range)}
+                declared: str | None = None
+                if len(ranges) == 1 and next(iter(ranges)).startswith(str(XSD)):
+                    declared = _canonical(next(iter(ranges)))
+                elif ranges:
+                    declared = _MIXED
+                return frozenset({_Shape(_STORED, datatype=declared, example=where, source=str(predicate))})
             # A property the ontology does not declare is read as a local-name
             # attribute, whose string is an IRI or a literal by its text.
             return frozenset({_Shape(_STORED_ANY, example=where)})
         if isinstance(predicate, InvPath):
-            # In ``?s ^p ?o``, ``?o`` is the subject of ``p``: always a stored IRI.
-            return frozenset({_Shape(_IRI_STORED, example=where)})
+            # In ``?s ^p ?o``, ``?o`` is what ``p``'s subject is.
+            return self._subject_shapes(predicate.arg)
         if isinstance(predicate, SequencePath) and predicate.args:
             return self._object_shapes(predicate.args[-1])
         if isinstance(predicate, AlternativePath):
@@ -332,15 +397,37 @@ class _Walker:
             for alt in predicate.args:
                 out |= set(self._object_shapes(alt))
             return frozenset(out)
+        if isinstance(predicate, MulPath) and predicate.mod in ("*", "?"):
+            # A zero-length match binds both ends to the same node, which can be
+            # anything either end of a step can be.
+            return self._object_shapes(predicate.path) | self._subject_shapes(predicate.path)
         if isinstance(predicate, MulPath):
-            step = self._object_shapes(predicate.path)
+            return self._object_shapes(predicate.path)
+        # A variable predicate, a negated path (whose arms can be inverse), or
+        # a path form not listed above: anything stored.
+        return self._any_stored(where)
+
+    def _subject_shapes(self, predicate: Any) -> frozenset[_Shape]:
+        """What the subject of a triple or path with *predicate* can be."""
+        where = f"the subject of {_n3(predicate)}"
+        if isinstance(predicate, (URIRef, Variable)):
+            return frozenset({_Shape(_IRI_STORED, example=where)})
+        if isinstance(predicate, InvPath):
+            # In ``?v ^p ?s``, ``?v`` is ``p``'s value: a literal for a datatype property.
+            return self._object_shapes(predicate.arg)
+        if isinstance(predicate, SequencePath) and predicate.args:
+            return self._subject_shapes(predicate.args[0])
+        if isinstance(predicate, AlternativePath):
+            out: set[_Shape] = set()
+            for alt in predicate.args:
+                out |= set(self._subject_shapes(alt))
+            return frozenset(out)
+        if isinstance(predicate, MulPath):
+            step = self._subject_shapes(predicate.path)
             if predicate.mod in ("*", "?"):
-                return step | frozenset({_Shape(_IRI_STORED, example=where)})
+                return step | self._object_shapes(predicate.path)
             return step
-        # A variable predicate or a negated path can also reach a document,
-        # whose identity is an IRI.
-        assert isinstance(predicate, (Variable, NegatedPath)) or predicate is not None
-        return frozenset({_Shape(_IRI_STORED, example=where), _Shape(_STORED_ANY, example=where)})
+        return self._any_stored(where)
 
     # -- joins ---------------------------------------------------------------
 
@@ -459,34 +546,13 @@ class _Walker:
                 per_operand.append(numeric)
         if not per_operand:
             return frozenset()
-        all_shapes = frozenset().union(*per_operand)
-        what = "a division" if divides else "arithmetic"
-        if any(s.kind == _UNKNOWN for s in all_shapes):
-            return _unknown(f"{what} with an unknown numeric type")
-        if any(s.kind in (_STORED, _STORED_ANY) and s.datatype is None for s in all_shapes):
-            if not divides and all(
-                (s.kind in (_STORED, _STORED_ANY) and s.datatype is None) or s.datatype == _INTEGER
-                for s in all_shapes
-            ):
-                # Untyped stored numbers with integer constants: the stored
-                # number's own type wins (W3C ``bind03``).
-                return frozenset({_Shape(_STORED, datatype=None, example="arithmetic on stored values")})
-            return _unknown(
-                "a division" if divides else "an arithmetic result that may not be an xsd:integer"
-            )
-        possible: set[int] = {1 if divides else 0}
-        for numeric in per_operand:
-            ranks: set[int] = set()
-            for shape in numeric:
-                rank = _NUM_RANK.get(_canonical(shape.datatype)) if shape.datatype is not None else None
-                if rank is None:
-                    return _unknown(f"{what} with an unknown numeric type")
-                ranks.add(rank)
-            possible = {max(a, b) for a in possible for b in ranks}
-        return frozenset(
-            _Shape(_LITERAL, _RANK_DATATYPE[r], example=f"{what} ({_short(_RANK_DATATYPE[r])})")
-            for r in sorted(possible)
-        )
+        # Each combination of operand kinds gives its own result kind: a
+        # variable that can be a stored integer or a stored decimal makes
+        # ``?v + 1`` an integer or a decimal, not "unknown" for both.
+        results: set[_Shape] = set()
+        for combo in itertools.product(*per_operand):
+            results |= _arithmetic_result(combo, divides=divides)
+        return frozenset(results)
 
     def _aggregate_shapes(self, agg: Any, env: Binders) -> frozenset[_Shape]:
         name = agg.name
@@ -568,7 +634,7 @@ def _literal_shape(term: Literal) -> _Shape:
     if term.language:
         return _Shape(_LITERAL, _LANG_STRING, example=f"{term.n3()} (language-tagged)")
     datatype = _canonical(str(term.datatype)) if term.datatype is not None else _STRING
-    if getattr(term, "ill_typed", False):
+    if getattr(term, "ill_typed", False) or not _well_typed(term):
         return _Shape(_UNKNOWN, example=f"the ill-typed literal {term.n3()}")
     text = str(term) if datatype in (_STRING, _DATE) else None
     shown = term.n3() if term.datatype is None else f"{term.n3()} ({_short(str(term.datatype))})"
@@ -576,15 +642,17 @@ def _literal_shape(term: Literal) -> _Shape:
 
 
 def _as_computed(shapes: frozenset[_Shape], what: str) -> frozenset[_Shape]:
-    """Promote stored shapes with a declared datatype to computed literals.
+    """A stored literal of a declared range, carried out of the store by a
+    ``BIND``, ``MIN`` / ``MAX`` / ``SAMPLE`` or a ``GROUP BY`` key, as a copy.
 
-    A variable leaving ``BIND`` or an aggregate is computed, not a raw stored
-    binder: keeping ``_STORED`` would let it bypass ``_safe`` when joined
-    against a stored binder of a different declared datatype.
+    A copy is not a stored binder, so it is checked against stored values of
+    another declared range rather than skipped as stored-with-stored. It keeps
+    the stored value's lexical form, so it joins the property it came from
+    even where the datatype has several lexical forms (a date).
     """
     return frozenset(
-        _Shape(_LITERAL, s.datatype, example=s.example or f"{what} ({_short(s.datatype)})")
-        if s.kind == _STORED and s.datatype is not None
+        _Shape(_COPY, s.datatype, example=f"{what} of {s.example}", source=s.source)
+        if s.kind == _STORED and s.datatype not in (None, _MIXED)
         else s
         for s in shapes
     )
@@ -604,11 +672,92 @@ def _same_datatype_safe(a: _Shape, b: _Shape) -> bool:
     return False
 
 
+#: XSD lexical forms (XML Schema 1.1 Part 2), ASCII digits only, no
+#: surrounding whitespace: what pyoxigraph accepts as a value of the type.
+_LEXICAL_FORM = {
+    _INTEGER: re.compile(r"[+-]?[0-9]+"),
+    _DECIMAL: re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)"),
+    _DOUBLE: re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[+-]?INF|NaN"),
+    _FLOAT: re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[+-]?INF|NaN"),
+    _BOOLEAN: re.compile(r"true|false|1|0"),
+}
+#: Value bounds of the integer types derived from ``xsd:integer``.
+_INTEGER_BOUNDS: dict[str, tuple[int | None, int | None]] = {
+    str(XSD.long): (-(2**63), 2**63 - 1),
+    str(XSD.int): (-(2**31), 2**31 - 1),
+    str(XSD.short): (-(2**15), 2**15 - 1),
+    str(XSD.byte): (-(2**7), 2**7 - 1),
+    str(XSD.unsignedLong): (0, 2**64 - 1),
+    str(XSD.unsignedInt): (0, 2**32 - 1),
+    str(XSD.unsignedShort): (0, 2**16 - 1),
+    str(XSD.unsignedByte): (0, 2**8 - 1),
+    str(XSD.nonNegativeInteger): (0, None),
+    str(XSD.positiveInteger): (1, None),
+    str(XSD.nonPositiveInteger): (None, 0),
+    str(XSD.negativeInteger): (None, -1),
+}
+
+
+def _well_typed(term: Literal) -> bool:
+    """Whether a numeric or boolean literal's lexical form is one its
+    datatype admits. rdflib converts ``"3_0"`` or ``" 30 "`` to 30 without
+    marking it ill-typed; such a literal is not the integer 30."""
+    if term.datatype is None:
+        return True
+    declared = str(term.datatype)
+    pattern = _LEXICAL_FORM.get(_canonical(declared))
+    if pattern is None:
+        return True
+    lexical = str(term)
+    if not pattern.fullmatch(lexical):
+        return False
+    low, high = _INTEGER_BOUNDS.get(declared, (None, None))
+    if low is None and high is None:
+        return True
+    value = int(lexical)
+    return (low is None or value >= low) and (high is None or value <= high)
+
+
+def _arithmetic_result(combo: tuple[_Shape, ...], *, divides: bool) -> frozenset[_Shape]:
+    """The kind of ``a op b op …`` for one kind per operand (§17.4)."""
+    what = "a division" if divides else "arithmetic"
+    if any(s.kind == _UNKNOWN for s in combo):
+        return _unknown(f"{what} with an unknown numeric type")
+
+    def untyped(shape: _Shape) -> bool:
+        return shape.kind in (_STORED_ANY, _STORED_NUMBER) or (
+            shape.kind == _STORED and shape.datatype is None
+        )
+
+    if any(untyped(s) for s in combo):
+        if not divides and all(untyped(s) or _canonical(s.datatype or "") == _INTEGER for s in combo):
+            # Stored numbers of no declared range with integers: typed as those
+            # numbers are (W3C ``bind03``). Computed, not stored, so checked.
+            return frozenset({_Shape(_STORED_NUMBER, example=f"{what} on stored numbers")})
+        return _unknown("a division" if divides else "an arithmetic result that may not be an xsd:integer")
+    rank = 1 if divides else 0
+    for shape in combo:
+        r = _NUM_RANK.get(_canonical(shape.datatype)) if shape.datatype is not None else None
+        if r is None:
+            return _unknown(f"{what} with an unknown numeric type")
+        rank = max(rank, r)
+    if rank in (_NUM_RANK[_DECIMAL], _NUM_RANK[_FLOAT]):
+        # AQL computes in 64-bit binary floating point: a decimal result is
+        # not exact (0.1 + 0.2 is 0.30000000000000004, not the decimal 0.3)
+        # and a float one is not rounded to 32 bits, so neither compares as
+        # the SPARQL value does. Integer and double results do.
+        return _unknown(f"{what} whose result is an xsd:decimal or xsd:float, computed in AQL as a double")
+    datatype = _RANK_DATATYPE[rank]
+    return frozenset({_Shape(_LITERAL, datatype, example=f"{what} ({_short(datatype)})")})
+
+
 def _can_be_numeric(shape: _Shape) -> bool:
     """Whether a value of *shape* can be an arithmetic operand."""
-    if shape.kind in (_IRI, _IRI_STORED):
+    if shape.kind in (_IRI, _IRI_STORED, _TYPE_STORED):
         return False
-    if shape.kind == _LITERAL:
+    if shape.kind in (_LITERAL, _COPY):
+        return shape.datatype in _NUMERIC
+    if shape.kind == _STORED and shape.datatype not in (None, _MIXED):
         return shape.datatype in _NUMERIC
     return True
 
@@ -660,6 +809,34 @@ def _safe(a: _Shape, b: _Shape) -> bool:
     if _UNKNOWN in (a.kind, b.kind):
         return False
     pair = {a.kind, b.kind}
+    if _TYPE_STORED in pair:
+        # On documents ``?s a ?c`` binds the raw type-field value ("Person"),
+        # not the class IRI, so no constant or computed term compares by value.
+        return False
+    if _MIXED in (a.datatype, b.datatype):
+        return False
+    if _STORED_NUMBER in pair:
+        other = b if a.kind == _STORED_NUMBER else a
+        # Typed as the stored numbers it was computed from (no declared range).
+        if other.kind in (_STORED_ANY, _STORED_NUMBER) or (
+            other.kind == _STORED and other.datatype in (None, _INTEGER)
+        ):
+            # As an integer constant is against such a value (``_FAITHFUL``).
+            return True
+        return other.kind == _LITERAL and other.datatype in _FAITHFUL
+    if _COPY in pair:
+        other = b if a.kind == _COPY else a
+        copy = a if a.kind == _COPY else b
+        if other.kind in (_STORED, _COPY):
+            if other.datatype != copy.datatype:
+                return False
+            # The same property's stored values share their lexical form.
+            return _same_datatype_safe(copy, other) or (
+                copy.source is not None and copy.source == other.source
+            )
+        if other.kind == _LITERAL:
+            return _same_datatype_safe(other, copy)
+        return False
     if pair <= {_IRI, _IRI_STORED}:
         return True
     if pair == {_LITERAL, _IRI_STORED}:
@@ -680,11 +857,27 @@ def _safe(a: _Shape, b: _Shape) -> bool:
         return False
     if pair == {_LITERAL, _STORED}:
         literal, stored = (a, b) if a.kind == _LITERAL else (b, a)
+        if stored.datatype == _MIXED:
+            return False
+        if (
+            literal.datatype == _STRING
+            and stored.datatype in _LEXICAL - {_ANY_URI}
+            and literal.text is not None
+            and not any(c.isdigit() for c in literal.text)
+        ):
+            # A date or time is stored as its lexical form, which has digits:
+            # a string without any can equal none of them, in AQL or as a term.
+            return True
         if stored.datatype is None:
             return literal.datatype in _FAITHFUL
         return _same_datatype_safe(literal, stored)
     if pair == {_LITERAL}:
         return _same_datatype_safe(a, b)
+    if pair == {_IRI, _STORED}:
+        stored = a if a.kind == _STORED else b
+        # A date or time is stored as its lexical form, which starts with a
+        # digit or "-"; an IRI starts with its scheme's letter. Never equal.
+        return stored.datatype in _LEXICAL - {_ANY_URI}
     return False  # an IRI with a literal, stored or not
 
 

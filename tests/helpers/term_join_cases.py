@@ -202,6 +202,20 @@ REFUSED = [
         [],
         id="exists_bind_outer_decimal",
     ),
+    # Second review of #245. Each was answered at b2a74c5, wrongly.
+    # An inverse path's subject is the property's value: a's age 30 is not 30.0.
+    pytest.param("SELECT ?s ?v WHERE { ?v ^:age ?s VALUES ?v { 30.0 } }", [], id="inverse_path_subject"),
+    pytest.param(
+        "SELECT ?s ?v WHERE { ?v ^:age ?s MINUS { VALUES ?v { 30.0 } } }",
+        ["a", "b", "c", "d"],
+        id="inverse_path_subject_minus",
+    ),
+    # A variable predicate's object can be d's decimal score 2.0, not the integer 2.
+    pytest.param(
+        'SELECT ?s ?p WHERE { ?s :name "D" ; ?p ?o VALUES ?o { 2 } }', [], id="variable_predicate_object"
+    ),
+    # On documents ``?s a ?c`` binds the raw type value, not :Person.
+    pytest.param('SELECT ?s ?c WHERE { ?s :knows ?x . ?s a ?c VALUES ?c { "Person" } }', [], id="type_value"),
 ]
 
 #: Joins whose equal AQL values are equal terms: answered, as pyoxigraph does.

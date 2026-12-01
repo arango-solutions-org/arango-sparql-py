@@ -21,6 +21,7 @@ _TTL = """
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
 @prefix phys: <https://arango.solutions/phys#> .
 :Person a owl:Class ; phys:collectionName "Person" .
 :knows a owl:ObjectProperty ; phys:edgeCollectionName "knows" ; rdfs:domain :Person ; rdfs:range :Person .
@@ -30,6 +31,9 @@ _TTL = """
 :dbl a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:double .
 :born a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:date .
 :ts a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:dateTime .
+:label a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range rdf:langString .
+:amount a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:decimal, xsd:double .
+:any a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range rdfs:Literal .
 """
 _PREFIX = "PREFIX : <http://ex.org/>\n"
 
@@ -53,9 +57,6 @@ def _translate(where: str) -> None:
             "SELECT ?s WHERE { ?s :homepage ?h VALUES ?h { 7 true } }", id="undeclared_integer_boolean"
         ),
         pytest.param(
-            'SELECT ?s WHERE { ?s ?p ?o VALUES ?o { "plain" } }', id="variable_predicate_plain_string"
-        ),
-        pytest.param(
             "SELECT ?g WHERE { GRAPH ?g { ?s :name ?n } VALUES ?g { <http://ex.org/g> } }", id="graph_iri"
         ),
         # 1/0 is an error in every solution: no value to join.
@@ -66,9 +67,6 @@ def _translate(where: str) -> None:
         pytest.param(
             "SELECT ?s WHERE { ?s :name ?n BIND(UCASE(?n) AS ?u) ?t :name ?u }", id="ucase_of_stored"
         ),
-        # W3C bind03: ?o may be an IRI, but ``?o + 1`` on an IRI is an error,
-        # not a value; on a stored number it keeps the stored type.
-        pytest.param("SELECT ?z ?s1 { ?s ?p ?o . BIND(?o+1 AS ?z) ?s1 ?p1 ?z }", id="w3c_bind03"),
         pytest.param(
             "SELECT ?s ?c WHERE { { SELECT (COUNT(?k) AS ?c) WHERE { ?p :knows ?k } } ?s :homepage ?c }",
             id="count_joined",
@@ -98,9 +96,25 @@ def _translate(where: str) -> None:
             "SELECT ?s WHERE { { SELECT (AVG(?d) AS ?m) WHERE { ?p :dbl ?d } } ?s :dbl ?m }",
             id="avg_double_to_double",
         ),
+        # Review of b2a74c5: a GROUP BY key, MIN or MAX of a declared date
+        # is one of the stored values, in their lexical form.
         pytest.param(
-            "SELECT ?s WHERE { { SELECT (AVG(?a) AS ?m) WHERE { ?p :age ?a } } ?s :dec ?m }",
-            id="avg_integer_to_decimal",
+            "SELECT ?s WHERE { { SELECT (MAX(?d) AS ?d) WHERE { ?x :born ?d } } ?s :born ?d }",
+            id="max_of_a_date_joined_back",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { { SELECT ?b (COUNT(*) AS ?n) WHERE { ?x :born ?b } GROUP BY ?b } ?s :born ?b }",
+            id="group_key_of_a_date_joined_back",
+        ),
+        # A string with no digit is no date's lexical form.
+        pytest.param(
+            'SELECT ?s WHERE { ?s :born ?b VALUES ?b { "unknown" } }', id="digitless_string_on_a_date"
+        ),
+        # A boolean is never an integer in AQL (true == 1 is false).
+        pytest.param("SELECT ?s WHERE { ?s :age ?a VALUES ?a { true } }", id="boolean_on_a_declared_integer"),
+        # Double arithmetic is exact in AQL: both are IEEE doubles.
+        pytest.param(
+            "SELECT ?s WHERE { ?s :dbl ?v BIND(?v * 2.0e0 AS ?y) ?t :dbl ?y }", id="double_arithmetic"
         ),
         pytest.param(
             "SELECT ?s WHERE { ?s :age ?a FILTER EXISTS { BIND(?a AS ?x) VALUES ?x { 1 } } }",
@@ -211,6 +225,69 @@ def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> Non
             "?o",
             id="mixed_alternative_path_urn",
         ),
+        # Review of b2a74c5, finding 1: an inverse path's subject is the value.
+        pytest.param("SELECT ?s WHERE { ?v ^:age ?s VALUES ?v { 30.0 } }", "?v", id="inverse_path_subject"),
+        pytest.param(
+            "SELECT ?s WHERE { ?v ^:age/^:knows ?s VALUES ?v { 20.0 } }", "?v", id="inverse_sequence_subject"
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?v (^:age|^:dec) ?s VALUES ?v { 2 } }", "?v", id="inverse_alternative_subject"
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?v ^(:knows/:age) ?s VALUES ?v { 20.0 } }", "?v", id="inverse_of_a_sequence"
+        ),
+        # Finding 2: a variable predicate's object reaches the declared ranges.
+        pytest.param(
+            "SELECT ?s ?p WHERE { ?s ?p ?o VALUES ?o { 2 } }", "?o", id="variable_predicate_integer"
+        ),
+        pytest.param(
+            'SELECT ?s ?p WHERE { ?s ?p ?o VALUES ?o { "2000-01-01" } }',
+            "?o",
+            id="variable_predicate_date_string",
+        ),
+        pytest.param("SELECT ?s WHERE { ?s !:name ?o VALUES ?o { 2 } }", "?o", id="negated_path_integer"),
+        pytest.param(
+            "SELECT ?s ?t WHERE { ?t ?p ?o VALUES ?p { :dec } BIND(?o * 10 AS ?y) ?s :age ?y }",
+            "?y",
+            id="arithmetic_on_a_variable_predicate_object",
+        ),
+        # Finding 3: on documents ``?s a ?c`` binds the raw type value.
+        pytest.param('SELECT ?s WHERE { ?s a ?c VALUES ?c { "Person" } }', "?c", id="type_value_string"),
+        # Finding 4: decimal arithmetic and AVG are doubles in AQL.
+        pytest.param(
+            "SELECT ?s WHERE { ?s :dec ?v BIND(?v + 0.2 AS ?y) ?x :dec ?y }", "?y", id="decimal_arithmetic"
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { { SELECT (AVG(?a) AS ?m) WHERE { ?p :age ?a } } ?s :dec ?m }",
+            "?m",
+            id="avg_to_decimal",
+        ),
+        # Finding 5: a range that is not exactly one XSD datatype is unknown.
+        pytest.param('SELECT ?s WHERE { ?s :label ?v VALUES ?v { "A" } }', "?v", id="lang_string_range"),
+        pytest.param("SELECT ?s WHERE { ?s :amount ?v VALUES ?v { 2 } }", "?v", id="two_ranges"),
+        pytest.param("SELECT ?s WHERE { ?s :any ?v VALUES ?v { 2 } }", "?v", id="rdfs_literal_range"),
+        # Finding 6: a copy of a date joined to another date property.
+        pytest.param(
+            "SELECT ?s WHERE { ?x :born ?d BIND(?d AS ?e) ?s :ts ?e }",
+            "?e",
+            id="copy_of_a_date_to_another_type",
+        ),
+        # Finding 8: lexical forms rdflib converts but XSD does not admit.
+        pytest.param(
+            'SELECT ?s WHERE { ?s :age ?a VALUES ?a { "3_0"^^<http://www.w3.org/2001/XMLSchema#integer> } }',
+            "?a",
+            id="underscore_integer",
+        ),
+        pytest.param(
+            'SELECT ?s WHERE { ?s :age ?a VALUES ?a { " 30 "^^<http://www.w3.org/2001/XMLSchema#integer> } }',
+            "?a",
+            id="padded_integer",
+        ),
+        pytest.param(
+            'SELECT ?s WHERE { ?s :age ?a VALUES ?a { "300"^^<http://www.w3.org/2001/XMLSchema#byte> } }',
+            "?a",
+            id="byte_out_of_range",
+        ),
     ],
 )
 def test_a_join_on_terms_its_aql_value_cannot_tell_apart_is_refused(where: str, named: str) -> None:
@@ -248,3 +325,39 @@ def test_a_federation_seed_is_checked_as_a_trailing_values_is() -> None:
         canonical_keys=["?s"],
         seed_bindings=[{"n": {"type": "literal", "value": "A"}}],
     )
+
+
+#: Without decimal, double or open-ended ranges, a variable predicate's object
+#: is an identifier, an undeclared value, a name, an integer age or a date.
+_PLAIN_TTL = """
+@prefix : <http://ex.org/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix phys: <https://arango.solutions/phys#> .
+:Person a owl:Class ; phys:collectionName "Person" .
+:knows a owl:ObjectProperty ; phys:edgeCollectionName "knows" ; rdfs:domain :Person ; rdfs:range :Person .
+:name a owl:DatatypeProperty ; rdfs:domain :Person .
+:age a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:integer .
+:born a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:date .
+"""
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        pytest.param(
+            'SELECT ?s WHERE { ?s ?p ?o VALUES ?o { "plain" } }', id="variable_predicate_plain_string"
+        ),
+        # W3C bind03: ?o may be an IRI, but ``?o + 1`` on an IRI is an error,
+        # not a value; on a stored number it keeps the stored type.
+        pytest.param("SELECT ?z ?s1 { ?s ?p ?o . BIND(?o+1 AS ?z) ?s1 ?p1 ?z }", id="w3c_bind03"),
+        # W3C bindings/values2: :name declares no range, so its value is
+        # rendered by its text, and an IRI of the IRI shape is that IRI.
+        pytest.param(
+            "SELECT ?s ?p WHERE { ?s ?p ?o VALUES ?o { <http://ex.org/b> } }", id="variable_predicate_iri"
+        ),
+    ],
+)
+def test_a_variable_predicate_join_its_reachable_ranges_decide_translates(where: str) -> None:
+    translate(_PREFIX + where, resolver=SchemaResolver.from_turtle(_PLAIN_TTL))
