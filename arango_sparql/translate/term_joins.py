@@ -39,27 +39,26 @@ variable, records what kind of term each binder gives it:
 * a constant (a ``VALUES`` cell, a seed), checked for a lexical form its
   datatype admits (``"3_0"^^xsd:integer`` is not 30), and a decimal for being
   the value of its nearest double (AQL holds ``2.50000000000000001`` as 2.5);
-* a computed value (a ``BIND``, a sub-select column, an aggregate), typed by
-  its expression only where AQL computes the SPARQL value. AQL holds every
-  number as a 64-bit double, so arithmetic is typed for integer constants and
-  (by the decision above) ``+`` / ``-`` of one value of no declared range with
-  integer constants; anything else is of unknown term: a decimal is inexact
-  (``0.1 + 0.2``), a double's division by zero or overflow is INF in SPARQL
-  but null in AQL (and a null joins every row), integer arithmetic is exact
-  only below 2^53, and ``SUM`` / ``AVG`` are such arithmetic. A division by
-  the constant zero on integers and decimals is an error, so no value. A
-  string function (``LCASE``, ``CONCAT``, ``STRLEN``, ``GROUP_CONCAT``, …) is
-  typed only when every argument is a string literal: on a number or an IRI
-  it is an error in SPARQL, where AQL computes a string. ``STR`` of a decimal
-  or double is of unknown term (its canonical form is not AQL's), and ``STR``
-  of something that can be an IRI is a plain literal never compared by text
-  with a value of no declared range. A cast is typed only when it is the
-  identity to a non-derived type; any other is of unknown term (AQL's
-  ``TO_NUMBER`` keeps 2.7 where ``xsd:integer`` gives 2). A ``BIND`` copy,
-  ``MIN`` / ``MAX`` / ``SAMPLE`` or ``GROUP BY`` key of a stored literal is a
-  copy of it, which joins the property it came from, unless the property is
-  language-tagged (the tag is not in the AQL value). A float constant, or a
-  double that is not finite, is of unknown term.
+* a computed value (a ``BIND``, a sub-select column, an aggregate), typed
+  only where the emitted AQL provably computes the SPARQL value: a copy of a
+  variable, a constant, ``COALESCE`` of those, ``COUNT``, an identity cast to
+  a non-derived type, and (by the decision above) ``+`` / ``-`` of one value
+  of no declared range with integer constants (W3C ``bind03``). A ``BIND``
+  copy, ``MIN`` / ``MAX`` / ``SAMPLE`` or ``GROUP BY`` key of a stored literal
+  is a copy of it, which joins the property it came from unless that
+  property is language-tagged. A division by the constant zero on integers
+  and decimals is an error, so no value. ``IF`` is typed when its condition
+  cannot error (``BOUND``, ``EXISTS``), or when its else-branch is an error
+  and its condition an ``=`` / ``!=`` AQL compares exactly (#226's erroring
+  columns). Everything else computed (other
+  arithmetic, ``SUM``, ``AVG``, ``GROUP_CONCAT``, other ``IF``, comparisons, string
+  and date functions, ``STR``, ``STRDT``, ``DATATYPE``, other casts) is of
+  unknown term: function by function its AQL differs from SPARQL in ways a
+  join exposes (an error is a value in AQL, numbers are 64-bit doubles so
+  ``4/2`` is not the decimal 2.0 and ``2**53 + 1`` is inexact, a double's
+  INF is null, and several builtins are emitted approximately). A float
+  constant, a double that is not finite, and an integer beyond int64 are of
+  unknown term.
 
 Wherever two parts of the query join on a variable and one side is a constant
 or computed value, the pair must be one whose equal AQL values are equal
@@ -86,10 +85,9 @@ renders stored values, ``service/protocol/results.py::_classify_value``):
 * A copy of a stored literal with the same property, or with another of the
   same datatype compared by value.
 * With a stored value of no declared range: an IRI of the serialiser's IRI
-  shape (``scheme://…``), a plain string constant not of that shape, a
-  computed plain string (rendered by its text as the stored one is), an
-  ``xsd:integer`` or an ``xsd:boolean``, or arithmetic on such values; each
-  is the term an equal stored value is rendered as.
+  shape (``scheme://…``), a plain string constant not of that shape, an
+  ``xsd:integer`` or an ``xsd:boolean``, or ``+`` / ``-`` on such a value with
+  integer constants; each is the term an equal stored value is rendered as.
 * Two constants of the same such datatype.
 * Any pair whose AQL values can never be equal: a number or boolean with an
   IRI, a number with a string (a stored literal of a declared range is
@@ -223,9 +221,6 @@ class _Shape:
     example: str = ""
     source: str | None = None
     """For ``_STORED`` and ``_COPY``, the property whose stored values these are."""
-    iri_text: bool = False
-    """For a computed string, whether its text can be an IRI's (``STR`` of an
-    IRI): a plain literal, which a stored IRI-shaped string is not."""
 
     def aql_types(self) -> frozenset[str]:
         if self.kind in (_IRI, _IRI_STORED, _TYPE_STORED):
@@ -489,13 +484,22 @@ class _Walker:
     # -- expressions ---------------------------------------------------------
 
     def expression_shapes(self, expr: Any, env: Binders) -> frozenset[_Shape]:
-        """The kinds of term *expr* can evaluate to, given the binders in
-        scope. Conservative: anything not recognised is ``_UNKNOWN``.
+        """The kinds of term *expr* can evaluate to, given the binders in scope.
 
-        A function SPARQL defines only on some arguments is an error on the
-        others (§17.3), which leaves a ``BIND`` unbound; AQL computes a value
-        instead (``LOWER(30)`` is ``"30"``). So a result is typed only when
-        every argument is known to be one the function accepts."""
+        Typed only where the emitted AQL provably computes the SPARQL value:
+        a variable (a copy of its binders), a constant, ``COALESCE`` of
+        those, an identity cast, and ``+`` / ``-`` of one value of no declared
+        range with integer constants (W3C ``bind03``, by the 2026-12-01
+        decision). Every other expression is of unknown term. Function by
+        function the AQL differs from SPARQL in ways that change a join:
+        errors (``LCASE(30)``, ``SUBSTR`` with offset 0, a string function on
+        an unbound value) are values in AQL; numbers are 64-bit doubles (``4/2``
+        is a decimal in SPARQL, ``2**53 + 1``, INF); and several builtins are
+        emitted approximately (``STRDT``, ``ENCODE_FOR_URI``, ``DATATYPE``,
+        ``isLITERAL``). Four reviews of #245 each found another such function,
+        so the check stopped modelling them: joins on computed values beyond
+        this list are refused until terms are carried through the join.
+        """
         if isinstance(expr, Variable):
             return env.get(str(expr), frozenset())
         if isinstance(expr, URIRef):
@@ -505,114 +509,95 @@ class _Walker:
         name = getattr(expr, "name", None)
         if not isinstance(name, str):
             return _unknown("an expression")
-
-        def args(*keys: str) -> list[Any]:
-            out: list[Any] = []
-            for key in keys:
-                value = _get(expr, key)
-                if isinstance(value, list):
-                    out.extend(value)
-                elif value is not None:
-                    out.append(value)
-            return out
-
-        def shapes_of(values: list[Any]) -> frozenset[_Shape]:
+        if name == "Builtin_IF":
+            return self._if_shapes(expr, env)
+        if name == "Builtin_COALESCE":
+            # The first argument that is bound, as AQL's NOT_NULL: a copy.
             out: frozenset[_Shape] = frozenset()
-            for value in values:
-                out |= self.expression_shapes(value, env)
+            for arg in _as_list(_get(expr, "arg")):
+                out |= self.expression_shapes(arg, env)
             return out
-
-        if name in _NEVER_AN_ERROR_BOOLEAN:
-            return _computed(_BOOLEAN)
-        if name in _STRING_FUNCTIONS:
-            string_args, result = _STRING_FUNCTIONS[name]
-            shapes = shapes_of(args(*string_args))
-            if not shapes or not all(_string_typed(s) for s in shapes):
-                return _unknown(f"{_fn(name)}(...), an error in SPARQL unless its arguments are strings")
-            if result == _STRING and any(s.datatype == _LANG_STRING for s in shapes):
-                return _unknown(f"{_fn(name)}(...) of a language-tagged literal")
-            return _computed(result)
-        if name == "Builtin_STR":
-            shapes = shapes_of(args("arg"))
-            if any(s.kind == _UNKNOWN or _inexact_text(s) for s in shapes):
-                # STR of a decimal or double is its canonical lexical form,
-                # which AQL's TO_STRING does not reproduce (30.0, 1.0E20).
-                return _unknown("STR(...) of a number whose text AQL writes differently")
-            iri_text = any(s.kind in (_IRI, _IRI_STORED, _STORED_ANY, _TYPE_STORED) for s in shapes)
-            return frozenset({_Shape(_LITERAL, _STRING, example="STR(...)", iri_text=iri_text)})
-        if name in _IRI_RESULT:
-            return frozenset({_Shape(_IRI)})
         if name in ("AdditiveExpression", "MultiplicativeExpression"):
             ops = list(_get(expr, "op") or [])
             others = list(_get(expr, "other") or [])
             first = _get(expr, "expr")
+            operands = [first, *others]
             if any(op == "/" and _is_zero(other) for op, other in zip(ops, others, strict=False)) and all(
-                _integer_or_decimal(self.expression_shapes(operand, env)) for operand in [first, *others]
+                _integer_or_decimal(self.expression_shapes(operand, env)) for operand in operands
             ):
                 # ``x / 0`` on integers and decimals is an error in every
                 # solution (XPath op:numeric-divide): no value to join, the
                 # idiom for an expression that errors (``1/0``).
                 return frozenset()
-            additive = name == "AdditiveExpression"
-            return self._arithmetic([first, *others], env, additive=additive)
+            if name == "AdditiveExpression":
+                return self._stored_number_sum(operands, env)
+            return _unknown("multiplication or division, computed in AQL as a double")
         if name in ("UnaryMinus", "UnaryPlus"):
-            return self._arithmetic(args("expr"), env, additive=True)
-        if name == "Builtin_IF":
-            return shapes_of(args("arg2", "arg3"))
-        if name == "Builtin_COALESCE":
-            return shapes_of(args("arg"))
-        if name == "Builtin_STRLANG":
-            return _computed(_LANG_STRING)
-        if name == "Builtin_STRDT":
-            dt = _get(expr, "arg2")
-            return _computed(str(dt)) if isinstance(dt, URIRef) else _unknown("STRDT(...)")
+            return self._stored_number_sum([_get(expr, "expr")], env)
         if name == "Function":
             iri = str(_get(expr, "iri"))
             if not iri.startswith(str(XSD)):
                 return _unknown(f"the function <{iri}>(...)")
-            shapes = shapes_of(args("expr"))
+            shapes: frozenset[_Shape] = frozenset()
+            for arg in _as_list(_get(expr, "expr")):
+                shapes |= self.expression_shapes(arg, env)
             if (
                 iri in _VALUE_COMPARED
                 and shapes
                 and all(s.kind in (_LITERAL, _COPY, _STORED) and s.datatype == iri for s in shapes)
             ):
                 # A cast to the type its argument already has is that value.
-                return _computed(iri)
-            # Any other cast converts in AQL as XPath does not: TO_NUMBER keeps
-            # 2.7 where xsd:integer gives 2, a float widened to a double is
-            # 0.10000000149…, and xsd:int(5000000000) is an error. Its term is
-            # not known.
+                return frozenset(shapes)
             return _unknown(f"the cast <{iri}>(...)")
         return _unknown(f"{_fn(name)}(...)")
 
-    def _arithmetic(self, operands: list[Any], env: Binders, *, additive: bool) -> frozenset[_Shape]:
-        """The kind of an arithmetic result (§17.4), for each combination of
-        operand kinds.
+    def _if_shapes(self, expr: Any, env: Binders) -> frozenset[_Shape]:
+        """``IF(cond, a, b)``, typed where AQL's ``cond ? a : b`` picks the
+        branch SPARQL does (§17.4.1.2).
 
-        AQL computes every number as a 64-bit double, so a result is typed
-        only where that is the SPARQL value: integer constants, and (Arthur's
-        decision, 2026-12-01) ``+`` / ``-`` of one stored value of no declared
-        range with integer constants, typed as the service renders the AQL
-        result (W3C ``bind03``). Any other result is of unknown term: a
-        decimal is not exact (``0.1 + 0.2``), a double overflows or divides by
-        zero to INF where AQL gives null (which joins every row), and integer
-        arithmetic is exact only below 2^53.
+        An error in the condition is an error of the whole ``IF`` in SPARQL,
+        where AQL's condition is a boolean and picks a branch. So it is typed
+        when the condition cannot error (``BOUND``, ``EXISTS``), as either
+        branch; or when the else-branch is itself an error (``1/0``) and the
+        condition an ``=`` / ``!=`` whose operands AQL compares exactly (the
+        pair test of this check), as the then-branch: a condition that errors
+        or is false gives no value either way (#226's erroring columns).
         """
+        then = self.expression_shapes(_get(expr, "arg2"), env)
+        other = self.expression_shapes(_get(expr, "arg3"), env)
+        cond = _get(expr, "arg1")
+        if getattr(cond, "name", None) in ("Builtin_BOUND", "Builtin_EXISTS", "Builtin_NOTEXISTS"):
+            return then | other
+        if (
+            not other
+            and getattr(cond, "name", None) == "RelationalExpression"
+            and _get(cond, "op") in ("=", "!=")
+        ):
+            left = self.expression_shapes(_get(cond, "expr"), env)
+            right = self.expression_shapes(_get(cond, "other"), env)
+            if left and right and all(_safe(a, b) for a in left for b in right):
+                return then
+        return _unknown("IF(...), whose condition can be an error SPARQL and AQL treat apart")
+
+    def _stored_number_sum(self, operands: list[Any], env: Binders) -> frozenset[_Shape]:
+        """``+`` / ``-`` of one stored value of no declared range with integer
+        constants, typed as the service renders the AQL result (the
+        2026-12-01 decision; W3C ``bind03``). Anything else is unknown: a
+        constant sum can pass 2^53, a declared number's sum is exact only
+        below it, and a double's overflows to INF where AQL gives null."""
         per_operand: list[frozenset[_Shape]] = []
         for operand in operands:
-            if operand is not None:
-                # An operand that is an IRI or a non-numeric literal makes the
-                # expression a type error (§17.4), which leaves no value to
-                # join: only the operands that can be numbers decide its type.
-                numeric = frozenset(s for s in self.expression_shapes(operand, env) if _can_be_numeric(s))
-                if not numeric:
-                    return frozenset()
-                per_operand.append(numeric)
-        if not per_operand:
-            return frozenset()
+            if operand is None:
+                continue
+            # An operand that is an IRI or a non-numeric literal makes the
+            # expression a type error (§17.4), which leaves no value to join.
+            numeric = frozenset(s for s in self.expression_shapes(operand, env) if _can_be_numeric(s))
+            if not numeric:
+                return frozenset()
+            per_operand.append(numeric)
         results: set[_Shape] = set()
         for combo in itertools.product(*per_operand):
-            results |= _arithmetic_result(combo, additive=additive)
+            results |= _stored_number_result(combo)
         return frozenset(results)
 
     def _aggregate_shapes(self, agg: Any, env: Binders) -> frozenset[_Shape]:
@@ -620,62 +605,14 @@ class _Walker:
         arg = _get(agg, "vars")
         label = f"{name.removeprefix('Aggregate_').upper()}(...)"
         if name == "Aggregate_Count":
-            return _computed(_INTEGER)
-        if name == "Aggregate_GroupConcat":
-            shapes = self.expression_shapes(arg, env)
-            if not all(_string_typed(s) for s in shapes):
-                return _unknown("GROUP_CONCAT(...), an error in SPARQL unless its values are strings")
-            if any(s.datatype == _LANG_STRING for s in shapes):
-                return _unknown("GROUP_CONCAT(...) of language-tagged literals")
-            return _computed(_STRING)
+            return _computed(_INTEGER, "COUNT(...)")
         if name in ("Aggregate_Min", "Aggregate_Max", "Aggregate_Sample"):
             return _as_computed(self.expression_shapes(arg, env), label)
-        # SUM and AVG are arithmetic over every row, computed in AQL as doubles.
-        return _unknown(f"{label}, computed in AQL as a double")
+        # SUM, AVG and GROUP_CONCAT compute in AQL as SPARQL does not.
+        return _unknown(label)
 
 
 # -- term shapes ---------------------------------------------------------------
-
-#: Functions whose boolean result is never an error, whatever the argument.
-_NEVER_AN_ERROR_BOOLEAN = frozenset(
-    {
-        "Builtin_BOUND",
-        "Builtin_EXISTS",
-        "Builtin_NOTEXISTS",
-        "Builtin_isIRI",
-        "Builtin_isURI",
-        "Builtin_isBLANK",
-        "Builtin_isLITERAL",
-        "Builtin_isNUMERIC",
-        "Builtin_sameTerm",
-    }
-)
-#: String functions (§17.4.3): the argument keys that must hold string
-#: literals, and the result's datatype. On any other argument the function is
-#: an error in SPARQL, while AQL computes a value.
-_STRING_FUNCTIONS: dict[str, tuple[tuple[str, ...], str]] = {
-    "Builtin_UCASE": (("arg",), _STRING),
-    "Builtin_LCASE": (("arg",), _STRING),
-    "Builtin_SUBSTR": (("arg",), _STRING),
-    "Builtin_STRBEFORE": (("arg1", "arg2"), _STRING),
-    "Builtin_STRAFTER": (("arg1", "arg2"), _STRING),
-    "Builtin_REPLACE": (("arg", "pattern", "replacement"), _STRING),
-    "Builtin_CONCAT": (("arg",), _STRING),
-    "Builtin_ENCODE_FOR_URI": (("arg",), _STRING),
-    "Builtin_MD5": (("arg",), _STRING),
-    "Builtin_SHA1": (("arg",), _STRING),
-    "Builtin_SHA256": (("arg",), _STRING),
-    "Builtin_SHA384": (("arg",), _STRING),
-    "Builtin_SHA512": (("arg",), _STRING),
-    "Builtin_LANG": (("arg",), _STRING),
-    "Builtin_STRLEN": (("arg",), _INTEGER),
-    "Builtin_CONTAINS": (("arg1", "arg2"), _BOOLEAN),
-    "Builtin_STRSTARTS": (("arg1", "arg2"), _BOOLEAN),
-    "Builtin_STRENDS": (("arg1", "arg2"), _BOOLEAN),
-    "Builtin_REGEX": (("text", "pattern"), _BOOLEAN),
-    "Builtin_LANGMATCHES": (("arg1", "arg2"), _BOOLEAN),
-}
-_IRI_RESULT = frozenset({"Builtin_IRI", "Builtin_URI", "Builtin_UUID", "Builtin_DATATYPE"})
 
 
 def _literal_shape(term: Literal) -> _Shape:
@@ -684,6 +621,9 @@ def _literal_shape(term: Literal) -> _Shape:
     datatype = _canonical(str(term.datatype)) if term.datatype is not None else _STRING
     if getattr(term, "ill_typed", False) or not _well_typed(term):
         return _Shape(_UNKNOWN, example=f"the ill-typed literal {term.n3()}")
+    if datatype == _INTEGER and not -(2**63) <= int(str(term).strip()) <= 2**63 - 1:
+        # ArangoDB holds integers as int64; beyond that a double, inexact.
+        return _Shape(_UNKNOWN, example=f"{term.n3()}, beyond the integers AQL holds exactly")
     if datatype in (_DOUBLE, _FLOAT) and not _finite(str(term)):
         return _Shape(_UNKNOWN, example=f"{term.n3()}, which AQL cannot hold (INF, NaN, out of range)")
     if datatype == _DECIMAL and not _double_exact(str(term)):
@@ -773,11 +713,9 @@ def _well_typed(term: Literal) -> bool:
     return (low is None or value >= low) and (high is None or value <= high)
 
 
-def _arithmetic_result(combo: tuple[_Shape, ...], *, additive: bool) -> frozenset[_Shape]:
-    """The kind of ``a op b op …`` for one kind per operand (see
-    :meth:`_Walker._arithmetic`)."""
-    if all(s.kind == _LITERAL and s.datatype == _INTEGER for s in combo):
-        return _computed(_INTEGER, "integer arithmetic on constants")
+def _stored_number_result(combo: tuple[_Shape, ...]) -> frozenset[_Shape]:
+    """The kind of ``a ± b ± …`` for one kind per operand (see
+    :meth:`_Walker._stored_number_sum`)."""
 
     def untyped(shape: _Shape) -> bool:
         return shape.kind in (_STORED_ANY, _STORED_NUMBER) or (
@@ -785,11 +723,7 @@ def _arithmetic_result(combo: tuple[_Shape, ...], *, additive: bool) -> frozense
         )
 
     stored = [s for s in combo if untyped(s)]
-    if (
-        additive
-        and len(stored) == 1
-        and all(untyped(s) or (s.kind == _LITERAL and s.datatype == _INTEGER) for s in combo)
-    ):
+    if len(stored) == 1 and all(untyped(s) or (s.kind == _LITERAL and s.datatype == _INTEGER) for s in combo):
         return frozenset({_Shape(_STORED_NUMBER, example="+ or - on a stored number")})
     return _unknown("arithmetic, computed in AQL as a double")
 
@@ -813,6 +747,13 @@ def _double_exact(lexical: str) -> bool:
         return False
 
 
+def _as_list(value: Any) -> list[Any]:
+    """A node value that is one expression or a list of them, as a list."""
+    if value is None:
+        return []
+    return list(value) if isinstance(value, list) else [value]
+
+
 def _get(node: Any, key: str, default: Any = None) -> Any:
     """*node*'s *key*, or *default*. rdflib's ``CompValue.get(key)`` returns
     the key's own name when it is missing, so it cannot be used for this."""
@@ -820,19 +761,6 @@ def _get(node: Any, key: str, default: Any = None) -> Any:
         return node[key] if key in node else default
     except TypeError:
         return default
-
-
-def _string_typed(shape: _Shape) -> bool:
-    """Whether a value of *shape* is known to be a string literal, the
-    argument SPARQL's string functions accept."""
-    return shape.kind in (_LITERAL, _STORED, _COPY) and shape.datatype in (_STRING, _LANG_STRING)
-
-
-def _inexact_text(shape: _Shape) -> bool:
-    """Whether STR of a value of *shape* can differ from AQL's TO_STRING."""
-    if shape.kind in (_LITERAL, _STORED, _COPY):
-        return shape.datatype in (_DECIMAL, _DOUBLE, _FLOAT, _MIXED)
-    return shape.kind == _STORED_NUMBER
 
 
 def _can_be_numeric(shape: _Shape) -> bool:
@@ -950,9 +878,9 @@ def _safe(a: _Shape, b: _Shape) -> bool:
             if other.datatype == _STRING:
                 # A computed string is rendered by its text as the stored one
                 # is; a constant the user wrote as a literal is no IRI.
-                if other.text is None:
-                    return not other.iri_text
-                return not looks_like_iri(other.text)
+                # A constant the user wrote as a literal is no IRI (only
+                # constants reach here: a computed string is of unknown term).
+                return other.text is not None and not looks_like_iri(other.text)
             return other.datatype in (_INTEGER, _BOOLEAN)
         return False
     if pair == {_LITERAL, _STORED}:

@@ -8,8 +8,10 @@ SPARQL joins compare RDF terms: ``30`` and ``30.0`` are different terms,
 ``"A"@en`` is not ``"A"``, and the string ``"http://ex.org/a"`` is not the IRI
 ``<http://ex.org/a>``. The translator compares AQL values, which lose those
 differences, so such a join is refused (``translate/term_joins.py``). Each
-refused case records the subjects of pyoxigraph's answer, which comparing AQL
-values would not give.
+refused case records the subjects of pyoxigraph's answer. For most of them
+comparing AQL values gives a different answer on this data; a few
+(``avg_joined``, ``double_avg_to_decimal``, ``type_value``) are refused because
+the term cannot be decided, though on these facts AQL happens to agree.
 """
 
 from __future__ import annotations
@@ -205,22 +207,19 @@ REFUSED = [
     # Arithmetic on a declared double: x/0 and overflow are INF in SPARQL but
     # null in AQL, which then joins every row; so any is of unknown term.
     pytest.param(
-        "SELECT ?s WHERE { ?s :rating ?d BIND(?d + 0 AS ?y) ?t :rating ?y }",
-        ["a", "d"],
-        id="double_bind_to_double",
-    ),
-    # LCASE of a value of no declared range: an error in SPARQL on a number.
-    pytest.param(
-        "SELECT ?s ?k WHERE { ?s :name ?n BIND(LCASE(?n) AS ?k) ?t :name ?k }",
+        "SELECT ?s WHERE { ?s :rating ?d BIND(?d / 0 AS ?y) ?t :rating ?y }",
         [],
-        id="string_function_on_an_untyped_value",
+        id="double_by_zero",
     ),
-    # Integer arithmetic on a declared integer is exact in AQL only below 2^53.
+    # LCASE of a number is an error in SPARQL, so ?k is unbound and joins every
+    # name; AQL computes "30", which joins none.
     pytest.param(
-        "SELECT ?s ?y WHERE { { SELECT ?s (?x + 10 AS ?y) WHERE { ?s :age ?x } } ?t :age ?y }",
-        ["a", "c", "d"],
-        id="integer_subselect_column",
+        "SELECT ?s WHERE { ?s :age ?v BIND(LCASE(?v) AS ?k) ?t :name ?k }",
+        [k for k in "abcd" for _ in range(4)],
+        id="string_function_on_a_number",
     ),
+    # Integer division is an xsd:decimal: 40/2 is 20.0, not c's age 20.
+    pytest.param("SELECT ?s WHERE { BIND(40/2 AS ?y) ?s :age ?y }", [], id="integer_division"),
     # Second review of #245. Each was answered at b2a74c5, wrongly.
     # An inverse path's subject is the property's value: a's age 30 is not 30.0.
     pytest.param("SELECT ?s ?v WHERE { ?v ^:age ?s VALUES ?v { 30.0 } }", [], id="inverse_path_subject"),

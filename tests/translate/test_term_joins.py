@@ -61,16 +61,6 @@ def _translate(where: str) -> None:
         pytest.param(
             "SELECT ?g WHERE { GRAPH ?g { ?s :name ?n } VALUES ?g { <http://ex.org/g> } }", id="graph_iri"
         ),
-        # 1/0 is an error in every solution: no value to join.
-        pytest.param(
-            'SELECT ?s ?x WHERE { { SELECT ?s (IF(?n = "A", ?s, 1/0) AS ?x) WHERE { ?s :name ?n } } ?x :knows ?y }',
-            id="error_branch_is_no_value",
-        ),
-        # A string function on a declared xsd:string is a plain string.
-        pytest.param(
-            "SELECT ?s WHERE { ?s :code ?n BIND(UCASE(?n) AS ?u) ?t :code ?u }",
-            id="ucase_of_a_declared_string",
-        ),
         pytest.param(
             "SELECT ?s ?c WHERE { { SELECT (COUNT(?k) AS ?c) WHERE { ?p :knows ?k } } ?s :homepage ?c }",
             id="count_joined",
@@ -381,6 +371,46 @@ def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> Non
             "?y",
             id="cast_to_a_derived_integer",
         ),
+        # Fourth check of #245: computed values beyond copies, constants,
+        # COALESCE, identity casts and bind03's + / - are of unknown term.
+        # An IF whose condition can error and whose else-branch is a value:
+        # SPARQL leaves ?x unbound where AQL picks the else-branch.
+        pytest.param(
+            "SELECT ?s WHERE { ?s :name ?n BIND(IF(?n > 1, 1, 2) AS ?x) ?t :age ?x }",
+            "?x",
+            id="if_is_unknown",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?s :code ?n BIND(UCASE(?n) AS ?u) ?t :code ?u }", "?u", id="ucase_of_a_string"
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { BIND(4/2 AS ?x) ?s :age ?x }", "?x", id="integer_division_is_a_decimal"
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { BIND(9007199254740992 + 1 AS ?x) ?s :age ?x }",
+            "?x",
+            id="constant_sum_past_2_53",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?s :age ?x VALUES ?x { 100000000000000000001 } }",
+            "?x",
+            id="integer_beyond_int64",
+        ),
+        pytest.param(
+            'SELECT ?s WHERE { ?s :code ?n BIND(CONCAT("http://ex.org/", ?n) AS ?x) ?t :homepage ?x }',
+            "?x",
+            id="concat_to_an_untyped_iri",
+        ),
+        pytest.param(
+            'SELECT ?s WHERE { BIND(STRDT("2", <http://www.w3.org/2001/XMLSchema#integer>) AS ?x) ?s :age ?x }',
+            "?x",
+            id="strdt",
+        ),
+        pytest.param("SELECT ?s WHERE { ?s :age ?a BIND(?a > 10 AS ?b) ?t :age ?b }", "?b", id="comparison"),
+        # Two stored values of no declared range: their sum is not one of them.
+        pytest.param(
+            "SELECT ?z WHERE { ?s ?p ?o BIND(?o + ?o AS ?z) ?t ?q ?z }", "?z", id="sum_of_two_untyped"
+        ),
     ],
 )
 def test_a_join_on_terms_its_aql_value_cannot_tell_apart_is_refused(where: str, named: str) -> None:
@@ -442,8 +472,6 @@ _PLAIN_TTL = """
         pytest.param(
             'SELECT ?s WHERE { ?s ?p ?o VALUES ?o { "plain" } }', id="variable_predicate_plain_string"
         ),
-        # W3C bind03: ?o may be an IRI, but ``?o + 1`` on an IRI is an error,
-        # not a value; on a stored number it keeps the stored type.
         # W3C bindings/values2: :name declares no range, so its value is
         # rendered by its text, and an IRI of the IRI shape is that IRI.
         pytest.param(
@@ -464,3 +492,16 @@ def test_w3c_bind03_is_answered_on_values_of_no_declared_range() -> None:
         _PREFIX + "SELECT ?z ?s1 { ?s ?p ?o . BIND(?o+1 AS ?z) ?s1 ?p1 ?z }",
         resolver=SchemaResolver.from_turtle(ttl),
     )
+
+
+def test_a_missing_node_key_reads_as_absent() -> None:
+    # rdflib's CompValue.get(key) returns the key's own name when the key is
+    # missing; the check reads node keys through _get, which does not.
+    from rdflib.plugins.sparql.parserutils import CompValue
+
+    from arango_sparql.translate.term_joins import _get
+
+    node = CompValue("Builtin_ABS", arg=1)
+    assert node.get("expr") == "expr"
+    assert _get(node, "expr") is None
+    assert _get(node, "arg") == 1
