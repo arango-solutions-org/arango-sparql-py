@@ -116,3 +116,43 @@ def test_a_lookup_in_an_unindexed_collection_is_warned_about() -> None:
     )
     warned = {w["iri"] for w in result.schema_warnings if w["code"] == "W_SCHEMA_URI_INDEX_MISSING"}
     assert warned == {"Employee"}
+
+
+_KNOWS = ':knows a owl:ObjectProperty ; phys:edgeCollectionName "knows" ; rdfs:domain :Person .\n'
+
+
+def _knows_aql(query: str) -> str:
+    return translate(
+        "PREFIX : <http://ex.org/>\n" + query, resolver=SchemaResolver.from_turtle(_TTL + _KNOWS)
+    ).aql
+
+
+def test_a_path_into_the_subject_keeps_one_row_per_iri() -> None:
+    # #242: kept per copy, a path answered once per copy its walks ended at.
+    # Each shape's step next to ?s is an edge into it.
+    for path in (":knows+ ?s", ":knows* ?s", ":knows/:knows ?s", "(:knows|:knows/:knows) ?s"):
+        assert "LET repeated" in _knows_aql(f"SELECT ?x ?s WHERE {{ ?s a :Agent . ?x {path} }}"), path
+    assert "LET repeated" in _knows_aql("SELECT ?x ?s WHERE { ?s a :Agent . ?s ^(:knows/:knows) ?x }")
+
+
+def test_a_path_into_the_subject_walks_back_from_every_member_copy() -> None:
+    # :knows declares no range: the one-hop arm walks back from the row's
+    # copies in the members (Org, Person), which the union has just read.
+    aql = _knows_aql("SELECT ?x ?s WHERE { ?s a :Agent . ?x :knows+ ?s }")
+    walk = aql[aql.index("UNION_DISTINCT(", aql.index("FILTER LENGTH(MINUS(")) :]
+    start = walk[: walk.index(" IN INBOUND ")]
+    assert "@@c" in start and "_Org" in start and "_Person" in start
+
+
+def test_a_path_out_of_the_subject_keeps_every_copy() -> None:
+    # Each copy's row walks from its own document: its edges are its own.
+    # ``^:knows/:knows*`` meets ?s by ``^:knows`` where ``:knows*`` is empty.
+    patterns = (
+        "?s :knows+ ?x",
+        "?x :knows/^:knows ?s",
+        "?x (^:knows)+ ?s",
+        "?x !:knows ?s",
+        "?x ^:knows/:knows* ?s",
+    )
+    for pattern in patterns:
+        assert "repeated" not in _knows_aql(f"SELECT ?x ?s WHERE {{ ?s a :Agent . {pattern} }}"), pattern
