@@ -389,6 +389,8 @@ EXPECTED_LIVE_PASSES: frozenset[str] = frozenset(
         "property-path/pp31",
         "property-path/pp32",
         "property-path/pp33",
+        # The zero-length arm ranges over every node, literals included (#243).
+        "property-path/pp16",
         # SELECT * omits SequencePath _path_* intermediates (pp01/03/09/11).
         "property-path/pp01",
         "property-path/pp03",

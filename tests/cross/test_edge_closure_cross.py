@@ -28,7 +28,14 @@ import pytest
 
 from arango_sparql.errors import PATH_DEPTH_EXCEEDED_CODE
 from arango_sparql.translate import paths
-from tests.cross.test_multi_document_iri_cross import EX, PREFIXES, Store, oracle_rows, translate_case
+from tests.cross.test_multi_document_iri_cross import (
+    EX,
+    PREFIXES,
+    Store,
+    oracle_rows,
+    rdflib_rows,
+    translate_case,
+)
 from tests.helpers.aql_interp import AqlFailCalled, run_aql_subset
 from tests.helpers.oxi import assert_bindings_equal, drop_null_bindings
 
@@ -83,7 +90,9 @@ def graph_store(
         ],
     }
     visible = {n for n in names if not tenant_id or tenant_of[n] == tenant_id}
-    triples = [f':{n} :label "L{n}" .' for n in names if n in visible]
+    # A ``Node`` document is a ``:Node``: the mapping's class membership is
+    # part of the graph (``?s a :Node`` answers it), so ``:Node`` is a node.
+    triples = [f':{n} a :Node ; :label "L{n}" .' for n in names if n in visible]
     for a, b in links:
         if a in visible and b in visible:
             triples.append(f":{a} :next :{b} .")
@@ -133,17 +142,12 @@ TENANT = graph_store(
     tenant_id="T1",
 )
 
-#: Queries over the nodes ``n0`` and ``n3`` every graph above has.
-#:
-#: Two zero-length answers of ``*`` are left out, as the zero-length arm gives
-#: them the same way with or without the walk: pyoxigraph pairs every literal
-#: in the data with itself for ``?s :next* ?o`` (the arm ranges over
-#: documents, hence ``isIRI``), and answers nothing for ``:x :next* ?o`` when
-#: ``:x`` is in no triple, where the arm, as SPARQL 1.1 §18.4 reads, answers
-#: ``:x``.
+#: Queries over the nodes ``n0`` and ``n3`` every graph above has. ``*``
+#: pairs every node of the graph with itself, literals and ``:Node`` included
+#: (``star_free``; ``tests/cross/test_zero_length_path_cross.py``, #243).
 QUERIES: dict[str, str] = {
     "plus_free": "SELECT ?s ?o WHERE { ?s :next+ ?o }",
-    "star_free": "SELECT ?s ?o WHERE { ?s :next* ?o FILTER(isIRI(?s)) }",
+    "star_free": "SELECT ?s ?o WHERE { ?s :next* ?o }",
     "plus_from_constant": "SELECT ?o WHERE { :n0 :next+ ?o }",
     "star_from_constant": "SELECT ?o WHERE { :n0 :next* ?o }",
     "plus_to_constant": "SELECT ?s WHERE { ?s :next+ :n3 }",
@@ -163,10 +167,24 @@ QUERIES: dict[str, str] = {
     "object_bound_to_values": "SELECT ?s ?o WHERE { VALUES ?o { :n0 :n3 } ?s :next+ ?o }",
     "filtered": "SELECT ?o WHERE { ?s :next+ ?o FILTER(?s = :n0) }",
     "count": "SELECT (COUNT(*) AS ?c) WHERE { ?s :next+ ?o }",
-    "distinct_ends": "SELECT DISTINCT ?o WHERE { ?s :next* ?o FILTER(isIRI(?o)) }",
+    "distinct_ends": "SELECT DISTINCT ?o WHERE { ?s :next* ?o }",
     "optional": "SELECT ?s ?o WHERE { ?s :label ?l OPTIONAL { ?s :next+ ?o } }",
     "zero_length_to_unknown": "SELECT ?s WHERE { ?s :next* :nowhere }",
+    "zero_length_from_unknown": "SELECT ?o WHERE { :nowhere :next* ?o }",
 }
+#: A zero-length path from a term the graph does not hold answers that term
+#: (SPARQL 1.1 §18.4: ``ALP(x, p)`` contains ``x``, and ``?s p* :x`` is the
+#: inverse path from ``:x``). pyoxigraph answers nothing there, so rdflib,
+#: which follows §18.4, is the oracle for these.
+RDFLIB_QUERIES = frozenset({QUERIES["zero_length_to_unknown"], QUERIES["zero_length_from_unknown"]})
+
+
+def expected_rows(store: Store, query: str) -> list[dict[str, Any]]:
+    """The oracle's answer: rdflib for :data:`RDFLIB_QUERIES`, pyoxigraph
+    otherwise (shared with the live test)."""
+    return rdflib_rows(store, query) if query in RDFLIB_QUERIES else oracle_rows(store, query)
+
+
 #: An end the query already holds as a document, with the start free: the
 #: one-hop arm walks back from it, so these keep the arms (``paths.
 #: _walked_back_from_document``); and ``:x (^:p)*``, which the arms walk
@@ -253,7 +271,7 @@ def named_graph_store(*, lax: bool) -> Store:
             for a, b in links
         ]
         body = "\n".join(
-            [*(f':{n} :label "L{n}" .' for n in names), *(f":{a} :next :{b} ." for a, b in links)]
+            [*(f':{n} a :Node ; :label "L{n}" .' for n in names), *(f":{a} :next :{b} ." for a, b in links)]
         )
         blocks.append(body if graph is None else f"<{graph}> {{\n{body}\n}}")
     return Store(
@@ -297,7 +315,7 @@ def run(store: Store, query: str) -> list[dict[str, Any]]:
 
 @pytest.mark.parametrize("store, query", [*_cases(), *GRAPH_CASES])
 def test_the_walk_agrees_with_pyoxigraph(store: Store, query: str) -> None:
-    assert_bindings_equal(oracle_rows(store, query), run(store, query))
+    assert_bindings_equal(expected_rows(store, query), run(store, query))
 
 
 @pytest.mark.parametrize("store, query", [*_cases(), *GRAPH_CASES])

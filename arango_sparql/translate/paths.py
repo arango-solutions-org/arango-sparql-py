@@ -71,6 +71,7 @@ from rdflib.paths import (
 
 from ..errors import PATH_DEPTH_EXCEEDED_CODE, UnsupportedSparqlError
 from .builder import indent_aql, subject_ref
+from .graph_nodes import WHAT, emit_graph_nodes, graph_var_in_scope, node_list
 
 if TYPE_CHECKING:
     from .visitor import AlgebraVisitor
@@ -344,9 +345,9 @@ def _emit_mul_path(
     # Small named factories rather than lambdas-with-defaults: mypy
     # cannot infer a lambda whose extra parameters exist only to bind
     # loop state, and the factory spells out the closure explicitly.
-    def _zero_hop_driver(s: Any, o: Any) -> Callable[[AlgebraVisitor], None]:
+    def _zero_hop_driver(s: Any, o: Any, check_only: bool = False) -> Callable[[AlgebraVisitor], None]:
         def drive(v: AlgebraVisitor) -> None:
-            _emit_zero_hop_path(v, s, o)
+            _emit_zero_hop_path(v, s, o, check_only=check_only)
 
         return drive
 
@@ -356,10 +357,10 @@ def _emit_mul_path(
 
         return drive
 
-    def _arm_drivers(end: Any) -> list[Callable[[AlgebraVisitor], None]]:
+    def _arm_drivers(end: Any, *, check_only: bool = False) -> list[Callable[[AlgebraVisitor], None]]:
         drivers: list[Callable[[AlgebraVisitor], None]] = []
         if min_len == 0:
-            drivers.append(_zero_hop_driver(subject, end))
+            drivers.append(_zero_hop_driver(subject, end, check_only))
         for length in range(max(1, min_len), max_len + 1):
             drivers.append(_expanded_arm_driver(subject, _repeat_inner_path(inner, length), end))
         return drivers
@@ -370,6 +371,14 @@ def _emit_mul_path(
     # sigils: ``:p+/:q`` hands its ``_path_<n>`` object to ``:q``.
     endpoints = frozenset(str(term) for term in (subject, obj) if isinstance(term, Variable))
     arm_drivers = _arm_drivers(obj)
+
+    if isinstance(subject, Literal) and min_len == 0 and _starts_forward(inner):
+        # No triple has a literal subject (RDF 1.1 Concepts §3.1), so no step
+        # of the path leaves one: ``"L" :p* ?o`` is its zero-length arm alone,
+        # ``"L"`` (SPARQL 1.1 §18.4: ALP("L", :p) contains "L"). ``"L" :p+``
+        # keeps the arms, which refuse a literal subject.
+        arm_drivers[0](visitor)
+        return
 
     if mod == "?":
         if len(arm_drivers) == 1:
@@ -409,7 +418,7 @@ def _emit_mul_path(
     end = visitor._fresh_path_var()
     _emit_union_of_arms(
         visitor,
-        _arm_drivers(end),
+        _arm_drivers(end, check_only=True),
         distinct=True,
         existence_collapse=True,
         keep_vars=endpoints | {str(end)},
@@ -419,6 +428,16 @@ def _emit_mul_path(
         arm_drivers[0](visitor)
         return
     _emit_union_of_arms(visitor, arm_drivers, distinct=True, existence_collapse=True, keep_vars=endpoints)
+
+
+def _starts_forward(path: Any) -> bool:
+    """Whether the first step of *path* follows a predicate forwards, from the
+    path's subject (``:p``, ``:p/:q``), rather than backwards (``^:p``)."""
+    if isinstance(path, URIRef):
+        return True
+    if isinstance(path, SequencePath):
+        return _starts_forward(path.args[0])
+    return False
 
 
 def _is_unbound_variable(visitor: AlgebraVisitor, term: Any, subject: Any) -> bool:
@@ -812,45 +831,123 @@ def _emit_zero_hop_path(
     visitor: AlgebraVisitor,
     subject: Any,
     obj: Any,
+    *,
+    check_only: bool = False,
 ) -> None:
-    """Identity arm for ``:p*`` / ``:p?`` — bind ``?o`` to the same term as ``?s``.
+    """Identity arm for ``:p*`` / ``:p?``: bind both ends to one term.
 
-    SPARQL 1.1 §18.5 (ZeroLengthPath): a zero-length path from a term
-    matches that term, whether or not a document stores it. So a constant
-    subject is the IRI itself, and a subject already bound to a *value* —
-    an earlier triple's object, a sub-select column, a ``VALUES`` row — is
-    that value. Only a subject with no binding at all needs a document to
-    range over.
+    SPARQL 1.1 §18.4 (#243), end by end:
+
+    * A term at either end is in the answer whether or not the graph holds
+      it: ``eval(Path(X:term, ZeroOrMorePath(p), ?y))`` is ``ALP(X, p)``,
+      which contains X, and ``eval(Path(?x, ZeroOrMorePath(p), y:term))`` is
+      the inverse path from y, which contains y. So a constant (an IRI or a
+      literal) or a variable already bound to a value (an earlier triple's
+      object, a sub-select column, a ``VALUES`` row, a document) is the
+      term, and the other end is bound to it, or compared with it when it
+      is bound too. A free subject takes the object's term (``?s :p* :x``
+      answers ``:x``); it used to scan the default collection for it, and
+      answered nothing for a term no document there holds.
+    * Two free ends (``?s :p* ?o``, ``?s :p* ?s``) range over ``nodes(G)``:
+      every subject and object of the graph, literals included
+      (:mod:`.graph_nodes`), not the default collection's documents.
+    * An end an earlier OPTIONAL can leave unbound is its term where bound,
+      and where it is not, the other end's term, or every node when both
+      are unbound (§18.3: an unbound variable joins any value).
+
+    *check_only* is the arm of the depth check's walk (:func:`_emit_mul_path`),
+    which reads no answer from it: there a free subject is opened as before,
+    from the default collection, rather than listing every node. Not where
+    that collection is not the mapping's (strict subject resolution, a
+    triple store): there it was refused or read a collection the database
+    need not have, and every node is listed instead.
     """
-    if isinstance(subject, URIRef):
-        uri_expr = visitor.builder.bind(str(subject), hint="uri")
-    elif (
-        isinstance(subject, Variable)
-        and str(subject) not in visitor.state.var_to_doc_alias
-        and str(subject) in visitor.state.var_to_expr
+    builder = visitor.builder
+    resolver = visitor.resolver
+    if (
+        check_only
+        and _is_unbound_variable(visitor, subject, None)
+        and not resolver.strict_subject_resolution
+        and resolver.triple_store_class() is None
     ):
-        uri_expr = visitor.state.var_to_expr[str(subject)]
-    else:
         uri_expr = subject_ref(visitor._ensure_subject_alias(subject))
-    if not visitor.builder.has_for_clause():
-        # The arm reads no collection (a UNION arm is its own subquery);
-        # give its FILTER/RETURN a scope, as an empty BGP does (``visit_BGP``).
-        visitor.builder.for_inline(visitor.builder.fresh_alias(prefix="empty"), "[1]")
-    if isinstance(obj, Variable):
-        o_name = str(obj)
-        existing = visitor.state.var_to_expr.get(o_name)
-        if existing is None:
-            visitor.state.var_to_expr[o_name] = uri_expr
-        elif existing != uri_expr:
-            visitor.builder.filter_raw(f"{uri_expr} == {existing}")
+        _bind_zero_hop_end(visitor, obj, uri_expr)
         return
-    if isinstance(obj, URIRef):
-        bind = visitor.builder.bind(str(obj), hint="uri")
-        visitor.builder.filter_eq(uri_expr, bind)
+    ends = [(term, _zero_hop_value(visitor, term)) for term in (subject, obj)]
+    known = [(term, value) for term, value in ends if value is not None]
+    if not known:
+        node = emit_graph_nodes(visitor)
+        for term, _value in ends:
+            _bind_zero_hop_end(visitor, term, node)
         return
-    raise UnsupportedSparqlError(
-        f"zero-hop property path object term type {type(obj).__name__!r} is not supported"
-    )
+    maybe_unbound = visitor.state.maybe_unbound
+    certain = [
+        value for term, value in known if not (isinstance(term, Variable) and str(term) in maybe_unbound)
+    ]
+    if len(known) == 2:
+        (_s, s_value), (_o, o_value) = known
+        if s_value != o_value:
+            # Equal where both are bound; an unbound one joins the other.
+            nulls = [
+                f"{value} == null"
+                for term, value in known
+                if isinstance(term, Variable) and str(term) in maybe_unbound
+            ]
+            builder.filter_raw(" || ".join([*nulls, f"{s_value} == {o_value}"]))
+    if certain:
+        value = certain[0]
+        if not builder.has_for_clause():
+            # The arm reads no collection (a UNION arm is its own subquery);
+            # give its FILTER/RETURN a scope, as an empty BGP does (``visit_BGP``).
+            builder.for_inline(builder.fresh_alias(prefix="empty"), "[1]")
+    else:
+        # Every known end can be unbound: where all are, every node.
+        if graph_var_in_scope(visitor):
+            raise UnsupportedSparqlError(
+                f"{WHAT} is not supported inside GRAPH ?{visitor.state.graph_scope[-1]} for an end "
+                f"an OPTIONAL can leave unbound"
+            )
+        unbound = " && ".join(f"{v} == null" for _term, v in known)
+        either = known[0][1] if len(known) == 1 else f"NOT_NULL({known[0][1]}, {known[1][1]})"
+        value = builder.fresh_alias(prefix="n")
+        builder.for_inline(value, f"({unbound} ? {node_list(visitor)} : [{either}])")
+    for term, _value in ends:
+        _bind_zero_hop_end(visitor, term, value)
+
+
+def _zero_hop_value(visitor: AlgebraVisitor, term: Any) -> str | None:
+    """The term at one end of a zero-length path, or ``None`` for a variable
+    nothing has bound."""
+    if isinstance(term, URIRef):
+        return visitor.builder.bind(str(term), hint="uri")
+    if isinstance(term, Literal):
+        # Local import: :mod:`visitor` imports this module.
+        from .visitor import _term_to_python
+
+        return visitor.builder.bind(_term_to_python(term), hint="term")
+    if isinstance(term, Variable):
+        name = str(term)
+        alias = visitor.state.var_to_doc_alias.get(name)
+        if alias is not None:
+            return subject_ref(alias)
+        return visitor.state.var_to_expr.get(name)
+    raise UnsupportedSparqlError(f"zero-hop property path term type {type(term).__name__!r} is not supported")
+
+
+def _bind_zero_hop_end(visitor: AlgebraVisitor, term: Any, value: str) -> None:
+    """Bind one end of a zero-length path to *value*: a free variable takes
+    it, a variable an OPTIONAL can leave unbound takes it where unbound (the
+    caller has joined it), a bound one or a constant already equals it."""
+    if not isinstance(term, Variable):
+        return
+    name = str(term)
+    state = visitor.state
+    existing = state.var_to_expr.get(name)
+    if existing is None:
+        state.var_to_expr[name] = value
+    elif name in state.maybe_unbound and existing != value:
+        state.var_to_expr[name] = f"NOT_NULL({existing}, {value})"
+        state.maybe_unbound.discard(name)
 
 
 def _emit_expanded_path_arm(

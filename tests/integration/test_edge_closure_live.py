@@ -29,8 +29,9 @@ from tests.cross.test_edge_closure_cross import (
     LOOPS,
     TENANT,
     _cases,
+    expected_rows,
 )
-from tests.cross.test_multi_document_iri_cross import EX, Store, oracle_rows, translate_case
+from tests.cross.test_multi_document_iri_cross import EX, Store, translate_case
 from tests.helpers.oxi import assert_bindings_equal, drop_null_bindings
 from tests.integration.conftest import (
     DEFAULT_ARANGO_PASSWORD,
@@ -99,7 +100,7 @@ def run(db: Any, store: Store, query: str, **overrides: Any) -> list[Any]:
 @pytest.mark.parametrize("store, query", [*_cases(), *GRAPH_CASES])
 def test_the_walk_agrees_with_pyoxigraph(db: Any, store: Store, query: str) -> None:
     actual = [drop_null_bindings(r) for r in run(db, store, query)]
-    assert_bindings_equal(oracle_rows(store, query), actual)
+    assert_bindings_equal(expected_rows(store, query), actual)
 
 
 @pytest.mark.parametrize(

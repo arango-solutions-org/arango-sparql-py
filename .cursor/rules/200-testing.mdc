@@ -33,6 +33,17 @@ globs:
 - Helpers live in `tests/helpers/oxi.py` (loader + binding-equality
   comparator). Do not call `pyoxigraph` directly from individual test
   files.
+- **Exceptions: `rdflib` is the oracle where pyoxigraph departs from
+  SPARQL 1.1 and rdflib does not**, through `rdflib_rows` in
+  `tests/cross/test_multi_document_iri_cross.py`, case by case and never
+  for a whole file: a sub-SELECT inside `GRAPH ?g`, which §18.6 evaluates
+  once per named graph (`tests/cross/test_named_graph_scope_cross.py`);
+  and a zero-length path from or to a term the graph does not hold
+  (`:x :p* ?o`, `?s :p* :x`), which §18.4 answers with that term and
+  pyoxigraph answers with nothing (#243,
+  `tests/cross/test_zero_length_path_cross.py`). Each such case is checked
+  to disagree with pyoxigraph, so the exception covers only the cases it
+  is needed for.
 - The in-memory AQL interpreter (`tests/helpers/aql_interp.py`) used by
   `tests/cross/` must evaluate AQL **as ArangoDB 3.12 does, never as
   SPARQL would**. Where they differ, measure the behaviour on a live

@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
+import rdflib
 
 from arango_sparql.api import translate
 from arango_sparql.translate.resolver import SchemaResolver
@@ -1675,6 +1676,25 @@ def oracle_rows(store: Store, query: str) -> list[dict[str, Any]]:
         oracle, "PREFIX : <http://ex.org/>\n" + query, union_default_graph=store.union_default_graph
     )
     return [normalize_oxi_row(r) for r in rows]
+
+
+def rdflib_rows(store: Store, query: str) -> list[dict[str, Any]]:
+    """rdflib's answer on the case's facts (shared with the live tests).
+
+    The oracle where pyoxigraph departs from SPARQL 1.1 and rdflib does not:
+    a sub-SELECT inside ``GRAPH ?g``, which §18.6 evaluates once per named
+    graph (``test_named_graph_scope_cross.py``), and a zero-length path from
+    a term the graph does not hold, which §18.4 answers with that term
+    (``test_zero_length_path_cross.py``, #243)."""
+    dataset = rdflib.Dataset(default_union=store.union_default_graph)
+    dataset.parse(data=PREFIXES + store.data, format="trig")
+    rows = []
+    for row in dataset.query("PREFIX : <http://ex.org/>\n" + query):
+        values = row.asdict()  # type: ignore[union-attr]
+        rows.append(
+            {str(k): v.toPython() if isinstance(v, rdflib.Literal) else str(v) for k, v in values.items()}
+        )
+    return rows
 
 
 @pytest.mark.parametrize("store, query", case_params(interpreter=True))

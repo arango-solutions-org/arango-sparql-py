@@ -1284,6 +1284,38 @@ class SchemaResolver(AdvisoryLog):
             self._class_cache.update(cache)
         return tuple(sorted(collections)), tuple(tables[k] for k in sorted(tables))
 
+    def class_memberships(self) -> tuple[tuple[ResolvedClass, tuple[str, ...]], ...]:
+        """Every concrete class (not a ``UNION`` supertype), with the class
+        IRIs its members belong to: its own, and each supertype's that has it
+        as a member (``?s a :Super`` reads it, plan D9). In IRI order.
+
+        The zero-length path between two free variables ranges over every
+        node of the graph (:mod:`.graph_nodes`, #243), and class membership
+        is a triple of it: ``?s a :C`` answers it. Classes that do not
+        resolve, or have no collection, are left out. Resolved quietly, as
+        :meth:`triple_store_class` surveys the classes.
+        """
+        classes = sorted(
+            (c for c in self.ontology.subjects(RDF.type, OWL.Class) if isinstance(c, URIRef)), key=str
+        )
+        implied: dict[str, list[str]] = {}
+        concrete: dict[str, ResolvedClass] = {}
+        with self._quietly():
+            for cls in classes:
+                try:
+                    resolved = self.resolve_class(cls)
+                    members = self.supertype_members(cls) if resolved.style == "UNION" else (resolved,)
+                except SchemaResolutionError:
+                    continue
+                for member in members:
+                    if not member.collection:
+                        continue
+                    concrete.setdefault(member.iri, member)
+                    implied.setdefault(member.iri, [member.iri])
+                    if str(cls) not in implied[member.iri]:
+                        implied[member.iri].append(str(cls))
+        return tuple((concrete[iri], tuple(implied[iri])) for iri in sorted(concrete))
+
     def edge_properties(self) -> tuple[ResolvedProperty, ...]:
         """Return edge-backed object properties in deterministic IRI order.
 
