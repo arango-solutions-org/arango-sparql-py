@@ -41,24 +41,26 @@ variable, records what kind of term each binder gives it:
   the value of its nearest double (AQL holds ``2.50000000000000001`` as 2.5);
 * a computed value (a ``BIND``, a sub-select column, an aggregate), typed
   only where the emitted AQL provably computes the SPARQL value: a copy of a
-  variable, a constant, ``COALESCE`` of those, ``COUNT``, an identity cast to
-  a non-derived type, and (by the decision above) ``+`` / ``-`` of one value
-  of no declared range with integer constants (W3C ``bind03``). A ``BIND``
-  copy, ``MIN`` / ``MAX`` / ``SAMPLE`` or ``GROUP BY`` key of a stored literal
-  is a copy of it, which joins the property it came from unless that
-  property is language-tagged. A division by the constant zero on integers
-  and decimals is an error, so no value. ``IF`` is typed when its condition
+  variable, a constant (``-1`` included), ``COALESCE`` of those, ``MIN``,
+  ``MAX``, ``SAMPLE`` and a ``GROUP BY`` key (copies), ``COUNT``, and (by
+  the decision above) ``+`` / ``-`` of one value of no declared range with
+  integer constants (W3C ``bind03``). ``IF`` is typed when its condition
   cannot error (``BOUND``, ``EXISTS``), or when its else-branch is an error
-  and its condition an ``=`` / ``!=`` AQL compares exactly (#226's erroring
-  columns). Everything else computed (other
-  arithmetic, ``SUM``, ``AVG``, ``GROUP_CONCAT``, other ``IF``, comparisons, string
-  and date functions, ``STR``, ``STRDT``, ``DATATYPE``, other casts) is of
-  unknown term: function by function its AQL differs from SPARQL in ways a
-  join exposes (an error is a value in AQL, numbers are 64-bit doubles so
-  ``4/2`` is not the decimal 2.0 and ``2**53 + 1`` is inexact, a double's
-  INF is null, and several builtins are emitted approximately). A float
-  constant, a double that is not finite, and an integer beyond int64 are of
-  unknown term.
+  and its condition ``x = constant`` with a pair AQL compares exactly (#226's
+  erroring columns): with ``x`` unbound AQL's ``null == c`` is false where
+  SPARQL errors, and both then take the erroring branch. A copy joins
+  another value of its datatype only where AQL compares that datatype by
+  value. A division by the constant zero on integers and decimals is an
+  error, so no value. Everything else computed is of unknown term, because
+  its AQL differs from SPARQL in a way a join exposes: other arithmetic,
+  ``SUM``, ``AVG`` (64-bit doubles: ``4/2`` is not the decimal 2.0, ``2**53
+  + 1`` is inexact, a double's INF is null), casts (``TO_NUMBER(null)`` is
+  0), ``GROUP_CONCAT``, other
+  ``IF``, comparisons, and string, date and type functions (an error is a
+  value in AQL; several are emitted approximately, #255). A float constant,
+  a double that is not finite or is ``-0``, and an integer beyond int64 are
+  of unknown term. A zero-length path (``:p?``, ``:p*``) can bind its
+  variable end to its constant end.
 
 Wherever two parts of the query join on a variable and one side is a constant
 or computed value, the pair must be one whose equal AQL values are equal
@@ -219,8 +221,6 @@ class _Shape:
     """For a constant plain string, its text (a string with no ``:`` or
     ``/`` can never equal a stored identifier)."""
     example: str = ""
-    source: str | None = None
-    """For ``_STORED`` and ``_COPY``, the property whose stored values these are."""
 
     def aql_types(self) -> frozenset[str]:
         if self.kind in (_IRI, _IRI_STORED, _TYPE_STORED):
@@ -380,6 +380,18 @@ class _Walker:
     def _bgp(self, triples: Iterable[tuple[Any, Any, Any]]) -> Binders:
         out: Binders = {}
         for s, p, o in triples:
+            # A path that can match with no step binds one end to the other,
+            # so a variable end can be the constant at the other end
+            # (``{ 0 :age? ?o }`` binds ``?o`` to the integer 0).
+            if _can_be_empty(p):
+                for var, const in ((s, o), (o, s)):
+                    if isinstance(var, Variable) and isinstance(const, (URIRef, Literal)):
+                        shape = (
+                            _literal_shape(const)
+                            if isinstance(const, Literal)
+                            else _Shape(_IRI, example=const.n3())
+                        )
+                        out = _merge(out, {str(var): frozenset({shape})})
             if isinstance(s, Variable):
                 out = _merge(out, {str(s): self._subject_shapes(p)})
             if isinstance(p, Variable):
@@ -407,9 +419,7 @@ class _Walker:
                 elif ranges:
                     declared = _MIXED
                 if declared is not None:
-                    return frozenset(
-                        {_Shape(_STORED, datatype=declared, example=where, source=str(predicate))}
-                    )
+                    return frozenset({_Shape(_STORED, datatype=declared, example=where)})
             # A property with no declared range, declared or not, holds a value
             # whose term is what the results serialiser renders it as: a string
             # of the IRI shape is an IRI, another string a plain literal, an
@@ -533,21 +543,18 @@ class _Walker:
                 return self._stored_number_sum(operands, env)
             return _unknown("multiplication or division, computed in AQL as a double")
         if name in ("UnaryMinus", "UnaryPlus"):
-            return self._stored_number_sum([_get(expr, "expr")], env)
+            operand = _get(expr, "expr")
+            if isinstance(operand, Literal) and _literal_shape(operand).datatype == _INTEGER:
+                # ``-1`` parses as UnaryMinus(1): the integer constant -1.
+                return frozenset({_literal_shape(operand)})
+            return self._stored_number_sum([operand], env)
         if name == "Function":
             iri = str(_get(expr, "iri"))
             if not iri.startswith(str(XSD)):
                 return _unknown(f"the function <{iri}>(...)")
-            shapes: frozenset[_Shape] = frozenset()
-            for arg in _as_list(_get(expr, "expr")):
-                shapes |= self.expression_shapes(arg, env)
-            if (
-                iri in _VALUE_COMPARED
-                and shapes
-                and all(s.kind in (_LITERAL, _COPY, _STORED) and s.datatype == iri for s in shapes)
-            ):
-                # A cast to the type its argument already has is that value.
-                return frozenset(shapes)
+            # Every cast, even to the argument's own type: AQL's TO_NUMBER of
+            # an unbound value is 0 (SPARQL: an error), and an integer passes
+            # through a double, inexact past 2^53.
             return _unknown(f"the cast <{iri}>(...)")
         return _unknown(f"{_fn(name)}(...)")
 
@@ -568,15 +575,22 @@ class _Walker:
         cond = _get(expr, "arg1")
         if getattr(cond, "name", None) in ("Builtin_BOUND", "Builtin_EXISTS", "Builtin_NOTEXISTS"):
             return then | other
-        if (
-            not other
-            and getattr(cond, "name", None) == "RelationalExpression"
-            and _get(cond, "op") in ("=", "!=")
-        ):
-            left = self.expression_shapes(_get(cond, "expr"), env)
-            right = self.expression_shapes(_get(cond, "other"), env)
-            if left and right and all(_safe(a, b) for a in left for b in right):
-                return then
+        if not other and getattr(cond, "name", None) == "RelationalExpression" and _get(cond, "op") == "=":
+            # ``x = constant`` only: with ``x`` unbound AQL's ``null == c`` is
+            # false and SPARQL's is an error, and both then take the erroring
+            # else-branch. ``!=`` (``null != c`` is true in AQL) and two
+            # variables (``null == null``) are not, nor two stored values,
+            # which the pair test does not check.
+            left_expr, right_expr = _get(cond, "expr"), _get(cond, "other")
+            if isinstance(right_expr, (URIRef, Literal)) or isinstance(left_expr, (URIRef, Literal)):
+                left = self.expression_shapes(left_expr, env)
+                right = self.expression_shapes(right_expr, env)
+                if (
+                    left
+                    and right
+                    and all(_safe(a, b) and not (a.stored and b.stored) for a in left for b in right)
+                ):
+                    return then
         return _unknown("IF(...), whose condition can be an error SPARQL and AQL treat apart")
 
     def _stored_number_sum(self, operands: list[Any], env: Binders) -> frozenset[_Shape]:
@@ -605,8 +619,15 @@ class _Walker:
         arg = _get(agg, "vars")
         label = f"{name.removeprefix('Aggregate_').upper()}(...)"
         if name == "Aggregate_Count":
+            # An integer, whatever it counts. (AQL's UNIQUE merges values that
+            # are different terms, so COUNT(DISTINCT) can count fewer: a wrong
+            # count in projection too, an emitter issue, #255.)
             return _computed(_INTEGER, "COUNT(...)")
         if name in ("Aggregate_Min", "Aggregate_Max", "Aggregate_Sample"):
+            # One of the values aggregated: a copy, compared exactly. (AQL's
+            # MIN / MAX order strings by ICU collation, so they can pick
+            # another value than SPARQL: a wrong value in projection too,
+            # #83, not a term the join misreads.)
             return _as_computed(self.expression_shapes(arg, env), label)
         # SUM, AVG and GROUP_CONCAT compute in AQL as SPARQL does not.
         return _unknown(label)
@@ -624,6 +645,14 @@ def _literal_shape(term: Literal) -> _Shape:
     if datatype == _INTEGER and not -(2**63) <= int(str(term).strip()) <= 2**63 - 1:
         # ArangoDB holds integers as int64; beyond that a double, inexact.
         return _Shape(_UNKNOWN, example=f"{term.n3()}, beyond the integers AQL holds exactly")
+    if (
+        datatype in (_DOUBLE, _FLOAT)
+        and _finite(str(term))
+        and math.copysign(1.0, float(str(term))) < 0
+        and float(str(term)) == 0
+    ):
+        # -0 is a double of its own in SPARQL, and 0 in AQL.
+        return _Shape(_UNKNOWN, example=f"{term.n3()}, a negative zero AQL holds as 0")
     if datatype in (_DOUBLE, _FLOAT) and not _finite(str(term)):
         return _Shape(_UNKNOWN, example=f"{term.n3()}, which AQL cannot hold (INF, NaN, out of range)")
     if datatype == _DECIMAL and not _double_exact(str(term)):
@@ -646,7 +675,7 @@ def _as_computed(shapes: frozenset[_Shape], what: str) -> frozenset[_Shape]:
     even where the datatype has several lexical forms (a date).
     """
     return frozenset(
-        _Shape(_COPY, s.datatype, example=f"{what} of {s.example}", source=s.source)
+        _Shape(_COPY, s.datatype, example=f"{what} of {s.example}")
         if s.kind == _STORED and s.datatype not in (None, _MIXED)
         else s
         for s in shapes
@@ -745,6 +774,19 @@ def _double_exact(lexical: str) -> bool:
         return decimal.Decimal(repr(float(value))) == value
     except (decimal.InvalidOperation, ValueError, OverflowError):
         return False
+
+
+def _can_be_empty(path: Any) -> bool:
+    """Whether a property path can match with no step (§18.4)."""
+    if isinstance(path, MulPath):
+        return path.mod in ("*", "?") or _can_be_empty(path.path)
+    if isinstance(path, SequencePath):
+        return all(_can_be_empty(arg) for arg in path.args)
+    if isinstance(path, AlternativePath):
+        return any(_can_be_empty(arg) for arg in path.args)
+    if isinstance(path, InvPath):
+        return _can_be_empty(path.arg)
+    return False
 
 
 def _as_list(value: Any) -> list[Any]:
@@ -852,12 +894,9 @@ def _safe(a: _Shape, b: _Shape) -> bool:
         if other.kind in (_STORED, _COPY):
             if other.datatype != copy.datatype:
                 return False
-            # The same property's stored values share their lexical form.
-            # Same property: the same lexical forms, except that a language
-            # tag is not in the AQL value ("Alan"@en and "Alan"@de).
-            return _same_datatype_safe(copy, other) or (
-                copy.source is not None and copy.source == other.source and copy.datatype != _LANG_STRING
-            )
+            # Only a datatype AQL compares by value: a date's lexical forms
+            # ("Z" and "+00:00") and a language tag are not in the AQL value.
+            return _same_datatype_safe(copy, other)
         if other.kind == _LITERAL:
             return _same_datatype_safe(other, copy)
         return False

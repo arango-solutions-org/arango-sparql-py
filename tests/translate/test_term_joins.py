@@ -82,16 +82,6 @@ def _translate(where: str) -> None:
         pytest.param(
             "SELECT ?s WHERE { ?s :knows/:knows ?o VALUES ?o { <urn:x:a> } }", id="sequence_path_urn"
         ),
-        # Review of b2a74c5: a GROUP BY key, MIN or MAX of a declared date
-        # is one of the stored values, in their lexical form.
-        pytest.param(
-            "SELECT ?s WHERE { { SELECT (MAX(?d) AS ?d) WHERE { ?x :born ?d } } ?s :born ?d }",
-            id="max_of_a_date_joined_back",
-        ),
-        pytest.param(
-            "SELECT ?s WHERE { { SELECT ?b (COUNT(*) AS ?n) WHERE { ?x :born ?b } GROUP BY ?b } ?s :born ?b }",
-            id="group_key_of_a_date_joined_back",
-        ),
         # A string with no digit is no date's lexical form.
         pytest.param(
             'SELECT ?s WHERE { ?s :born ?b VALUES ?b { "unknown" } }', id="digitless_string_on_a_date"
@@ -104,11 +94,40 @@ def _translate(where: str) -> None:
         ),
         # Recheck of #245: an identity cast is the value; a langString range
         # holds strings, which no number equals.
-        pytest.param(
-            "SELECT ?s WHERE { ?x :age ?a BIND(<http://www.w3.org/2001/XMLSchema#integer>(?a) AS ?y) ?s :age ?y }",
-            id="identity_cast",
-        ),
         pytest.param("SELECT ?s WHERE { ?s :label ?v VALUES ?v { 2 } }", id="integer_on_a_lang_string_range"),
+        # Fifth check of #245: the typed surface, pinned.
+        pytest.param(
+            "SELECT ?s WHERE { ?s :name ?n OPTIONAL { ?s :knows ?k } BIND(IF(BOUND(?k), ?k, ?s) AS ?x) ?x :knows ?y }",
+            id="if_on_bound",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?s :knows ?k BIND(IF(?k = :c, ?k, 1/0) AS ?x) ?x :knows ?y }",
+            id="if_equal_to_a_constant_else_error",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?s :name ?n OPTIONAL { ?s :knows ?k } BIND(COALESCE(?k, ?s) AS ?x) ?x :knows ?y }",
+            id="coalesce_of_copies",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?s :homepage ?v BIND(?v + -1 AS ?x) ?t :homepage ?x }", id="plus_a_negative"
+        ),
+        # An IRI operand is a type error: no value, nothing to compare.
+        pytest.param(
+            "SELECT ?s WHERE { ?s :knows ?k BIND(?k + 1 AS ?x) ?t :age ?x }", id="iri_operand_no_value"
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { { SELECT ?s (SAMPLE(?a) AS ?x) WHERE { ?s :age ?a } GROUP BY ?s } ?t :age ?x }",
+            id="sample_is_a_copy",
+        ),
+        # MIN / MAX are copies of the values aggregated (W3C subquery08), and a
+        # declared string is compared by value; COUNT is an integer.
+        pytest.param(
+            "SELECT ?s WHERE { { SELECT (MIN(?n) AS ?x) WHERE { ?p :code ?n } } ?s :code ?x }", id="min_copy"
+        ),
+        pytest.param(
+            "SELECT ?t WHERE { { SELECT (COUNT(DISTINCT ?l) AS ?c) WHERE { ?s :label ?l } } ?t :age ?c }",
+            id="count_distinct_integer",
+        ),
     ],
 )
 def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> None:
@@ -410,6 +429,55 @@ def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> Non
         # Two stored values of no declared range: their sum is not one of them.
         pytest.param(
             "SELECT ?z WHERE { ?s ?p ?o BIND(?o + ?o AS ?z) ?t ?q ?z }", "?z", id="sum_of_two_untyped"
+        ),
+        # Fifth check of #245. Identity casts: TO_NUMBER(null) is 0.
+        pytest.param(
+            "SELECT ?s WHERE { ?x :age ?a BIND(<http://www.w3.org/2001/XMLSchema#integer>(?a) AS ?y) ?s :age ?y }",
+            "?y",
+            id="identity_cast",
+        ),
+        # IF on = / != : null != 5 and null == null are true in AQL.
+        pytest.param(
+            "SELECT ?s WHERE { ?s :name ?n OPTIONAL { ?s :age ?k } BIND(IF(?k != 5, 1, 1/0) AS ?x) ?t :age ?x }",
+            "?x",
+            id="if_not_equal",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?s :age ?k . ?u :age ?m BIND(IF(?k = ?m, 1, 1/0) AS ?x) ?t :age ?x }",
+            "?x",
+            id="if_two_variables",
+        ),
+        # A copy of a date is not compared by text: one instant has several
+        # lexical forms ("Z" and "+00:00"), which AQL compares as strings.
+        pytest.param(
+            "SELECT ?s WHERE { { SELECT (MAX(?d) AS ?d) WHERE { ?x :born ?d } } ?s :born ?d }",
+            "?d",
+            id="max_of_a_date",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { { SELECT ?b (COUNT(*) AS ?n) WHERE { ?x :born ?b } GROUP BY ?b } ?s :born ?b }",
+            "?b",
+            id="group_key_of_a_date",
+        ),
+        # Two stored values of no declared range in one sum.
+        pytest.param(
+            "SELECT ?s WHERE { ?s :homepage ?v . ?u :homepage ?w BIND(?v + ?w AS ?x) ?t :homepage ?x }",
+            "?x",
+            id="sum_of_two_stored_numbers",
+        ),
+        # A sum on a value of no declared range against a declared decimal.
+        pytest.param(
+            "SELECT ?s WHERE { ?s :homepage ?v BIND(?v + 1 AS ?x) ?t :dec ?x }",
+            "?x",
+            id="stored_number_on_a_decimal",
+        ),
+        # A zero-length path binds its variable end to the constant.
+        pytest.param("SELECT ?t WHERE { { 0 :age? ?o } { ?t :dec ?o } }", "?o", id="zero_length_constant"),
+        # -0 is a double of its own in SPARQL, 0 in AQL.
+        pytest.param(
+            'SELECT ?s WHERE { ?s :dbl ?v VALUES ?v { "-0"^^<http://www.w3.org/2001/XMLSchema#double> } }',
+            "?v",
+            id="negative_zero_double",
         ),
     ],
 )
