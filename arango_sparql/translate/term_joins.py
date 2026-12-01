@@ -15,10 +15,16 @@ variable, records what kind of term each binder gives it:
 
 * a stored IRI: a subject, an object property's value, a predicate or graph
   variable. A path's ends are typed by its steps, so in ``?v ^:age ?s`` the
-  subject ``?v`` is an age, not an IRI, and a zero-length path (``*``,
-  ``?``) can bind either end to anything either end of a step can be;
+  subject ``?v`` is an age, not an IRI, and past a step that can match with
+  no step a sequence ends where the step before it does. A path that can
+  match with no step (``:p?``, ``:p*``) binds two variable ends to any node
+  of the graph, literals included (#243), and a variable end to the constant
+  at its other end, which is checked against the rest of the pattern
+  (``{ 2 :age? ?o . ?t :sc ?o }`` joins the integer 2 with a stored score);
 * a class as the store reads it (``?c`` in ``?s a ?c``): a class IRI on a
-  triples table, but the raw type-field value (``"Person"``) on documents,
+  triples table, but the raw type-field value (``"Person"``) on documents
+  (#206), so the class-hierarchy idiom ``?c rdfs:subClassOf* :X . ?s a ?c``
+  is refused on any mapping until ``?s a ?c`` binds class IRIs there,
   so no constant or computed term is compared with it;
 * a stored literal of a declared range: an ``owl:DatatypeProperty``'s value,
   of its ``rdfs:range`` when that is exactly one XSD datatype or
@@ -62,8 +68,7 @@ variable, records what kind of term each binder gives it:
   ``IF``, comparisons, and string, date and type functions (an error is a
   value in AQL; several are emitted approximately, #255). A float constant,
   a double that is not finite or is ``-0``, and an integer beyond int64 are
-  of unknown term. A zero-length path (``:p?``, ``:p*``) can bind its
-  variable end to its constant end.
+  of unknown term.
 
 Wherever two parts of the query join on a variable and one side is a constant
 or computed value, the pair must be one whose equal AQL values are equal
@@ -382,11 +387,16 @@ class _Walker:
 
     def _bgp(self, triples: Iterable[tuple[Any, Any, Any]]) -> Binders:
         out: Binders = {}
+        # What a zero-length path's constant end binds its variable end to,
+        # kept apart so it is checked against the rest of the pattern
+        # (``{ 2 :age? ?o . ?t :sc ?o }`` joins the integer 2 with ?t's score).
+        constants: Binders = {}
         for s, p, o in triples:
-            # A path that can match with no step binds one end to the other,
-            # so a variable end can be the constant at the other end
-            # (``{ 0 :age? ?o }`` binds ``?o`` to the integer 0).
             if _can_be_empty(p):
+                # A path that can match with no step binds one end to the
+                # other: a variable end can be the constant at the other end,
+                # and two variable ends any node of the graph, literals
+                # included (§18.4; #243).
                 for var, const in ((s, o), (o, s)):
                     if isinstance(var, Variable) and isinstance(const, (URIRef, Literal)):
                         shape = (
@@ -394,14 +404,19 @@ class _Walker:
                             if isinstance(const, Literal)
                             else _Shape(_IRI, example=const.n3())
                         )
-                        out = _merge(out, {str(var): frozenset({shape})})
+                        constants = _merge(constants, {str(var): frozenset({shape})})
+                if isinstance(s, Variable) and isinstance(o, Variable):
+                    node = self._any_stored(f"any node {_n3(p)} can bind")
+                    out = _merge(out, {str(s): node, str(o): node})
             if isinstance(s, Variable):
                 out = _merge(out, {str(s): self._subject_shapes(p)})
             if isinstance(p, Variable):
                 out = _merge(out, {str(p): frozenset({_Shape(_IRI_STORED, example="a predicate")})})
             if isinstance(o, Variable):
                 out = _merge(out, {str(o): self._object_shapes(p)})
-        return out
+        if constants:
+            self._check(constants, out, "a zero-length path")
+        return _merge(out, constants)
 
     def _object_shapes(self, predicate: Any) -> frozenset[_Shape]:
         where = f"the value of {_n3(predicate)}"
@@ -434,7 +449,14 @@ class _Walker:
             # In ``?s ^p ?o``, ``?o`` is what ``p``'s subject is.
             return self._subject_shapes(predicate.arg)
         if isinstance(predicate, SequencePath) and predicate.args:
-            return self._object_shapes(predicate.args[-1])
+            # The last step's object, or, past steps that can match with no
+            # step, an earlier one's (``:knows/:age*`` can end at a person).
+            shapes: frozenset[_Shape] = frozenset()
+            for part in reversed(predicate.args):
+                shapes |= self._object_shapes(part)
+                if not _can_be_empty(part):
+                    break
+            return shapes
         if isinstance(predicate, AlternativePath):
             out: set[_Shape] = set()
             for alt in predicate.args:
@@ -459,7 +481,12 @@ class _Walker:
             # In ``?v ^p ?s``, ``?v`` is ``p``'s value: a literal for a datatype property.
             return self._object_shapes(predicate.arg)
         if isinstance(predicate, SequencePath) and predicate.args:
-            return self._subject_shapes(predicate.args[0])
+            shapes: frozenset[_Shape] = frozenset()
+            for part in predicate.args:
+                shapes |= self._subject_shapes(part)
+                if not _can_be_empty(part):
+                    break
+            return shapes
         if isinstance(predicate, AlternativePath):
             out: set[_Shape] = set()
             for alt in predicate.args:

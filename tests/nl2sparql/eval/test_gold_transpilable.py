@@ -32,6 +32,7 @@ import os
 import pytest
 
 from arango_sparql.api import translate
+from arango_sparql.errors import UnsupportedSparqlError
 from arango_sparql.translate.resolver import SchemaResolver
 from tests.nl2sparql.eval.runner import CORPUS_PATH, EVAL_DIR, _canonical, _load_corpus
 
@@ -84,11 +85,32 @@ def _positive_cases() -> list[dict]:
     return positive
 
 
-def _case_ids() -> list[str]:
-    return [c["_qualified_name"] for c in _positive_cases()]
+#: Golds the translator refuses, rather than answer wrongly, until an issue is
+#: fixed. Strict: each must start transpiling when its issue is fixed, and
+#: then comes off this list. Arthur's decision, 2026-12-02.
+_REFUSED_UNTIL: dict[str, str] = {
+    # ``?c rdfs:subClassOf* pv:Employee . ?x a ?c`` on document collections:
+    # ``?x a ?c`` reads the raw type value there, so the join with the class
+    # IRI matches nothing (#206); the term-join check refuses it (#233).
+    "ck25/ck25-27": "arango-solutions-org/arango-sparql-py#206",
+    "ck25/ck25-35": "arango-solutions-org/arango-sparql-py#206",
+}
 
 
-@pytest.mark.parametrize("case", _positive_cases(), ids=_case_ids())
+def _params() -> list[object]:
+    params: list[object] = []
+    for case in _positive_cases():
+        issue = _REFUSED_UNTIL.get(case["_qualified_name"])
+        marks = (
+            [pytest.mark.xfail(strict=True, raises=UnsupportedSparqlError, reason=f"refused until {issue}")]
+            if issue
+            else []
+        )
+        params.append(pytest.param(case, id=case["_qualified_name"], marks=marks))
+    return params
+
+
+@pytest.mark.parametrize("case", _params())
 def test_positive_gold_parses_and_transpiles(case: dict) -> None:
     """Each positive gold parses via rdflib AND transpiles to non-empty AQL."""
     resolver = SchemaResolver.from_turtle(case["_ontology_ttl"])

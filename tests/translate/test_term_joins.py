@@ -128,6 +128,21 @@ def _translate(where: str) -> None:
             "SELECT ?t WHERE { { SELECT (COUNT(DISTINCT ?l) AS ?c) WHERE { ?s :label ?l } } ?t :age ?c }",
             id="count_distinct_integer",
         ),
+        # Sixth check of #245: pins for the typed rules.
+        pytest.param(
+            "SELECT ?s WHERE { ?s :age ?x VALUES ?x { 9007199254740993 } }", id="int64_constant_beyond_2_53"
+        ),
+        pytest.param(
+            "SELECT ?t WHERE { { SELECT (MAX(?a) AS ?x) WHERE { ?p :age ?a } } ?t :age ?x }",
+            id="max_is_a_copy",
+        ),
+        # A path that cannot be empty binds no constant to its other end.
+        pytest.param("SELECT ?t WHERE { :a :knows/:age ?o . ?t :age ?o }", id="non_empty_sequence_constant"),
+        pytest.param(
+            "SELECT ?t WHERE { { SELECT ?t WHERE { ?t :name ?n BIND(2.5 AS ?a) } } ?u :age ?a }",
+            id="unprojected_decimal_column",
+        ),
+        pytest.param("SELECT ?s WHERE { ?s :age ?x VALUES ?x { UNDEF } }", id="undef_only"),
     ],
 )
 def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> None:
@@ -478,6 +493,39 @@ def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> Non
             'SELECT ?s WHERE { ?s :dbl ?v VALUES ?v { "-0"^^<http://www.w3.org/2001/XMLSchema#double> } }',
             "?v",
             id="negative_zero_double",
+        ),
+        # Sixth check of #245. A zero-length path's constant end, joined in
+        # the same pattern: 2 :age? ?o binds ?o to the integer 2.
+        pytest.param("SELECT ?t WHERE { 2 :age? ?o . ?t :dec ?o }", "?o", id="zero_length_constant_same_bgp"),
+        pytest.param(
+            "SELECT ?t WHERE { ?t :dec ?o . ?o :age? 2 }", "?o", id="zero_length_constant_subject_end"
+        ),
+        pytest.param(
+            "SELECT ?t WHERE { 2 (:age/:dec)? ?o . ?t :dec ?o }", "?o", id="zero_length_sequence_constant"
+        ),
+        # Two variable ends bind any node, literals included (#243).
+        pytest.param("SELECT ?s ?o WHERE { ?s :knows* ?o VALUES ?o { 2 } }", "?o", id="zero_length_any_node"),
+        pytest.param(
+            'SELECT ?s ?o WHERE { ?s :knows? ?o VALUES ?s { "x" } }', "?s", id="zero_length_any_subject"
+        ),
+        # Past a step that can be empty, a sequence ends where the earlier one does.
+        pytest.param(
+            'SELECT ?s WHERE { ?s :knows/:age* ?o VALUES ?o { "Person/a" } }',
+            "?o",
+            id="sequence_past_an_empty_step",
+        ),
+        # IF on BOUND is either branch: here a decimal against an integer.
+        pytest.param(
+            "SELECT ?s WHERE { ?s :code ?c OPTIONAL { ?s :age ?k } BIND(IF(BOUND(?k), ?k, 2.5) AS ?x) ?t :age ?x }",
+            "?x",
+            id="if_on_bound_else_branch",
+        ),
+        # IF's erroring-else rule needs a constant: two bound constants still
+        # compare as two variables.
+        pytest.param(
+            "SELECT ?t WHERE { VALUES (?k ?m) { (1 1) } BIND(IF(?k = ?m, 2.5, 1/0) AS ?x) ?t :age ?x }",
+            "?x",
+            id="if_two_values_variables",
         ),
     ],
 )
