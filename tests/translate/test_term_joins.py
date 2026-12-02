@@ -148,6 +148,10 @@ def _translate(where: str) -> None:
         pytest.param(
             "SELECT ?t WHERE { :a (:knows?/:code) ?o . ?t :code ?o }", id="iri_constant_before_an_empty_step"
         ),
+        # Seeded closures: an IRI joined to a zero-length end is answered, a
+        # documented limit (Arthur's decision, 2026-12-02; #256).
+        pytest.param("SELECT ?o WHERE { VALUES ?s { :a } ?s :knows* ?o }", id="seeded_closure"),
+        pytest.param("SELECT ?s WHERE { ?s :knows? ?o VALUES ?o { :c } }", id="trailing_iri_on_a_closure"),
     ],
 )
 def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> None:

@@ -138,7 +138,7 @@ import itertools
 import math
 import re
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from rdflib import RDF, RDFS, XSD, Literal, URIRef, Variable
@@ -234,6 +234,9 @@ class _Shape:
     """For a constant plain string, its text (a string with no ``:`` or
     ``/`` can never equal a stored identifier)."""
     example: str = ""
+    node: bool = False
+    """A declared literal reached as a zero-length path's end, through the
+    emitter's node set (``graph_nodes.py``, #243)."""
 
     def aql_types(self) -> frozenset[str]:
         if self.kind in (_IRI, _IRI_STORED, _TYPE_STORED):
@@ -411,7 +414,10 @@ class _Walker:
                         self._check(bound, constants, "two zero-length paths")
                         constants = _merge(constants, bound)
                 if isinstance(s, Variable) and isinstance(o, Variable):
-                    node = self._any_stored(f"any node {_n3(p)} can bind")
+                    node = frozenset(
+                        replace(shape, node=True) if shape.kind == _STORED else shape
+                        for shape in self._any_stored(f"any node {_n3(p)} can bind")
+                    )
                     out = _merge(out, {str(s): node, str(o): node})
             if isinstance(s, Variable):
                 out = _merge(out, {str(s): self._subject_shapes(p)})
@@ -960,6 +966,15 @@ def _safe(a: _Shape, b: _Shape) -> bool:
     if _UNKNOWN in (a.kind, b.kind):
         return False
     pair = {a.kind, b.kind}
+    if pair == {_IRI, _STORED} and (a.node or b.node):
+        # A documented limit (Arthur's decision, 2026-12-02): an IRI joined to
+        # a zero-length path's end is answered although the emitter's node set
+        # holds declared literals by AQL value, so a stored string whose text
+        # is that IRI's matches it (``VALUES ?s { :z } ?s :knows* ?o`` with a
+        # declared ``"http://ex.org/z"``). The node set should keep IRIs and
+        # literals apart (#256). Other constants against such a node, a
+        # number or a date, are checked as usual.
+        return True
     if _TYPE_STORED in pair:
         # On documents ``?s a ?c`` binds the raw type-field value ("Person"),
         # not the class IRI, so no constant or computed term compares by value.
