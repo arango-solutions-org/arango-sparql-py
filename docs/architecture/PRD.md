@@ -3699,6 +3699,18 @@ as ``null`` as a whole
 with a non-error operand are excepted); the warning is
 kept.
 
+**And for a variable unbound in only some rows (#238):**
+an OPTIONAL, a VALUES ``UNDEF``, a UNION arm or an
+erroring BIND leaves ``null`` in those rows, where
+``null != X`` and ``null < 1`` are true and
+``!(null == X)`` is true. Where an operand can be null
+(``expression_errors.can_be_null``), a comparison,
+``!``, ``IN`` / ``NOT IN``, ``&&`` and ``||`` are emitted
+with SPARQL's error rules (``translate/three_valued.py``):
+null when an operand is, except that ``&&`` is false when
+an operand is false and ``||`` true when one is true. An
+operand that cannot be null keeps the plain AQL.
+
 The second bug (1 of 5, ``pp35``) was a real
 *scope-stack propagation* defect in
 ``union_paths._spawn_child``: child visitors spawned

@@ -144,3 +144,39 @@ def can_error(node: Any) -> bool:
         operands = list(_operands(node))
         return not operands or can_error(operands[-1])
     return True
+
+
+#: Arithmetic, whose AQL is ``null`` for a non-numeric operand whatever its
+#: operands' own values (``_chain_binary``, ``UnaryMinus``, ``UnaryPlus``).
+_ARITHMETIC = frozenset({"AdditiveExpression", "MultiplicativeExpression", "UnaryMinus", "UnaryPlus"})
+
+
+def can_be_null(node: Any, maybe_unbound: Callable[[str], bool]) -> bool:
+    """Whether the AQL emitted for *node* can be ``null`` in some row, where
+    *maybe_unbound* says which variables can be unbound there (#238).
+
+    A constant cannot, nor a variable bound in every row. A comparison or a
+    boolean operator can when an operand can (:mod:`three_valued`), and so
+    can a function, except one whose AQL is never null (``_AQL_NEVER_NULL``,
+    the XSD casts, ``BOUND``, ``EXISTS``) and a ``COALESCE`` with an operand
+    that cannot. Arithmetic always can: a non-numeric operand makes it null.
+
+    A function given values of the wrong type is an error in SPARQL that
+    its AQL may answer as a value instead (``REGEX`` on a number). That is
+    #255, not counted here.
+    """
+    if isinstance(node, Variable):
+        return maybe_unbound(str(node))
+    if isinstance(node, Identifier):
+        return False
+    name = getattr(node, "name", None)
+    if not isinstance(name, str):
+        return False
+    if name in _NEVER_ERROR or name in _ERROR_TOLERANT or name in _AQL_NEVER_NULL:
+        return False
+    if name == "Function" and str(node.get("iri")) in _AQL_NEVER_NULL_CASTS:
+        return False
+    operands = list(_operands(node))
+    if name == "Builtin_COALESCE":
+        return all(can_be_null(o, maybe_unbound) for o in operands)
+    return name in _ARITHMETIC or any(can_be_null(o, maybe_unbound) for o in operands)
