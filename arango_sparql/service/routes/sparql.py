@@ -11,13 +11,15 @@ from __future__ import annotations
 
 import logging as _log
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from itertools import islice
 from typing import Any
 
 from fastapi import Depends, HTTPException, Request
 
 from ...api import translate as _translate
-from ...errors import CrossTenantJoinError, SparqlError
+from ...errors import SparqlError
 from ...translate.graph_shape import query_patterns, widen_projection
 from ...translate.parser import parse_sparql
 from ..app import app
@@ -45,6 +47,7 @@ from ..security import (
     _sanitize_error,
     _Session,
     _translate_errors,
+    _typed_422,
 )
 from ..tenant import resolve_tenant_id
 
@@ -75,6 +78,37 @@ def _materialise_cursor(cursor: Any, cap: int) -> tuple[list[Any], bool]:
         # raised first if the cursor itself was broken.
         truncated = False
     return rows, truncated
+
+
+def _truncation_warning() -> dict[str, str]:
+    return {
+        "message": (
+            f"Result set truncated to {_MAX_RESULT_DOCS} rows. "
+            "Refine the query or run against the database directly for the full set."
+        ),
+        "code": "W_RESULT_TRUNCATED",
+    }
+
+
+@contextmanager
+def _translation_refusals(endpoint: str, label: str, t0: float, sparql: str | None) -> Iterator[None]:
+    """Turn a :class:`SparqlError` from translating *sparql* into the route's 422.
+
+    Logs the error's code and class, never its message, which quotes the query
+    (PRD §17.3), and an error timing line for *endpoint* measured from *t0*.
+    """
+    try:
+        yield
+    except SparqlError as exc:
+        logger.warning("%s %s (%s)", label, exc.code, type(exc).__name__)
+        log_endpoint_timing(
+            endpoint,
+            round((time.perf_counter() - t0) * 1000, 1),
+            status="error",
+            code=exc.code,
+            sparql_len=len(sparql or ""),
+        )
+        raise _typed_422(exc) from exc
 
 
 def _resolver_or_422(req: Any, *, analyzer_bundle: Any | None = None) -> Any:
@@ -158,39 +192,13 @@ def translate_endpoint(
     resolver = _resolver_or_422(req, analyzer_bundle=_analyzer_bundle_for_session(session))
     tenant_id = resolve_tenant_id(request)
     t0 = time.perf_counter()
-    try:
+    with _translation_refusals("/translate", "translate", t0, req.sparql):
         result = _translate(
             req.sparql,
             resolver=resolver,
             params=req.params,
             tenant_id=tenant_id,
         )
-    except CrossTenantJoinError as exc:
-        logger.warning("translate %s (%s)", exc.code, type(exc).__name__)
-        log_endpoint_timing(
-            "/translate",
-            round((time.perf_counter() - t0) * 1000, 1),
-            status="error",
-            code=exc.code,
-            sparql_len=len(req.sparql or ""),
-        )
-        raise HTTPException(
-            status_code=422,
-            detail={"error": _sanitize_error(str(exc)), "code": exc.code},
-        ) from exc
-    except SparqlError as exc:
-        logger.warning("translate %s (%s)", exc.code, type(exc).__name__)
-        log_endpoint_timing(
-            "/translate",
-            round((time.perf_counter() - t0) * 1000, 1),
-            status="error",
-            code=exc.code,
-            sparql_len=len(req.sparql or ""),
-        )
-        raise HTTPException(
-            status_code=422,
-            detail={"error": _sanitize_error(str(exc)), "code": exc.code},
-        ) from exc
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
 
     log_endpoint_timing(
@@ -259,7 +267,7 @@ def execute_endpoint(
             patterns = []  # the translation below reports the query's own error
         graph = GraphShape(patterns=patterns, widened=widened is not None)
     t_translate = time.perf_counter()
-    try:
+    with _translation_refusals("/execute", "execute translate", t_translate, req.sparql):
         transpiled = _translate(
             sparql,
             resolver=resolver,
@@ -267,32 +275,6 @@ def execute_endpoint(
             tenant_id=tenant_id,
         )
         translate_ms = round((time.perf_counter() - t_translate) * 1000, 1)
-    except CrossTenantJoinError as exc:
-        logger.warning("execute %s (%s)", exc.code, type(exc).__name__)
-        log_endpoint_timing(
-            "/execute",
-            round((time.perf_counter() - t_translate) * 1000, 1),
-            status="error",
-            code=exc.code,
-            sparql_len=len(req.sparql or ""),
-        )
-        raise HTTPException(
-            status_code=422,
-            detail={"error": _sanitize_error(str(exc)), "code": exc.code},
-        ) from exc
-    except SparqlError as exc:
-        logger.warning("execute translate %s (%s)", exc.code, type(exc).__name__)
-        log_endpoint_timing(
-            "/execute",
-            round((time.perf_counter() - t_translate) * 1000, 1),
-            status="error",
-            code=exc.code,
-            sparql_len=len(req.sparql or ""),
-        )
-        raise HTTPException(
-            status_code=422,
-            detail={"error": _sanitize_error(str(exc)), "code": exc.code},
-        ) from exc
 
     with _translate_errors("AQL execution failed"):
         t_exec = time.perf_counter()
@@ -303,15 +285,7 @@ def execute_endpoint(
     elapsed_ms = round(translate_ms + exec_ms, 1)
     warnings = list(transpiled.warnings or [])
     if truncated:
-        warnings.append(
-            {
-                "message": (
-                    f"Result set truncated to {_MAX_RESULT_DOCS} rows. "
-                    "Refine the query or run against the database directly for the full set."
-                ),
-                "code": "W_RESULT_TRUNCATED",
-            }
-        )
+        warnings.append(_truncation_warning())
 
     # The graph view's run is the question just asked again (recording.py); when it is
     # recorded, the event carries the widened SPARQL that produced the rows.
@@ -366,17 +340,7 @@ def execute_aql_endpoint(
         results, truncated = _materialise_cursor(cursor, _MAX_RESULT_DOCS)
         exec_ms = round((time.perf_counter() - t_exec) * 1000, 1)
 
-    warnings: list[dict[str, Any]] = []
-    if truncated:
-        warnings.append(
-            {
-                "message": (
-                    f"Result set truncated to {_MAX_RESULT_DOCS} rows. "
-                    "Refine the query or run against the database directly for the full set."
-                ),
-                "code": "W_RESULT_TRUNCATED",
-            }
-        )
+    warnings: list[dict[str, Any]] = [_truncation_warning()] if truncated else []
 
     log_endpoint_timing(
         "/execute-aql",
@@ -417,7 +381,7 @@ def explain_endpoint(
     resolver = _resolver_or_422(req, analyzer_bundle=_analyzer_bundle_for_session(session))
     tenant_id = resolve_tenant_id(request)
     t_translate = time.perf_counter()
-    try:
+    with _translation_refusals("/explain", "explain translate", t_translate, req.sparql):
         transpiled = _translate(
             req.sparql,
             resolver=resolver,
@@ -425,32 +389,6 @@ def explain_endpoint(
             tenant_id=tenant_id,
         )
         translate_ms = round((time.perf_counter() - t_translate) * 1000, 1)
-    except CrossTenantJoinError as exc:
-        logger.warning("explain %s (%s)", exc.code, type(exc).__name__)
-        log_endpoint_timing(
-            "/explain",
-            round((time.perf_counter() - t_translate) * 1000, 1),
-            status="error",
-            code=exc.code,
-            sparql_len=len(req.sparql or ""),
-        )
-        raise HTTPException(
-            status_code=422,
-            detail={"error": _sanitize_error(str(exc)), "code": exc.code},
-        ) from exc
-    except SparqlError as exc:
-        logger.warning("explain translate %s (%s)", exc.code, type(exc).__name__)
-        log_endpoint_timing(
-            "/explain",
-            round((time.perf_counter() - t_translate) * 1000, 1),
-            status="error",
-            code=exc.code,
-            sparql_len=len(req.sparql or ""),
-        )
-        raise HTTPException(
-            status_code=422,
-            detail={"error": _sanitize_error(str(exc)), "code": exc.code},
-        ) from exc
 
     with _translate_errors("AQL EXPLAIN failed"):
         t_explain = time.perf_counter()
@@ -501,7 +439,7 @@ def profile_endpoint(
     resolver = _resolver_or_422(req, analyzer_bundle=_analyzer_bundle_for_session(session))
     tenant_id = resolve_tenant_id(request)
     t_translate = time.perf_counter()
-    try:
+    with _translation_refusals("/profile", "profile translate", t_translate, req.sparql):
         transpiled = _translate(
             req.sparql,
             resolver=resolver,
@@ -509,32 +447,6 @@ def profile_endpoint(
             tenant_id=tenant_id,
         )
         translate_ms = round((time.perf_counter() - t_translate) * 1000, 1)
-    except CrossTenantJoinError as exc:
-        logger.warning("profile %s (%s)", exc.code, type(exc).__name__)
-        log_endpoint_timing(
-            "/profile",
-            round((time.perf_counter() - t_translate) * 1000, 1),
-            status="error",
-            code=exc.code,
-            sparql_len=len(req.sparql or ""),
-        )
-        raise HTTPException(
-            status_code=422,
-            detail={"error": _sanitize_error(str(exc)), "code": exc.code},
-        ) from exc
-    except SparqlError as exc:
-        logger.warning("profile translate %s (%s)", exc.code, type(exc).__name__)
-        log_endpoint_timing(
-            "/profile",
-            round((time.perf_counter() - t_translate) * 1000, 1),
-            status="error",
-            code=exc.code,
-            sparql_len=len(req.sparql or ""),
-        )
-        raise HTTPException(
-            status_code=422,
-            detail={"error": _sanitize_error(str(exc)), "code": exc.code},
-        ) from exc
 
     with _translate_errors("AQL profiled execution failed"):
         t_exec = time.perf_counter()
@@ -564,15 +476,7 @@ def profile_endpoint(
 
     warnings = list(transpiled.warnings or [])
     if truncated:
-        warnings.append(
-            {
-                "message": (
-                    f"Result set truncated to {_MAX_RESULT_DOCS} rows. "
-                    "Refine the query or run against the database directly for the full set."
-                ),
-                "code": "W_RESULT_TRUNCATED",
-            }
-        )
+        warnings.append(_truncation_warning())
 
     log_endpoint_timing(
         "/profile",

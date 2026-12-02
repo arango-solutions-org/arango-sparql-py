@@ -13,7 +13,8 @@ tooling. Public surface:
 * :class:`ScriptedLLMClient` — test double exposing the protocol.
 * :func:`get_default_client` — env-driven factory.
 * :func:`estimate_llm_cost_usd` — pricing arithmetic.
-* :class:`RepairLoop` — bounded translator-rejection retry surface.
+* :class:`RepairLoop` — the repair budget the pipeline hands the engine
+  (its ``run`` method is deprecated).
 * :class:`PipelineOutcome`, :class:`LLMCallRecord`, :class:`LLMResponse` —
   result envelopes.
 

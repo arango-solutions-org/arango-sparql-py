@@ -1448,3 +1448,84 @@ def test_a_graph_run_says_which_patterns_are_relationships(
     assert resp.status_code == 200, resp.text
     kinds = {p["predicate"]["iri"]: p.get("kind") for p in resp.json()["graph"]["patterns"]}
     assert kinds == {"http://ex.org/knows": "relationship", "http://ex.org/name": "property"}
+
+
+# ---------------------------------------------------------------------------
+# One error mapping per kind: every translating route refuses the same way
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ["/execute", "/explain", "/profile"])
+def test_db_route_cross_tenant_join_is_the_typed_422_before_db(
+    client: TestClient,
+    fake_client_factory: type[_FakeArangoClient],
+    route: str,
+) -> None:
+    """Each DB-bound route returns exactly ``{error, code}`` for a refused
+    translation, and never reaches the database."""
+    token = _connect_session(client)
+    resp = client.post(
+        route,
+        json={"sparql": CROSS_TENANT_SELECT_QUERY, "ontology_ttl": TENANT_ONTOLOGY_TTL},
+        headers={"X-Arango-Session": token, "X-Tenant-Id": "tenant-alpha"},
+    )
+    assert resp.status_code == 422, resp.text
+    detail = resp.json()["detail"]
+    assert set(detail) == {"error", "code"}
+    assert detail["code"] == "E_TRANSLATE_CROSS_TENANT_JOIN"
+    assert detail["error"]
+    fake_db = fake_client_factory.instances[-1]._dbs["_system"]
+    assert fake_db.aql.last_aql is None
+    assert fake_db.aql.last_explain_aql is None
+
+
+@pytest.mark.parametrize("route", ["/translate", "/execute", "/explain", "/profile"])
+def test_translation_refusal_logs_code_and_class_not_the_query(
+    client: TestClient,
+    fake_client_factory: type[_FakeArangoClient],
+    caplog: pytest.LogCaptureFixture,
+    route: str,
+) -> None:
+    """The refusal's warning names the error's code and class; the query text,
+    which a parse error quotes, stays out of the log (PRD §17.3)."""
+    token = _connect_session(client)
+    marker = "secretToken42"
+    with caplog.at_level("WARNING", logger="arango_sparql.service.routes.sparql"):
+        resp = client.post(
+            route,
+            json={"sparql": f"SELECT ?{marker} WHERE {{ broken", "ontology_ttl": ONTOLOGY_TTL},
+            headers={"X-Arango-Session": token},
+        )
+    assert resp.status_code == 422, resp.text
+    code = resp.json()["detail"]["code"]
+    lines = [r.getMessage() for r in caplog.records if r.name == "arango_sparql.service.routes.sparql"]
+    assert any(code in line and "Error)" in line for line in lines), lines
+    assert not any(marker in line for line in lines), lines
+
+
+def test_execute_aql_truncation_warning_text_is_pinned(
+    client: TestClient,
+    fake_client_factory: type[_FakeArangoClient],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``/execute-aql``'s truncation advisory, word for word (``/execute`` uses the same helper)."""
+    monkeypatch.setattr("arango_sparql.service.routes.sparql._MAX_RESULT_DOCS", 2)
+    _seed_fake_db_rows(monkeypatch, fake_client_factory, [{"name": f"r{i}"} for i in range(5)])
+    token = _connect_session(client)
+    resp = client.post(
+        "/execute-aql",
+        json={"aql": "FOR doc IN @@c RETURN doc", "bind_vars": {"@c": "Person"}},
+        headers={"X-Arango-Session": token},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["truncated"] is True
+    assert body["warnings"] == [
+        {
+            "message": (
+                "Result set truncated to 2 rows. "
+                "Refine the query or run against the database directly for the full set."
+            ),
+            "code": "W_RESULT_TRUNCATED",
+        }
+    ]

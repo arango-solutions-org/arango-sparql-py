@@ -41,7 +41,7 @@ from arango_sparql.schema.cache import SchemaCache
 from arango_sparql.schema.fingerprint import compute_bundle_fingerprint
 from arango_sparql.service import _sessions, app
 from arango_sparql.service.routes import schema as schema_route_mod
-from arango_sparql.translate.mapping import MappingBundle, MappingSource
+from arango_sparql.translate.mapping import MappingBundle, MappingError, MappingSource
 
 # ---------------------------------------------------------------------------
 # Bundle / DB fixtures
@@ -1206,3 +1206,47 @@ def test_env_var_leak_canary() -> None:
 
     assert os.environ.get("SCHEMA_ANALYZER_REQUIRED") is None
     assert os.environ.get("ARANGO_SPARQL_ALLOW_HEURISTIC") is None
+
+
+# ---------------------------------------------------------------------------
+# One error mapping per kind: the same 503 / 422 body on every schema route
+# ---------------------------------------------------------------------------
+
+_ACQUIRING_ROUTES = [
+    ("GET", "/schema/introspect?strategy=analyzer"),
+    ("GET", "/schema/owl?strategy=analyzer"),
+    ("POST", "/schema/force-reacquire?strategy=analyzer"),
+]
+
+
+@pytest.mark.parametrize(("method", "url"), _ACQUIRING_ROUTES)
+def test_analyzer_missing_is_the_same_503_body_on_every_route(
+    client: TestClient,
+    session_token: str,
+    stub_acquire: dict[str, Any],
+    method: str,
+    url: str,
+) -> None:
+    exc = acquire_mod.AnalyzerNotInstalledError()
+    stub_acquire["raise_exc"] = exc
+    resp = client.request(method, url, headers={"X-Arango-Session": session_token})
+    assert resp.status_code == 503, resp.text
+    assert resp.json()["detail"] == {
+        "error": svc._sanitize_error(str(exc)),
+        "code": "E_ANALYZER_NOT_INSTALLED",
+        "install_hint": acquire_mod.ANALYZER_INSTALL_HINT,
+    }
+
+
+@pytest.mark.parametrize(("method", "url"), _ACQUIRING_ROUTES)
+def test_unusable_bundle_is_the_typed_422_on_every_route(
+    client: TestClient,
+    session_token: str,
+    stub_acquire: dict[str, Any],
+    method: str,
+    url: str,
+) -> None:
+    stub_acquire["raise_exc"] = MappingError("bundle has no entities key", code="E_MAPPING_SHAPE")
+    resp = client.request(method, url, headers={"X-Arango-Session": session_token})
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"] == {"error": "bundle has no entities key", "code": "E_MAPPING_SHAPE"}

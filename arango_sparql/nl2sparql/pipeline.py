@@ -56,7 +56,6 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from arango_query_core.nl import FewShotIndex
@@ -65,20 +64,9 @@ from arango_query_core.nl.grounding import LabelIndex
 from arango_query_core.nl.postconditions import Postcondition
 
 if TYPE_CHECKING:
-    # Seam 7 (predicate/schema-convention grounding, 07.4) — PredicateIndex is
-    # only added to arango_query_core.nl.grounding at the seam-7 SHA Plan 02
-    # Task 2 pins. Guard the import so this module still loads cleanly against
-    # the still-old pin between Task 1 (this file) and Task 2 (the pin bump).
-    from arango_query_core.nl.grounding import PredicateIndex
-
-if TYPE_CHECKING:
-    # Seam 8 (relationship-path grounding, 07.6) — ClassPathIndex is only
-    # added to arango_query_core.nl.pathindex at Plan 01's still-unpushed,
-    # still-unpinned engine commit (30ac7f5). Guard the import so this module
-    # still loads cleanly against the still-old 3438305 pin, which this plan
-    # deliberately does NOT bump (Plan 03 owns push + pin bump, D-01) —
-    # mirrors the PredicateIndex guard above for the identical reason.
-    from arango_query_core.nl.pathindex import ClassPathIndex
+    # Index types used only in (lazy, __future__) annotations; the pipeline never
+    # constructs one, it only passes on the one the caller injects.
+    from arango_query_core.nl import ClassPathIndex, PredicateIndex
 
 from ..api import TranslateResult
 from ..api import translate as _translate
@@ -89,19 +77,10 @@ from .cost import estimate_llm_cost_usd
 from .engine_adapter import EngineProviderBridge, SparqlAdapter
 from .models import LLMCallRecord, LLMResponse, PipelineOutcome
 from .postconditions import soft_postcondition_note
-from .prompt import PromptBuilder, build_explain_messages, extract_sparql_from_response
+from .prompt import build_explain_messages
 from .repair import RepairLoop
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass
-class _SingleCallOutcome:
-    """Internal envelope for one LLM round-trip (carried into the audit trail)."""
-
-    sparql: str
-    record: LLMCallRecord
-    raw_content: str
 
 
 class NlPipeline:
@@ -284,17 +263,7 @@ class NlPipeline:
             translate_result: TranslateResult = _translate(
                 result.query, resolver=self.resolver, params=params
             )
-        except SparqlError as exc:
-            return self._failure_outcome(
-                nl=nl,
-                sparql=result.query,
-                records=list(bridge.records),
-                warnings=[],
-                t0=t0,
-                repaired=repaired,
-                reason=str(exc),
-            )
-        except ValueError as exc:
+        except (SparqlError, ValueError) as exc:
             return self._failure_outcome(
                 nl=nl,
                 sparql=result.query,
@@ -407,21 +376,6 @@ class NlPipeline:
             latency_ms=int((time.perf_counter() - t0) * 1000),
             repaired=False,
         )
-
-    def _call_llm(
-        self,
-        builder: PromptBuilder,
-        nl: str,
-        *,
-        repair_context: str,
-    ) -> _SingleCallOutcome:
-        """Send one prompt to the LLM and parse the response into SPARQL."""
-        builder.repair_context = repair_context
-        messages = builder.render_messages(nl)
-        record, content = self._call_llm_raw(messages)
-        sparql = extract_sparql_from_response(content) if not record.error else ""
-        record.sparql = sparql
-        return _SingleCallOutcome(sparql=sparql, record=record, raw_content=content)
 
     def _call_llm_raw(self, messages: list[dict[str, str]]) -> tuple[LLMCallRecord, str]:
         """Invoke the underlying client; return (audit record, raw content).

@@ -51,6 +51,7 @@ from ..security import (
     _sanitize_error,
     _Session,
     _translate_errors,
+    _typed_422,
 )
 
 logger = _log.getLogger("arango_sparql.service.routes.nl")
@@ -359,10 +360,7 @@ def nl_explain_endpoint(
             code=exc.code,
             sparql_len=len(req.sparql or ""),
         )
-        raise HTTPException(
-            status_code=422,
-            detail={"error": _sanitize_error(str(exc)), "code": exc.code},
-        ) from exc
+        raise _typed_422(exc) from exc
 
     _log_outcome("/nl-explain", outcome)
     if req.nl and not outcome.aql:

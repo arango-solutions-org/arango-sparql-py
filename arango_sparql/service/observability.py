@@ -1,6 +1,6 @@
 """Structured observability for ``arango_sparql.service``.
 
-Mirror of ``arango_cypher.service.observability``, trimmed to the three
+Mirror of ``arango_cypher.service.observability``, trimmed to the two
 helpers the SPARQL service needs today:
 
 1. **Per-request correlation ID.** :class:`CorrelationIdMiddleware` mints
@@ -21,10 +21,6 @@ helpers the SPARQL service needs today:
    the existing ``HTTPException`` path; a caller that wants an explicit
    error line can pass ``status="error"`` and the relevant ``extras``.
 
-3. **:func:`time_endpoint`.** Convenience context manager that times a
-   block and emits one log line on exit. Switches ``status`` to
-   ``"error"`` automatically on exception.
-
 Output format defaults to plain ``key=value`` pairs; set
 ``ARANGO_SPARQL_LOG_JSON=1`` to flip to single-line JSON for
 log-aggregation pipelines (Datadog / Loki / Splunk). Either way the lines go
@@ -40,8 +36,8 @@ database / graph / collection names) are logged only when
 on otherwise. This deviates from ``arango_cypher.service.observability``,
 which has neither field; the PRD's envelope is the contract here (#178).
 
-LLM cost telemetry (:func:`log_llm_call`, :func:`current_llm_provider_and_model`,
-:func:`estimate_llm_cost_usd`) was added in the NL→SPARQL bootstrap —
+LLM cost telemetry (:func:`log_llm_call`, :func:`current_llm_provider_and_model`)
+was added in the NL→SPARQL bootstrap —
 mirrors the Cypher project's ``arango_cypher.service.observability``
 shape so cross-repo log scans group cleanly. ``LLM_PROVIDER`` /
 ``OPENAI_MODEL`` env vars from the Cypher world are honoured as
@@ -609,89 +605,16 @@ def _sanitize_extra_value(v: Any) -> Any:
 
 
 # ---------------------------------------------------------------------------
-# Convenience timer — used by routes that didn't previously track elapsed_ms
-# ---------------------------------------------------------------------------
-
-
-class _EndpointTimer:
-    """Context manager that times a block and emits one log line on exit.
-
-    Captures wall-clock at ``__enter__``, computes elapsed at
-    ``__exit__``, and calls :func:`log_endpoint_timing` with the
-    accumulated extras. On exception, ``status`` flips to ``"error"``
-    automatically and the exception type name is added under
-    ``error_type`` so log scans can group by failure mode without
-    re-parsing the message.
-    """
-
-    __slots__ = ("endpoint", "extras", "_start", "status")
-
-    def __init__(self, endpoint: str, **extras: Any):
-        self.endpoint = endpoint
-        self.extras: dict[str, Any] = dict(extras)
-        self._start = 0.0
-        self.status = "ok"
-
-    def __enter__(self) -> _EndpointTimer:
-        self._start = time.perf_counter()
-        return self
-
-    def __exit__(self, exc_type: type[BaseException] | None, *_: Any) -> None:
-        elapsed_ms = round((time.perf_counter() - self._start) * 1000, 1)
-        if exc_type is not None:
-            self.status = "error"
-            self.extras.setdefault("error_type", exc_type.__name__)
-        log_endpoint_timing(self.endpoint, elapsed_ms, status=self.status, **self.extras)
-
-    def add(self, **extras: Any) -> None:
-        """Attach extras inside the ``with`` block (e.g. ``timer.add(rows=42)``)."""
-        self.extras.update(extras)
-
-
-def time_endpoint(endpoint: str, **extras: Any) -> _EndpointTimer:
-    """Public name for :class:`_EndpointTimer` — use as a context manager.
-
-    Pattern::
-
-        with time_endpoint("/foo", form="json") as t:
-            result = do_work()
-            t.add(rows=len(result))
-        return result
-    """
-    return _EndpointTimer(endpoint, **extras)
-
-
-# ---------------------------------------------------------------------------
-# LLM telemetry — log_llm_call, current_llm_provider_and_model, cost helper
+# LLM telemetry — log_llm_call, current_llm_provider_and_model
 # ---------------------------------------------------------------------------
 #
-# Mirrors :mod:`arango_cypher.service.observability` byte-for-byte where
-# the semantics carry over. The pricing table itself lives in
+# Mirrors :mod:`arango_cypher.service.observability` where the semantics
+# carry over; ``time_endpoint`` and the service-level
+# ``estimate_llm_cost_usd`` wrapper are deliberately absent here. The pricing table itself lives in
 # :mod:`arango_sparql.nl2sparql.cost` so the pipeline (which has no
 # reason to import the service layer) can still compute a USD figure.
 
 _llm_logger = logging.getLogger("arango_sparql.service.llm")
-
-
-def estimate_llm_cost_usd(
-    provider: str | None,
-    model: str | None,
-    prompt_tokens: int,
-    completion_tokens: int,
-) -> float:
-    """Re-export of :func:`arango_sparql.nl2sparql.cost.estimate_llm_cost_usd`.
-
-    Re-exported here so the route layer's ``log_llm_call`` callsite has
-    a one-import surface; callers that don't already import the
-    pipeline don't need to pull it in just for the cost arithmetic.
-    """
-    # Lazy import — the nl2sparql package imports models from
-    # service.models, so importing it at module-load time creates a
-    # circular import. Calling at use-time bypasses the cycle and the
-    # cost is one cached attribute lookup per call.
-    from ..nl2sparql.cost import estimate_llm_cost_usd as _estimate
-
-    return _estimate(provider, model, prompt_tokens, completion_tokens)
 
 
 def log_llm_call(
@@ -716,7 +639,8 @@ def log_llm_call(
     uniform grep target for "every NL request, regardless of LLM-or-
     not".
 
-    ``cost_usd`` is computed via :func:`estimate_llm_cost_usd` when
+    ``cost_usd`` is computed via
+    :func:`arango_sparql.nl2sparql.cost.estimate_llm_cost_usd` when
     not supplied; pass it explicitly when the pipeline already has the
     aggregate (e.g. cumulative cost across a repaired multi-call run)
     so a downstream sum doesn't double-count.
@@ -726,6 +650,9 @@ def log_llm_call(
     contract clean.
     """
     if cost_usd is None:
+        # Lazy: nl2sparql imports service.models, so a module-level import is circular.
+        from ..nl2sparql.cost import estimate_llm_cost_usd
+
         cost_usd = (
             estimate_llm_cost_usd(provider, model, prompt_tokens, completion_tokens)
             if provider and model
