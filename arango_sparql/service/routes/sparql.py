@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging as _log
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from itertools import islice
 from typing import Any
@@ -394,11 +394,13 @@ def explain_endpoint(
         t_explain = time.perf_counter()
         plan = session.db.aql.explain(transpiled.aql, bind_vars=transpiled.bind_vars)
         explain_ms = round((time.perf_counter() - t_explain) * 1000, 1)
-
-    # ``db.aql.explain`` historically returns a dict on success but some
-    # driver versions return a Plan object — coerce to a plain dict so
-    # the Pydantic shape stays str-keyed JSON for the UI.
-    plan_dict: dict[str, Any] = dict(plan) if not isinstance(plan, dict) else plan
+        # python-arango returns one plan, a dict, for this call; a list
+        # (``all_plans=True``) or a job (an async or batch database) is not
+        # asked for here, and becomes this block's 500 rather than an
+        # unhandled error.
+        if not isinstance(plan, Mapping):
+            raise TypeError(f"expected one plan, got {type(plan).__name__}")
+        plan_dict: dict[str, Any] = dict(plan)
 
     log_endpoint_timing(
         "/explain",

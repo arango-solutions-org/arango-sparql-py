@@ -57,6 +57,7 @@ import base64
 import logging as _log
 import os
 import time
+from collections.abc import Mapping
 from typing import Any
 from urllib.parse import parse_qs
 
@@ -73,7 +74,6 @@ from ..._privacy import tenant_name
 from ...api import translate as _translate
 from ...errors import (
     CrossTenantJoinError,
-    SchemaResolutionError,
     SparqlError,
     SparqlParseError,
     UnsupportedSparqlError,
@@ -172,7 +172,7 @@ def _error_response(
     code: str,
     message: str,
     extra: dict[str, Any] | None = None,
-    headers: dict[str, str] | None = None,
+    headers: Mapping[str, str] | None = None,
 ) -> JSONResponse:
     """Uniform JSON error envelope. Every protocol error response
     travels through here so the body shape ``{error, code, ...}``
@@ -188,6 +188,40 @@ def _error_response(
     if headers:
         response_headers.update(headers)
     return JSONResponse(status_code=status_code, content=body, headers=response_headers)
+
+
+def _body_error(message: str, *, status_code: int = 400, code: str = "E_SPARQL_PARSE") -> HTTPException:
+    """A malformed POST body: the ``HTTPException`` the route flattens into
+    ``{error, code}`` (``_http_exception_to_flat_response``)."""
+    return HTTPException(status_code=status_code, detail={"error": message, "code": code})
+
+
+def _log_sparql(t0: float, **extras: Any) -> None:
+    """The ``/sparql`` timing line, measured from *t0*."""
+    log_endpoint_timing("/sparql", round((time.perf_counter() - t0) * 1000, 1), **extras)
+
+
+def _translation_refusal(exc: SparqlError, *, t0: float, form: QueryForm, method: str) -> JSONResponse:
+    """The 422 for a query the translator refused (PRD §5.2).
+
+    A tenant-scope refusal and an unsupported construct name the query form,
+    in the body and the timing line, and an unsupported construct reports the
+    protocol's own ``E_TRANSLATE_UNSUPPORTED_ALGEBRA``. Any other typed error
+    (a schema that does not resolve, an emitter refusal) reports its own code
+    without the form.
+    """
+    with_form = isinstance(exc, (CrossTenantJoinError, UnsupportedSparqlError))
+    # A tenant refusal is checked first, as the ``except`` clauses this
+    # replaces were ordered, so a class deriving from both keeps its own code.
+    unsupported = isinstance(exc, UnsupportedSparqlError) and not isinstance(exc, CrossTenantJoinError)
+    code = "E_TRANSLATE_UNSUPPORTED_ALGEBRA" if unsupported else exc.code
+    _log_sparql(t0, status="error", code=code, **({"form": form.value} if with_form else {}), method=method)
+    return _error_response(
+        status_code=422,
+        code=code,
+        message=str(exc),
+        extra={"query_form": form.value} if with_form else None,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -227,14 +261,10 @@ async def _extract_query_from_post(request: Request) -> tuple[str, bytes | None]
 
     body = await request.body()
     if len(body) > _max_body_bytes():
-        raise HTTPException(
+        raise _body_error(
+            f"Request body exceeds {_max_body_bytes()} bytes (SPARQL_PROTOCOL_MAX_BODY_BYTES).",
             status_code=413,
-            detail={
-                "error": (
-                    f"Request body exceeds {_max_body_bytes()} bytes (SPARQL_PROTOCOL_MAX_BODY_BYTES)."
-                ),
-                "code": "E_REQUEST_TOO_LARGE",
-            },
+            code="E_REQUEST_TOO_LARGE",
         )
 
     ct = _content_type_root(request)
@@ -242,37 +272,19 @@ async def _extract_query_from_post(request: Request) -> tuple[str, bytes | None]
         try:
             return body.decode("utf-8"), body
         except UnicodeDecodeError as exc:
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "error": "Body must be UTF-8 for application/sparql-query.",
-                    "code": "E_SPARQL_PARSE",
-                },
-            ) from exc
+            raise _body_error("Body must be UTF-8 for application/sparql-query.") from exc
     if ct == _FORM_CT:
         try:
             decoded = body.decode("utf-8")
         except UnicodeDecodeError as exc:
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "error": "Form body must be UTF-8.",
-                    "code": "E_SPARQL_PARSE",
-                },
-            ) from exc
+            raise _body_error("Form body must be UTF-8.") from exc
         # ``parse_qs`` honours ``+`` and ``%XX`` decoding per the
         # ``application/x-www-form-urlencoded`` standard. ``query``
         # is the documented form field name (W3C SPARQL Protocol
         # §2.1.3).
         parsed = parse_qs(decoded, keep_blank_values=False)
         if "query" not in parsed or not parsed["query"]:
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "error": ("POST application/x-www-form-urlencoded requires a non-empty 'query' field."),
-                    "code": "E_SPARQL_PARSE",
-                },
-            )
+            raise _body_error("POST application/x-www-form-urlencoded requires a non-empty 'query' field.")
         return parsed["query"][0], body
     if ct == _SPARQL_UPDATE_CT:
         # Caller should have already short-circuited on this CT.
@@ -286,28 +298,16 @@ async def _extract_query_from_post(request: Request) -> tuple[str, bytes | None]
     # raw SPARQL. SPARQL clients in the wild (Apache Jena ``arq``
     # with ``--data``) sometimes omit Content-Type altogether.
     if not body:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "error": (
-                    "POST /sparql requires a body. Set Content-Type to "
-                    "'application/sparql-query' or post a "
-                    "'application/x-www-form-urlencoded' form with a "
-                    "'query=' field."
-                ),
-                "code": "E_SPARQL_PARSE",
-            },
+        raise _body_error(
+            "POST /sparql requires a body. Set Content-Type to "
+            "'application/sparql-query' or post a "
+            "'application/x-www-form-urlencoded' form with a "
+            "'query=' field."
         )
     try:
         return body.decode("utf-8"), body
     except UnicodeDecodeError as exc:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "error": "Body must be UTF-8.",
-                "code": "E_SPARQL_PARSE",
-            },
-        ) from exc
+        raise _body_error("Body must be UTF-8.") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -770,25 +770,14 @@ def _execute_protocol_query(request: Request, query: str) -> Response:
 
     # 1) Update detection — body-level.
     if is_sparql_update(query):
-        log_endpoint_timing(
-            "/sparql",
-            round((time.perf_counter() - t0) * 1000, 1),
-            status="rejected_update",
-            method=request.method,
-        )
+        _log_sparql(t0, status="rejected_update", method=request.method)
         return _update_405_response()
 
     # 2) Parse the query so we know its form for Accept negotiation.
     try:
         parsed = parse_sparql(query)
     except SparqlParseError as exc:
-        log_endpoint_timing(
-            "/sparql",
-            round((time.perf_counter() - t0) * 1000, 1),
-            status="error",
-            code=exc.code,
-            method=request.method,
-        )
+        _log_sparql(t0, status="error", code=exc.code, method=request.method)
         return _error_response(
             status_code=400,
             code=exc.code,
@@ -803,13 +792,7 @@ def _execute_protocol_query(request: Request, query: str) -> Response:
     accept_header = request.headers.get("Accept")
     media_type, _offers = negotiate_media_type(accept_header, form)
     if media_type is None:
-        log_endpoint_timing(
-            "/sparql",
-            round((time.perf_counter() - t0) * 1000, 1),
-            status="not_acceptable",
-            form=form.value,
-            method=request.method,
-        )
+        _log_sparql(t0, status="not_acceptable", form=form.value, method=request.method)
         return _not_acceptable_response(form, accept_header)
 
     # 4) Session + schema. Both can raise HTTPException; convert
@@ -842,62 +825,8 @@ def _execute_protocol_query(request: Request, query: str) -> Response:
                 tenant_name(getattr(getattr(session, "db", None), "name", "?")),
                 ", ".join(f"{w.get('code')} {w.get('iri')}" for w in transpiled.schema_warnings),
             )
-    except CrossTenantJoinError as exc:
-        log_endpoint_timing(
-            "/sparql",
-            round((time.perf_counter() - t0) * 1000, 1),
-            status="error",
-            code=exc.code,
-            form=form.value,
-            method=request.method,
-        )
-        return _error_response(
-            status_code=422,
-            code=exc.code,
-            message=str(exc),
-            extra={"query_form": form.value},
-        )
-    except UnsupportedSparqlError as exc:
-        log_endpoint_timing(
-            "/sparql",
-            round((time.perf_counter() - t0) * 1000, 1),
-            status="error",
-            code="E_TRANSLATE_UNSUPPORTED_ALGEBRA",
-            form=form.value,
-            method=request.method,
-        )
-        return _error_response(
-            status_code=422,
-            code="E_TRANSLATE_UNSUPPORTED_ALGEBRA",
-            message=str(exc),
-            extra={"query_form": form.value},
-        )
-    except SchemaResolutionError as exc:
-        log_endpoint_timing(
-            "/sparql",
-            round((time.perf_counter() - t0) * 1000, 1),
-            status="error",
-            code=exc.code,
-            method=request.method,
-        )
-        return _error_response(
-            status_code=422,
-            code=exc.code,
-            message=str(exc),
-        )
     except SparqlError as exc:
-        log_endpoint_timing(
-            "/sparql",
-            round((time.perf_counter() - t0) * 1000, 1),
-            status="error",
-            code=exc.code,
-            method=request.method,
-        )
-        return _error_response(
-            status_code=422,
-            code=exc.code,
-            message=str(exc),
-        )
+        return _translation_refusal(exc, t0=t0, form=form, method=request.method)
 
     # 6) Execute. ``max_runtime`` is a python-arango feature —
     # older drivers ignore the kwarg, which is fine: the cap is
@@ -917,12 +846,7 @@ def _execute_protocol_query(request: Request, query: str) -> Response:
         # query-killed (timeout), we raise our own 504 from
         # ``_execute_with_timeout``; pass it through unchanged.
         if exc.status_code == 504:
-            log_endpoint_timing(
-                "/sparql",
-                round((time.perf_counter() - t0) * 1000, 1),
-                status="timeout",
-                method=request.method,
-            )
+            _log_sparql(t0, status="timeout", method=request.method)
             return _error_response(
                 status_code=504,
                 code="E_TIMEOUT",

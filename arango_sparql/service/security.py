@@ -27,6 +27,7 @@ import ipaddress
 import os
 import re
 import time
+from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from typing import Any
 from urllib.parse import urlparse
@@ -581,7 +582,7 @@ def _redact_value(val: Any) -> Any:
     return val
 
 
-def _sanitize_pydantic_errors(errors: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _sanitize_pydantic_errors(errors: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Strip credential-shaped tokens from a Pydantic ``errors()`` list.
 
     Pydantic v2 echoes the offending ``input`` value back in every
