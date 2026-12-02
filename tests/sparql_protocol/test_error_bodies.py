@@ -23,9 +23,12 @@ from arango_sparql.errors import (
     SparqlError,
     UnsupportedSparqlError,
 )
+from arango_sparql.service import _sessions
 from arango_sparql.service.routes import protocol as _protocol
+from tests.helpers.http import assert_varies_on_accept
 
 from .conftest import SELECT_QUERY
+from .test_errors import _TimeoutAql
 
 
 def _refuse_with(monkeypatch: pytest.MonkeyPatch, error: SparqlError) -> None:
@@ -80,7 +83,7 @@ def test_a_translate_refusal_is_a_422_with_its_body_and_timing_line(
     assert body["error"] == str(error)
     if with_form:
         assert body["query_form"] == "SELECT"
-    assert resp.headers["Vary"] == "Accept"
+    assert_varies_on_accept(resp)
 
     (record,) = _sparql_timing_records(caplog)
     assert record.status == "error"
@@ -126,7 +129,7 @@ def test_a_malformed_post_body_is_a_400_e_sparql_parse(
     resp = client.post("/sparql", content=content, headers=headers)
     assert resp.status_code == 400, resp.text
     assert resp.json() == {"error": message, "code": "E_SPARQL_PARSE"}
-    assert resp.headers["Vary"] == "Accept"
+    assert_varies_on_accept(resp)
 
 
 def test_an_oversized_post_body_is_a_413_with_its_message(
@@ -143,3 +146,66 @@ def test_an_oversized_post_body_is_a_413_with_its_message(
         "error": "Request body exceeds 100 bytes (SPARQL_PROTOCOL_MAX_BODY_BYTES).",
         "code": "E_REQUEST_TOO_LARGE",
     }
+
+
+def _one_timing_record(caplog: pytest.LogCaptureFixture) -> logging.LogRecord:
+    (record,) = _sparql_timing_records(caplog)
+    assert isinstance(record.elapsed_ms, float)
+    return record
+
+
+def test_an_update_logs_rejected_update(
+    client: TestClient, session_token: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.INFO, logger="arango_sparql.service.endpoint"):
+        resp = client.get(
+            "/sparql",
+            params={"query": "INSERT DATA { <http://ex.org/a> <http://ex.org/p> 1 }"},
+            headers={"X-Arango-Session": session_token},
+        )
+    assert resp.status_code == 405
+    record = _one_timing_record(caplog)
+    assert (record.status, record.method) == ("rejected_update", "GET")
+    assert getattr(record, "code", None) is None
+
+
+def test_a_parse_error_logs_its_code(
+    client: TestClient, session_token: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.INFO, logger="arango_sparql.service.endpoint"):
+        resp = client.get(
+            "/sparql",
+            params={"query": "SELECT * WHERE { broken"},
+            headers={"X-Arango-Session": session_token},
+        )
+    assert resp.status_code == 400
+    record = _one_timing_record(caplog)
+    assert (record.status, record.code, record.method) == ("error", "E_SPARQL_PARSE", "GET")
+    assert getattr(record, "form", None) is None
+
+
+def test_an_unacceptable_accept_logs_the_form(
+    client: TestClient, session_token: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.INFO, logger="arango_sparql.service.endpoint"):
+        resp = client.get(
+            "/sparql",
+            params={"query": SELECT_QUERY},
+            headers={"X-Arango-Session": session_token, "Accept": "image/png"},
+        )
+    assert resp.status_code == 406
+    record = _one_timing_record(caplog)
+    assert (record.status, record.form, record.method) == ("not_acceptable", "SELECT", "GET")
+
+
+def test_a_timeout_logs_timeout(
+    client: TestClient, session_token: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    _sessions[session_token].db.aql = _TimeoutAql()
+    with caplog.at_level(logging.INFO, logger="arango_sparql.service.endpoint"):
+        resp = client.get(
+            "/sparql", params={"query": SELECT_QUERY}, headers={"X-Arango-Session": session_token}
+        )
+    assert resp.status_code == 504
+    record = _one_timing_record(caplog)
+    assert (record.status, record.method) == ("timeout", "GET")

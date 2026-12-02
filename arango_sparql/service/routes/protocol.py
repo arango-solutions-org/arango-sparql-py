@@ -211,7 +211,10 @@ def _translation_refusal(exc: SparqlError, *, t0: float, form: QueryForm, method
     without the form.
     """
     with_form = isinstance(exc, (CrossTenantJoinError, UnsupportedSparqlError))
-    code = "E_TRANSLATE_UNSUPPORTED_ALGEBRA" if isinstance(exc, UnsupportedSparqlError) else exc.code
+    # A tenant refusal is checked first, as the ``except`` clauses this
+    # replaces were ordered, so a class deriving from both keeps its own code.
+    unsupported = isinstance(exc, UnsupportedSparqlError) and not isinstance(exc, CrossTenantJoinError)
+    code = "E_TRANSLATE_UNSUPPORTED_ALGEBRA" if unsupported else exc.code
     _log_sparql(t0, status="error", code=code, **({"form": form.value} if with_form else {}), method=method)
     return _error_response(
         status_code=422,
