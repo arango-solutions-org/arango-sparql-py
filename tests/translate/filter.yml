@@ -101,6 +101,32 @@ cases:
       "@c1_Person": "Person"
       "_p1": "li"
 
+  # Every string contains "", but AQL's CONTAINS(x, "") is false (#252).
+  - name: contains_the_empty_string
+    sparql: |
+      PREFIX : <http://ex.org/>
+      SELECT ?s WHERE { ?s a :Person ; :name ?n . FILTER(CONTAINS(?n, "")) }
+    expected_aql: |
+      FOR doc1 IN @@c1_Person
+      FILTER HAS(doc1, "name")
+      FILTER IS_STRING(doc1.name)
+      RETURN { s: NOT_NULL(doc1._uri, doc1._id) }
+    expected_bind_vars:
+      "@c1_Person": "Person"
+
+  - name: contains_a_variable_needle
+    sparql: |
+      PREFIX : <http://ex.org/>
+      SELECT ?s WHERE { ?s a :Person ; :name ?n ; :email ?e . FILTER(CONTAINS(?n, ?e)) }
+    expected_aql: |
+      FOR doc1 IN @@c1_Person
+      FILTER HAS(doc1, "email")
+      FILTER HAS(doc1, "name")
+      FILTER (doc1.email == "" ? IS_STRING(doc1.name) : CONTAINS(doc1.name, doc1.email))
+      RETURN { s: NOT_NULL(doc1._uri, doc1._id) }
+    expected_bind_vars:
+      "@c1_Person": "Person"
+
   - name: or_and_combination
     sparql: |
       PREFIX : <http://ex.org/>

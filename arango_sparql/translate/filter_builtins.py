@@ -90,7 +90,18 @@ def translate_builtin(visitor: AlgebraVisitor, expr: Any) -> str:
             )
         return f"REGEX_TEST({text}, {pattern}, {case_insensitive})"
     if name == "Builtin_CONTAINS":
-        return f"CONTAINS({visitor._translate_expr(expr.arg1)}, {visitor._translate_expr(expr.arg2)})"
+        # Every string contains the empty string (§17.4.3.12), but AQL's
+        # CONTAINS(x, "") is false (#252). STARTS_WITH, RIGHT and FIND_FIRST,
+        # which STRSTARTS, STRENDS, STRBEFORE and STRAFTER use, agree with
+        # SPARQL on "". A needle that is a non-empty constant keeps CONTAINS.
+        haystack = visitor._translate_expr(expr.arg1)
+        needle_term = expr.arg2
+        if isinstance(needle_term, Literal) and str(needle_term) == "":
+            return f"IS_STRING({haystack})"
+        needle = visitor._translate_expr(needle_term)
+        if isinstance(needle_term, Literal):
+            return f"CONTAINS({haystack}, {needle})"
+        return f'({needle} == "" ? IS_STRING({haystack}) : CONTAINS({haystack}, {needle}))'
     if name == "Builtin_STRSTARTS":
         return f"STARTS_WITH({visitor._translate_expr(expr.arg1)}, {visitor._translate_expr(expr.arg2)})"
     if name == "Builtin_STRENDS":

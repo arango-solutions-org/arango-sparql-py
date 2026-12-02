@@ -208,7 +208,8 @@ def _regex_test(text: Any, pattern: str, case_insensitive: bool = False) -> bool
 
 
 def _contains(haystack: Any, needle: str) -> bool:
-    if haystack is None:
+    # ArangoDB's CONTAINS(x, "") is false, unlike Python's ``"" in x`` (#252).
+    if haystack is None or needle == "":
         return False
     return needle in str(haystack)
 
