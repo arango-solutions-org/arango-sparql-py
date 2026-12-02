@@ -20,13 +20,16 @@ inspection workflow.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from pyparsing import ParseResults
 from rdflib import Literal, URIRef, Variable
-from rdflib.plugins.sparql.algebra import translateQuery
+from rdflib.plugins.sparql.algebra import translatePName, translatePrologue, translateQuery
 from rdflib.plugins.sparql.parser import parseQuery
+from rdflib.plugins.sparql.parserutils import CompValue
+from rdflib.plugins.sparql.sparql import Prologue
 
 from ..errors import SparqlParseError, UnsupportedSparqlError
 
@@ -139,6 +142,7 @@ def parse_sparql(query: str, values: InlineValues | None = None) -> ParsedSparql
         else:
             parsed = _parse_with_empty_values(query, values)
             parsed[1]["valuesClause"]["value"] = rows
+        _keep_false_constant_filters(parsed)
         translated = translateQuery(parsed)
     except RecursionError as exc:
         # upstream: RDFLib/rdflib#3082 — remove when an rdflib release includes RDFLib/rdflib#3608
@@ -161,6 +165,58 @@ def parse_sparql(query: str, values: InlineValues | None = None) -> ParsedSparql
         describe_resources=describe,
         base_iri=base_iri,
     )
+
+
+def _keep_false_constant_filters(parsed: Any) -> None:
+    """Keep a group's lone FILTER whose expression is a false constant.
+
+    rdflib builds a group's ``Filter`` only ``if filters:``, and a lone
+    FILTER's expression is the expression itself. A constant is an rdflib
+    ``Literal``, whose truth value is its Python value, so ``FILTER(false)``,
+    ``FILTER(0)`` and ``FILTER("")`` vanish from the algebra and the group
+    keeps every row. Adding ``FILTER(true)`` beside one makes rdflib build
+    ``false && true``: the ``Filter`` survives and answers the same rows.
+    """
+    # upstream: RDFLib/rdflib#3381 — remove when an rdflib release includes RDFLib/rdflib#3457
+    prologue = translatePrologue(parsed[0], None)
+    for group in _groups(parsed[1]):
+        filters = [part for part in group["part"] if part.name == "Filter"]
+        if len(filters) == 1 and _is_false_constant(filters[0]["expr"], prologue):
+            group["part"].append(CompValue("Filter", expr=Literal(True)))
+
+
+def _groups(node: Any) -> Iterator[CompValue]:
+    """Every group graph pattern in a parse tree, nested ones and EXISTS's included."""
+    if isinstance(node, CompValue):
+        # ``in``, not ``get``: CompValue.get returns the key's name when absent.
+        if node.name == "GroupGraphPatternSub" and "part" in node:
+            yield node
+        for value in node.values():
+            yield from _groups(value)
+    elif isinstance(node, (list, tuple, ParseResults)):
+        for value in node:
+            yield from _groups(value)
+
+
+def _is_false_constant(expr: Any, prologue: Prologue) -> bool:
+    """Whether *expr* is one constant with a false effective boolean value.
+
+    The parse tree wraps a constant in one single-operand node per grammar
+    level (``ConditionalOrExpression`` down to ``UnaryExpression``); rdflib's
+    ``simplify`` drops those. This drops them the same way without changing
+    the tree, which rdflib translates afterwards.
+    """
+    term = expr
+    while True:
+        if isinstance(term, ParseResults) and len(term) == 1:
+            term = term[0]
+        elif isinstance(term, CompValue) and term.name.endswith("Expression") and term.other is None:
+            term = term.expr
+        else:
+            break
+    if isinstance(term, CompValue) and term.name == "literal":
+        term = translatePName(term, prologue)
+    return isinstance(term, Literal) and not term
 
 
 def _checked_rows(values: InlineValues) -> list[list[Any]]:
