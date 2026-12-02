@@ -44,7 +44,7 @@ cases:
       FILTER HAS(doc1, "age")
       FILTER HAS(doc1, "name")
       LET bv4 = (FOR num2 IN [doc1.age] FOR num3 IN [@_p1] RETURN IS_NUMBER(num2) && IS_NUMBER(num3) ? (num2 * num3) : null)[0]
-      FILTER (bv4 >= @_p2)
+      FILTER (bv4 == null ? null : (bv4 >= @_p2))
       RETURN { n: doc1.name, dbl: bv4 }
     expected_bind_vars:
       "@c1_Person": "Person"

@@ -28,6 +28,7 @@ from ..errors import (
     SchemaResolutionError,
     UnsupportedSparqlError,
 )
+from . import three_valued
 from .builder import (
     AqlQueryBuilder,
     attribute_path_ref,
@@ -44,7 +45,7 @@ from .builder import (
 )
 from .copies import CopyRow, copies_interchangeable, drop_repeated_copies, emit_attribute_across_copies
 from .date_arithmetic import compare_instants, date_shift, instant, is_date_shift, is_duration_literal
-from .expression_errors import can_error, certainly_error, unbound_variables
+from .expression_errors import can_be_null, can_error, certainly_error, unbound_variables
 from .filter_builtins import translate_builtin, translate_function
 from .minus_exists import emit_minus
 from .mixed_store import emit_routed_triple, route_subject
@@ -4295,7 +4296,15 @@ class AlgebraVisitor:
             # is, else an error (SPARQL 1.1 §17.2). Its AQL ``null`` would
             # make ``null && false`` null (review of #140).
             errors = [o for o in operands if certainly_error(o, in_scope)]
-            parts = [self._translate_expr(o) for o in operands if not any(o is e for e in errors)]
+            kept = [o for o in operands if not any(o is e for e in errors)]
+            parts = [self._translate_expr(o) for o in kept]
+            nullable = [self._can_be_null(o) for o in kept]
+            if any(nullable):
+                # An operand null in some rows: SPARQL's rules, with each
+                # certain error as a null operand (#238).
+                parts += ["null"] * len(errors)
+                nullable += [True] * len(errors)
+                return three_valued.connective(self.builder, parts, nullable, is_and)
             joined = "(" + (" && " if is_and else " || ").join(parts) + ")"
             if not errors:
                 return joined
@@ -4303,7 +4312,9 @@ class AlgebraVisitor:
 
         # ----- Unary -----------------------------------------------------
         if name == "UnaryNot":
-            return f"!({self._translate_expr(expr.expr)})"
+            return three_valued.negate(
+                self.builder, self._translate_expr(expr.expr), self._can_be_null(expr.expr)
+            )
         if name == "UnaryMinus":
             inner = self._translate_expr(expr.expr)
             alias = self.builder.fresh_alias(prefix="num")
@@ -4334,7 +4345,13 @@ class AlgebraVisitor:
                         shifted=shifted,
                         not_a_date=(_is_non_date_literal(expr.expr), _is_non_date_literal(expr.other)),
                     )
-                return f"({left} {self._RELATIONAL_OP_MAP[op]} {right})"
+                return three_valued.compare(
+                    self.builder,
+                    left,
+                    self._RELATIONAL_OP_MAP[op],
+                    right,
+                    (self._can_be_null(expr.expr), self._can_be_null(expr.other)),
+                )
             if op in ("IN", "NOT IN"):
                 left = self._translate_expr(expr.expr)
                 # ``other`` for IN/NOT IN is normally a Python list of
@@ -4351,11 +4368,15 @@ class AlgebraVisitor:
                 # empty-set case.
                 raw_items = expr.other
                 if isinstance(raw_items, URIRef) and raw_items == RDF.nil:
-                    items: list[str] = []
-                else:
-                    items = [self._translate_expr(item) for item in raw_items]
-                aql_op = "IN" if op == "IN" else "NOT IN"
-                return f"({left} {aql_op} [{', '.join(items)}])"
+                    raw_items = []
+                items = [self._translate_expr(item) for item in raw_items]
+                return three_valued.membership(
+                    self.builder,
+                    left,
+                    items,
+                    op == "NOT IN",
+                    (self._can_be_null(expr.expr), [self._can_be_null(item) for item in raw_items]),
+                )
             raise UnsupportedSparqlError(f"unsupported relational operator in FILTER: {op!r}")
 
         # ----- Arithmetic ------------------------------------------------
@@ -4386,6 +4407,12 @@ class AlgebraVisitor:
             f"references/arango-sparql/src/lib/filter-translator.js for the "
             f"legacy implementation)"
         )
+
+    def _can_be_null(self, expr: Any) -> bool:
+        """Whether *expr*'s AQL can be ``null`` in some row (#238): it reads a
+        variable unbound in some rows, or one nothing binds (emitted as null)."""
+        state = self.state
+        return can_be_null(expr, lambda name: name in state.maybe_unbound or name not in state.var_to_expr)
 
     def _chain_binary(self, head: Any, ops: list[str], tail: list[Any]) -> str:
         """Render an AdditiveExpression or MultiplicativeExpression.
