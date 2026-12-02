@@ -31,6 +31,7 @@ _TTL = """
 :dbl a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:double .
 :born a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:date .
 :code a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:string .
+:flag a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:boolean .
 :fl a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:float .
 :ts a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:dateTime .
 :label a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range rdf:langString .
@@ -152,6 +153,13 @@ def _translate(where: str) -> None:
         # documented limit (Arthur's decision, 2026-12-02; #256).
         pytest.param("SELECT ?o WHERE { VALUES ?s { :a } ?s :knows* ?o }", id="seeded_closure"),
         pytest.param("SELECT ?s WHERE { ?s :knows? ?o VALUES ?o { :c } }", id="trailing_iri_on_a_closure"),
+        # Eighth check of #245: answered-side pins.
+        pytest.param(
+            'SELECT ?s WHERE { ?s :flag ?f VALUES ?f { "1"^^<http://www.w3.org/2001/XMLSchema#boolean> } }',
+            id="boolean_lexical_one",
+        ),
+        pytest.param("SELECT ?s WHERE { ?s (:knows/:dec) 2 }", id="constant_after_a_step_that_must_match"),
+        pytest.param("SELECT ?s WHERE { ?s :dec+ 2 }", id="constant_after_one_or_more"),
     ],
 )
 def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> None:
@@ -622,6 +630,30 @@ def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> Non
         ),
         pytest.param("SELECT ?t WHERE { ?o ^(:knows?) 2 . ?t :dec ?o }", "?o", id="inverse_of_empty"),
         pytest.param("SELECT ?s WHERE { ?s :dec+ ?o VALUES ?o { 2 } }", "?o", id="one_or_more_object"),
+        # Eighth check of #245: pins for the path rules it found unpinned.
+        pytest.param(
+            "SELECT ?t WHERE { :a :knows? ?o . ?t :code ?o }", "?o", id="iri_constant_zero_length_end"
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?s :code ?m . ?m :knows? :b }", "?m", id="iri_constant_zero_length_object"
+        ),
+        pytest.param(
+            "SELECT ?t WHERE { :a (:knows?)+ ?o . ?t :code ?o }", "?o", id="one_or_more_of_an_empty_step"
+        ),
+        pytest.param(
+            "SELECT ?t WHERE { :a (:knows|:knows?) ?o . ?t :code ?o }",
+            "?o",
+            id="alternative_with_an_empty_arm",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?s (:code/(:age|:knows?)) :b }", "the object", id="end_alternative_empty_arm"
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?s (:code/(:knows?)+) :b }", "the object", id="end_one_or_more_empty"
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?s ^(:knows?/^:dec) 2 }", "the object", id="end_of_an_inverse_sequence"
+        ),
     ],
 )
 def test_a_join_on_terms_its_aql_value_cannot_tell_apart_is_refused(where: str, named: str) -> None:
@@ -716,3 +748,14 @@ def test_a_missing_node_key_reads_as_absent() -> None:
     assert node.get("expr") == "expr"
     assert _get(node, "expr") is None
     assert _get(node, "arg") == 1
+
+
+def test_a_variable_predicate_object_reaches_document_identities() -> None:
+    # A variable predicate's object can be a document's identity, an _id of
+    # the form collection/key: a string of that shape is refused against it
+    # (the eighth check's any_stored_no_iri; no langString range here).
+    with pytest.raises(UnsupportedSparqlError, match="#233"):
+        translate(
+            _PREFIX + 'SELECT ?s WHERE { ?s ?p ?o VALUES ?o { "P_x/a" } }',
+            resolver=SchemaResolver.from_turtle(_PLAIN_TTL),
+        )
