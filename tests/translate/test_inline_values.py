@@ -40,14 +40,16 @@ CASES = [
     ),
     (
         "two_variables_mixed_terms",
-        "SELECT ?s ?n WHERE { ?s :name ?n }",
-        'VALUES (?s ?n) { (:alice "Alice") (<http://ex.org/bob> "Bob"@en) '
+        # ``?label`` joins nothing: a language-tagged cell joined with a
+        # stored name is refused (#233; see the test after the parametrized one).
+        "SELECT ?s ?n ?label WHERE { ?s :name ?n }",
+        'VALUES (?s ?label) { (:alice "Alice") (<http://ex.org/bob> "Bob"@en) '
         '(:carol "C\\"arol"^^<http://www.w3.org/2001/XMLSchema#string>) }',
     ),
     (
         "numbers_and_booleans",
-        "SELECT ?s ?a WHERE { ?s :age ?a }",
-        "VALUES (?a) { (1) (-2) (2.5) (1.0e3) (true) (false) }",
+        "SELECT ?s ?a ?v WHERE { ?s :age ?a }",
+        "VALUES (?v) { (1) (-2) (2.5) (1.0e3) (true) (false) }",
     ),
     (
         "undef_cells",
@@ -115,6 +117,26 @@ def test_rows_as_data_translate_as_the_same_rows_written(case: str, query: str, 
     )
     assert as_data.aql == written.aql
     assert as_data.bind_vars == written.bind_vars
+
+
+@pytest.mark.parametrize(
+    "clause",
+    [
+        'VALUES (?n) { ("Bob"@en) }',
+        "VALUES (?a) { (2.5) }",
+        "VALUES (?a) { (1.0e3) }",
+        'VALUES (?s) { ("http://ex.org/bob") }',
+    ],
+)
+def test_rows_as_data_that_join_terms_by_value_are_refused_as_written(clause: str) -> None:
+    # A cell whose term its AQL value cannot tell from another's, joined with
+    # a stored value, is refused the same way in both forms (#233).
+    query = _PREFIX + "SELECT ?s ?n ?a WHERE { ?s :name ?n ; :age ?a }"
+    with pytest.raises(UnsupportedSparqlError, match="#233") as written:
+        translate(query + "\n" + clause, resolver=_resolver())
+    with pytest.raises(UnsupportedSparqlError, match="#233") as as_data:
+        translate(query, resolver=_resolver(), values=_rows_rdflib_reads(query + "\n" + clause))
+    assert str(as_data.value) == str(written.value)
 
 
 def _trailing_values_goldens() -> list[tuple[str, str, str, str, dict[str, Any]]]:

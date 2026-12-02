@@ -94,7 +94,9 @@ def test_a_computed_value_joined_to_an_attribute_splits_the_document_scan() -> N
 def test_a_scan_pinned_by_another_attribute_is_not_split() -> None:
     # ``?t :email "…"`` already pins doc's index lookup: a split around the
     # scan would trade it for the age index (0.01 s -> 0.28 s; recheck of #236).
-    aql = _aql('SELECT ?s ?t WHERE { ?s :age ?a BIND(?a * 1 AS ?b) ?t :email "p30@x.org" ; :age ?b }')
+    # ``?a + 0``, not ``* 1``: only + / - on a value of no declared range is
+    # typed for the term-join check (#233); the operator is incidental here.
+    aql = _aql('SELECT ?s ?t WHERE { ?s :age ?a BIND(?a + 0 AS ?b) ?t :email "p30@x.org" ; :age ?b }')
     assert "!= null\n  FOR " not in aql
     assert "(bv4 == null || " in aql
 

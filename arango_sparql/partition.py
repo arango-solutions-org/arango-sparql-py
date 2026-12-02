@@ -48,6 +48,7 @@ from .errors import UnsupportedSparqlError
 from .translate.builder import AqlQueryBuilder
 from .translate.parser import parse_sparql
 from .translate.resolver import SchemaResolver
+from .translate.term_joins import check_term_joins
 from .translate.visitor import AlgebraVisitor, collect_query_triples
 
 _SCHEMA_WARNING_CODE_PREFIX = "W_SCHEMA_"
@@ -141,6 +142,7 @@ def translate_partition(
             "DESCRIBE legs are not part of the WP-C2 contract"
         )
 
+    check_term_joins(parsed.algebra, resolver.ontology)  # #233, as in api.translate
     key_vars = [k.lstrip("?") for k in canonical_keys]
     builder = AqlQueryBuilder()
     with resolver.collecting_warnings() as resolver_warnings:  # this translation's only (#157)

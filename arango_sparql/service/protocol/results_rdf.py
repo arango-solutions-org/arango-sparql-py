@@ -68,11 +68,12 @@ those as literals).
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
 from rdflib import BNode, Graph, Literal, URIRef
+
+from ...iri_shape import looks_like_iri as _looks_like_iri
 
 __all__ = [
     "render_construct",
@@ -107,21 +108,10 @@ _RDFLIB_FORMAT: dict[str, str] = {
 }
 
 
-# IRI shape — same regex as :mod:`.results`, kept in sync deliberately.
-# Two implementations would drift; one canonical regex matches both
-# wire-format families (SELECT/ASK and CONSTRUCT/DESCRIBE).
-_IRI_SHAPE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+\-.]*://\S+$")
-
 # Blank-node lexical prefix. SPARQL serialises blank nodes as ``_:<id>``;
 # the visitor binds them as plain strings in this form so we can
 # recognise them here and re-hydrate without external state.
 _BNODE_PREFIX = "_:"
-
-
-def _looks_like_iri(value: str) -> bool:
-    """Return ``True`` when *value* matches the IRI heuristic."""
-
-    return bool(_IRI_SHAPE_RE.match(value))
 
 
 def _term_for_value(value: Any, *, predicate: bool = False) -> Any | None:
