@@ -1270,6 +1270,31 @@ def test_explain_happy_path(
     assert fake_db.aql.last_explain_bind_vars == body["bind_vars"]
 
 
+def test_explain_that_returns_more_than_one_plan_is_the_routes_500(
+    client: TestClient,
+    fake_client_factory: type[_FakeArangoClient],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """python-arango returns a list of plans for ``all_plans=True``; the route
+    asks for one. Anything but one plan is the EXPLAIN block's 500, not an
+    unhandled error from coercing it to a dict."""
+
+    def several_plans(
+        self: _FakeAql, aql: str, bind_vars: dict[str, Any] | None = None, **_: Any
+    ) -> list[Any]:
+        return [dict(_FAKE_PLAN), dict(_FAKE_PLAN)]
+
+    monkeypatch.setattr(_FakeAql, "explain", several_plans)
+    token = _connect_session(client)
+    resp = client.post(
+        "/explain",
+        json={"sparql": SELECT_QUERY, "ontology_ttl": ONTOLOGY_TTL},
+        headers={"X-Arango-Session": token},
+    )
+    assert resp.status_code == 500, resp.text
+    assert "AQL EXPLAIN failed: expected one plan, got list" in str(resp.json()["detail"])
+
+
 def test_explain_without_session_is_401(client: TestClient) -> None:
     resp = client.post(
         "/explain",
