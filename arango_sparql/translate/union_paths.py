@@ -62,6 +62,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from rdflib import Variable
 from rdflib.paths import AlternativePath
 
 from ..errors import AqlEmitError
@@ -110,12 +111,20 @@ def emit_alternative_path(
     different intermediates to the same endpoint stay separate rows
     (W3C pp31: ``(:p1|:p2)/(:p3|:p4)`` → two solutions). That is why the
     intermediate must be projected + joined, never collapsed away.
+
+    So both end points are kept when they are variables, as for a repeated
+    path (:mod:`paths`). Without that, a user variable beside the
+    intermediate (``?s (:p|:q)/:r :c``) got only itself projected: the
+    ``_path_1`` the next step joins on was dropped, and every subject of
+    ``:p`` or ``:q`` matched (#257).
     """
     arms = list(predicate.args)
+    endpoints = frozenset(str(term) for term in (subject, obj) if isinstance(term, Variable))
     _emit_union_of_arms(
         visitor,
         [_triple_arm_driver(subject, arm, obj) for arm in arms],
         distinct=True,
+        keep_vars=endpoints,
     )
 
 
