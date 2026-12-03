@@ -261,6 +261,8 @@ def _emit_apart_probe(visitor: AlgebraVisitor, pattern: Any, shared: set[str]) -
     child.state.substituted = set(child.state.var_to_expr)
     # Matched in the scope's graph, as any probe is (§18.6, #195).
     child.state.graph_scope = list(visitor.state.graph_scope)
+    # An outer-typed subject is read from its class here too, as in any probe (#90).
+    child.state.outer_subject_homes = visitor._subject_homes()
     visitor.state.share_query_state(child.state)
     child.visit(pattern)
     names = sorted(name for name in shared if name in child.state.var_to_expr)

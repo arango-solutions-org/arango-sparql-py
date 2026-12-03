@@ -74,6 +74,17 @@ def test_probe_reads_an_outer_typed_subject_from_its_class(
     assert sorted(r["p"] for r in run_aql_subset(result.aql, result.bind_vars, _DOCS)) == expected
 
 
+@pytest.mark.parametrize("strict", [False, True], ids=["default", "strict"])
+def test_minus_evaluated_apart_reads_an_outer_typed_subject_from_its_class(strict: bool) -> None:
+    # A UNION body is evaluated apart from the outer row (#227); its read of ``?p``
+    # still takes the class. The subset interpreter cannot run this shape, so the
+    # collections read are asserted; the rows were checked live against ArangoDB.
+    result = _translate('MINUS { { ?p :age ?c } UNION { ?x :name "B" } }', strict=strict)
+    collections = {v for v in result.bind_vars.values() if isinstance(v, str)}
+    assert "Document" not in collections
+    assert "people" in collections
+
+
 def test_probe_subject_typed_nowhere_still_takes_the_default_contract() -> None:
     # A subject only the probe uses has no outer home: non-strict keeps the
     # documented default-collection fallback, strict refuses (#90's second action).
