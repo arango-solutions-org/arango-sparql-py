@@ -1,6 +1,6 @@
 [project]
 name = "arango-sparql-py"
-version = "0.11.1"
+version = "0.11.2"
 description = "Python-native SPARQL 1.1 to AQL transpiler for ArangoDB."
 readme = "README.md"
 license = "MIT"
@@ -9,6 +9,11 @@ dependencies = [
   "python-arango>=8.1.1",
   "rdflib>=7.0",
   "fastapi>=0.100.0",
+  # opentelemetry-api 1.46.0 (2026-12-04) made get_logger's arguments after the
+  # name keyword-only; fastapi 0.164 and 0.165 call them positionally, so every
+  # request through the service raises TypeError (fastapi/fastapi#16871). Lift
+  # the cap once a fastapi release passes the service tests against 1.46.
+  "opentelemetry-api<1.46",
   "uvicorn[standard]>=0.20.0",
   "pydantic>=2.6",
 ]
