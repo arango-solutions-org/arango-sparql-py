@@ -3710,6 +3710,12 @@ with SPARQL's error rules (``translate/three_valued.py``):
 null when an operand is, except that ``&&`` is false when
 an operand is false and ``||`` true when one is true. An
 operand that cannot be null keeps the plain AQL.
+A builtin or XSD cast (all but ``BOUND``, ``COALESCE``,
+``IF`` and ``EXISTS``) is null when an argument that can be
+null is (``three_valued.strict_call``, #255): AQL's
+``LOWER(null)`` is ``""``, ``LENGTH(null)`` and
+``TO_NUMBER(null)`` 0, where SPARQL's builtin is an error
+that leaves a BIND unbound.
 
 The second bug (1 of 5, ``pp35``) was a real
 *scope-stack propagation* defect in

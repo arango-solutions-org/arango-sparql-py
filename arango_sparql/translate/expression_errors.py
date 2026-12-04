@@ -66,6 +66,11 @@ def unbound_variables(node: Any, in_scope: Callable[[str], bool]) -> list[str]:
     return out
 
 
+def operands(node: Any) -> Any:
+    """The sub-expressions and terms of a rdflib expression node."""
+    return _operands(node)
+
+
 def _operands(node: Any) -> Any:
     """The sub-expressions of a rdflib expression node."""
     for key, value in node.items():
@@ -157,13 +162,14 @@ def can_be_null(node: Any, maybe_unbound: Callable[[str], bool]) -> bool:
 
     A constant cannot, nor a variable bound in every row. A comparison or a
     boolean operator can when an operand can (:mod:`three_valued`), and so
-    can a function, except one whose AQL is never null (``_AQL_NEVER_NULL``,
-    the XSD casts, ``BOUND``, ``EXISTS``) and a ``COALESCE`` with an operand
-    that cannot. Arithmetic always can: a non-numeric operand makes it null.
+    can a builtin or cast, which is null when an argument is
+    (:func:`three_valued.strict_call`, #255), except ``BOUND`` and ``EXISTS``
+    and a ``COALESCE`` with an operand that cannot. Arithmetic always can: a
+    non-numeric operand makes it null.
 
-    A function given values of the wrong type is an error in SPARQL that
-    its AQL may answer as a value instead (``REGEX`` on a number). That is
-    #255, not counted here.
+    A function given a bound value of the wrong type is an error in SPARQL
+    that its AQL may answer as a value instead (``REGEX`` on a number); that
+    is not counted here.
     """
     if isinstance(node, Variable):
         return maybe_unbound(str(node))
@@ -172,11 +178,9 @@ def can_be_null(node: Any, maybe_unbound: Callable[[str], bool]) -> bool:
     name = getattr(node, "name", None)
     if not isinstance(name, str):
         return False
-    if name in _NEVER_ERROR or name in _ERROR_TOLERANT or name in _AQL_NEVER_NULL:
+    if name in _NEVER_ERROR or name in _ERROR_TOLERANT:
         return False
-    if name == "Function" and str(node.get("iri")) in _AQL_NEVER_NULL_CASTS:
-        return False
-    operands = list(_operands(node))
+    args = list(_operands(node))
     if name == "Builtin_COALESCE":
-        return all(can_be_null(o, maybe_unbound) for o in operands)
-    return name in _ARITHMETIC or any(can_be_null(o, maybe_unbound) for o in operands)
+        return all(can_be_null(o, maybe_unbound) for o in args)
+    return name in _ARITHMETIC or any(can_be_null(o, maybe_unbound) for o in args)
