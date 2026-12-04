@@ -67,11 +67,11 @@ dependencies = [
 
 [[package]]
 name = "arango-query-core"
-version = "0.2.4"
+version = "0.2.12"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/39/37/a368936b8848c4b95a2fefb1593fa2336b8cdabe036d1e680ba576746efa/arango_query_core-0.2.4.tar.gz", hash = "sha256:9e9026774858e9dff68d6b0860edf19647b98febfa6e9eca4b6fb2bce2c85d02", size = 94021, upload-time = "2026-10-21T17:32:13.087Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c7/ad/53225795c9cb0cc0230b17b7252ddf53115a266808def72b45512216b4d6/arango_query_core-0.2.12.tar.gz", hash = "sha256:ec711d0113b4dc7e0a5ef202335c2d9d9c3ea53fb3d3c8b1c1e01278fc88e98e", size = 125765, upload-time = "2026-12-04T16:35:10.955Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8e/28/7d0482922eeb400311b96c851be51f0d6dd3fbfab5cc21fbbff1fa727c47/arango_query_core-0.2.4-py3-none-any.whl", hash = "sha256:dc558f1a23602d593705269d41b7b6a4c26f2a5640dbc40162b321b6690736cf", size = 63616, upload-time = "2026-10-21T17:32:11.847Z" },
+    { url = "https://files.pythonhosted.org/packages/3d/a4/3b5ff8928a7affee169f3a5638607dfb5d9cdb871deca26dad8755907b64/arango_query_core-0.2.12-py3-none-any.whl", hash = "sha256:d0453035aa0ef35f83013f9c486575d79ceb3811b11c21140f0080a0dcc9a2ad", size = 71890, upload-time = "2026-12-04T16:35:09.211Z" },
 ]
 
 [package.optional-dependencies]
