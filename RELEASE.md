@@ -9,7 +9,8 @@
 `v0.7.1`), 0.7.2 (2026-11-10, tag `v0.7.2`), 0.8.0 (2026-11-16, tag
 `v0.8.0`), 0.8.1 (2026-11-18, tag `v0.8.1`), 0.9.0 (2026-11-24, tag
 `v0.9.0`), 0.10.0 (2026-12-01, tag `v0.10.0`), 0.11.0 (2026-12-02, tag
-`v0.11.0`) and 0.11.1 (2026-12-03, tag `v0.11.1`). Later releases follow
+`v0.11.0`), 0.11.1 (2026-12-03, tag `v0.11.1`) and 0.11.2
+(2026-12-04, tag `v0.11.2`). Later releases follow
 "Cut a release" below, minus the one-time setup. The workflow that does the upload —
 [`.github/workflows/publish.yml`](.github/workflows/publish.yml) — is **inert
 until a `v*` tag is pushed**, and mirrors `arango-query-core`'s proven setup
