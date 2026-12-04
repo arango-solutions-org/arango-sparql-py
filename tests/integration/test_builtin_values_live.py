@@ -1,13 +1,15 @@
 """SUBSTR and ENCODE_FOR_URI over bound values answer as pyoxigraph does, on ArangoDB (#255).
 
 AQL's SUBSTRING read a start of 0 or below from the end and took any number,
-so ``SUBSTR("abcd", 0, 2)`` was ``"d"`` where pyoxigraph (this repo's
-reference) gives no value; a start or length that is not an integer, and a
-source that is not a string, gave values too. AQL's ENCODE_URI_COMPONENT
-left ``!'()*`` as they are, which SPARQL encodes. The interpreter has no
-SUBSTRING, so these run on ArangoDB only, on a triples table and on PG
-documents with edge collections. Gated like the rest of the integration
-suite (``RUN_INTEGRATION=1``).
+so ``SUBSTR("abcd", 0, 2)`` was ``"d"`` where XPath's fn:substring, which
+SPARQL's SUBSTR is, gives ``"a"``; a start or length that is not an integer,
+and a source that is not a string, gave values where pyoxigraph (this repo's
+reference) gives none. pyoxigraph before 0.5.13 left a start below 1 and a
+negative length unbound too, so these need 0.5.13 or later. AQL's
+ENCODE_URI_COMPONENT left ``!'()*`` as they are, which SPARQL encodes. The
+interpreter has no SUBSTRING, so these run on ArangoDB only, on a triples
+table and on PG documents with edge collections. Gated like the rest of the
+integration suite (``RUN_INTEGRATION=1``).
 """
 
 from __future__ import annotations
@@ -42,7 +44,9 @@ from tests.integration.conftest import (
 
 pytestmark = pytest.mark.integration
 
-pytest.importorskip("pyoxigraph", reason="pyoxigraph is the ground truth for these tests")
+pytest.importorskip(
+    "pyoxigraph", minversion="0.5.13", reason="pyoxigraph is the ground truth for these tests"
+)
 
 _QUERY = "SELECT ?s ?x WHERE {{ ?s :email ?k OPTIONAL {{ ?s :age ?a }} BIND({call} AS ?x) }}"
 
@@ -60,6 +64,10 @@ CASES = [
         "SUBSTR(?a, 1, 1)",
         "SUBSTR(?k, ?a)",
         "SUBSTR(?k, 1, ?a)",
+        # A start below 1 or a negative length at run time.
+        "SUBSTR(?k, 1 - ?a, ?a + 2)",
+        "SUBSTR(?k, 1 - ?a)",
+        "SUBSTR(?k, 2, 0 - ?a)",
         # Already right, and still.
         "SUBSTR(?k, 2)",
         "SUBSTR(?k, 2, 0)",

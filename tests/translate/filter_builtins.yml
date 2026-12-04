@@ -124,10 +124,9 @@ cases:
     # ``SUBSTR(?n, 1, 3)`` — SPARQL §17.4.3.3 with all three args.
     # SPARQL ``start`` is 1-based; AQL ``SUBSTRING`` is 0-based, so
     # the emitter subtracts 1 in-line at execution time (works for
-    # both literal and variable ``start`` values). The string, an
-    # integral start of at least 1 and an integral length of at least 0
-    # are checked, or the result is null, as pyoxigraph errors (#255);
-    # AQL's SUBSTRING read a start of 0 or below from the end. The ``FILTER HAS
+    # both literal and variable ``start`` values). The string is checked,
+    # or the result is null; a constant integral start of at least 1 and
+    # length of at least 0 need nothing more (#255). The ``FILTER HAS
     # (doc1, "name")`` guard is contributed by the variable-object
     # BGP emitter (predicate-existence FILTER slice).
     sparql: |
@@ -168,7 +167,9 @@ cases:
     # through the same ``(start) - 1`` shift, exercising the case
     # where the offset is an attribute reference (``doc1.off``)
     # rather than a bind variable. Both ``?n`` and ``?off`` triples
-    # carry the predicate-existence guard.
+    # carry the predicate-existence guard. The start must be integral
+    # (#255), and a start below 1 counts from position 1, as XPath's
+    # fn:substring does; AQL's SUBSTRING would read it from the end.
     sparql: |
       PREFIX : <http://ex.org/>
       SELECT (SUBSTR(?n, ?off) AS ?suffix) WHERE { ?s :name ?n ; :off ?off }
@@ -176,7 +177,7 @@ cases:
       FOR doc1 IN @@c1_Document
       FILTER HAS(doc1, "name")
       FILTER HAS(doc1, "off")
-      LET bv4 = (FOR sub2 IN [doc1.name] FOR sub3 IN [doc1.off] RETURN IS_STRING(sub2) && IS_NUMBER(sub3) && FLOOR(sub3) == sub3 && sub3 >= 1 ? SUBSTRING(sub2, sub3 - 1) : null)[0]
+      LET bv4 = (FOR sub2 IN [doc1.name] FOR sub3 IN [doc1.off] RETURN IS_STRING(sub2) && IS_NUMBER(sub3) && FLOOR(sub3) == sub3 ? SUBSTRING(sub2, MAX([sub3 - 1, 0])) : null)[0]
       RETURN { suffix: bv4 }
     expected_bind_vars:
       "@c1_Document": "Document"

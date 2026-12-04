@@ -355,34 +355,41 @@ def translate_builtin(visitor: AlgebraVisitor, expr: Any) -> str:
         # variable-driven ``start`` is correctly shifted at execution
         # time, not just at translation time.
         #
-        # SPARQL's arguments are a string and integers, and pyoxigraph (this
-        # repo's reference) makes a start below 1 or a negative length an
-        # error too. AQL's SUBSTRING reads a start of 0 or below from the end
-        # and takes any number, so `SUBSTR("abcd", 0, 2)` was "d" (#255). The
-        # arguments are checked, and anything else is null: unbound. A stored
-        # number cannot say whether it was 2 or 2.0, so an integral one passes.
+        # SPARQL's arguments are a string and integers; anything else is an
+        # error, so null: unbound. A stored number cannot say whether it was
+        # 2 or 2.0, so an integral one passes. The characters taken are
+        # XPath fn:substring's, those at positions p with start <= p <
+        # start + length, so a start below 1 or a negative length is not an
+        # error: SUBSTR("abcd", 0, 2) is "a", SUBSTR("abcd", 2, -1) is "".
+        # AQL's SUBSTRING reads an offset below 0 from the end, so
+        # SUBSTR("abcd", 0, 2) was "d" (#255); the offset and length are
+        # clamped at 0 unless a constant start of at least 1 makes that moot.
         # rdflib's ``CompValue.get(key)`` returns the *key name string*
         # (not ``None``) when the attribute is absent, which would
         # crash the recursive expression translator. Probe ``keys()``
         # directly so the optional-length branch is unambiguous.
         has_length = "length" in expr.keys()
-        integers = [(expr.start, 1), *([(expr["length"], 0)] if has_length else [])]
-        for term, least in integers:
-            # A constant is checked here: an integer at least *least*, or the
-            # whole call is an error.
-            if isinstance(term, Literal) and (term.datatype not in _XSD_INTEGERS or int(term) < least):
-                return "null"
-        operands = [
-            visitor._translate_expr(expr.arg),
-            *(visitor._translate_expr(term) for term, _ in integers),
-        ]
+        integers = [expr.start, *([expr["length"]] if has_length else [])]
+        if any(isinstance(term, Literal) and term.datatype not in _XSD_INTEGERS for term in integers):
+            return "null"
+        operands = [visitor._translate_expr(expr.arg), *(visitor._translate_expr(term) for term in integers)]
         names = [visitor.builder.fresh_alias(prefix="sub") for _ in operands]
         loops = " ".join(f"FOR {name} IN [{operand}]" for name, operand in zip(names, operands, strict=True))
         checks = [f"IS_STRING({names[0]})"]
-        for (term, least), name in zip(integers, names[1:], strict=True):
+        for term, name in zip(integers, names[1:], strict=True):
             if not isinstance(term, Literal):
-                checks.append(f"IS_NUMBER({name}) && FLOOR({name}) == {name} && {name} >= {least}")
-        cut = f"{names[0]}, {names[1]} - 1" + (f", {names[2]}" if has_length else "")
+                checks.append(f"IS_NUMBER({name}) && FLOOR({name}) == {name}")
+        source, start = names[0], names[1]
+        from_one = isinstance(expr.start, Literal) and int(expr.start) >= 1
+        cut = f"{source}, {start} - 1" if from_one else f"{source}, MAX([{start} - 1, 0])"
+        if has_length:
+            length = names[2]
+            if not from_one:
+                cut += f", MAX([{start} + {length} - MAX([{start}, 1]), 0])"
+            elif isinstance(expr["length"], Literal) and int(expr["length"]) >= 0:
+                cut += f", {length}"
+            else:
+                cut += f", MAX([{length}, 0])"
         return f"({loops} RETURN {' && '.join(checks)} ? SUBSTRING({cut}) : null)[0]"
     if name == "Builtin_STRBEFORE":
         # ``STRBEFORE(str, sep)`` — substring up to (but not
