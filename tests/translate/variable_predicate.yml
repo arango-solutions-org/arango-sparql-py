@@ -148,7 +148,7 @@ cases:
       FOR k2 IN ATTRIBUTES(doc1, true)
       FILTER k2 NOT IN @_p1_sys_attrs
       COLLECT grp3 = NOT_NULL(doc1._uri, doc1._id) AGGREGATE agg4 = AVG(doc1[k2]), agg5 = AVG(doc1[k2])
-      FILTER (agg5 <= @_p2)
+      FILTER (agg5 == null ? null : (agg5 <= @_p2))
       RETURN { s: grp3, avg: agg4 }
     expected_bind_vars:
       "@c1_Document": "Document"

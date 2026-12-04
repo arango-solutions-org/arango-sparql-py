@@ -446,6 +446,8 @@ def _aggregate_apply(func: str, values: list[Any]) -> Any:
       null as one more distinct value; ``UNIQUE`` keeps null as a value.
     * ``MIN`` / ``MAX`` / ``AVG`` / ``SUM`` skip nulls; ``SUM`` over no rows
       is null (over only nulls it is 0).
+    * ``SUM`` / ``AVG`` are null when a value is not a number (a string, a
+      boolean): ``SUM(["a", 1])`` is null (#237).
     """
     non_null = [v for v in values if v is not None]
     if func == "COUNT":
@@ -454,6 +456,8 @@ def _aggregate_apply(func: str, values: list[Any]) -> Any:
         return len(_unique(values))
     if func == "UNIQUE":
         return _unique(values)
+    if func in ("SUM", "AVG") and any(not _AQL_BUILTINS["IS_NUMBER"](v) for v in non_null):
+        return None
     if func == "SUM":
         if not values:
             return None
@@ -801,6 +805,9 @@ def _eval_expr(
     py = re.sub(r"\bIN\b", " in ", py)
     try:
         return eval(py, {"__builtins__": {}}, namespace)  # noqa: S307 - test-only
+    except ZeroDivisionError:
+        # ArangoDB's ``x / 0`` is null (with a warning), not an error.
+        return None
     except TypeError:
         # Python cannot order None against a number; AQL can (null sorts
         # first). Emitted by the aggregate error read ``(nulls > 0 ? …)``,

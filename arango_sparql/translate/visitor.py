@@ -1492,6 +1492,7 @@ class AlgebraVisitor:
         # Real aggregates: everything but the group-key Samples.
         aggregates: list[tuple[str, str]] = []  # (alias, "AGG(expr)")
         null_counts: dict[str, str] = {}  # argument expression → alias counting its nulls
+        row_count: list[str] = []  # the one COUNT(1) alias, once an ungrouped SUM / AVG needs it
         count_into: str | None = None
         non_sample_aggs = [a for a in node.A if not self._is_group_key_sample(a, group_vars)]
 
@@ -1615,8 +1616,19 @@ class AlgebraVisitor:
                     # Ungrouped over no rows, AQL's SUM / AVG are null; SPARQL's
                     # Sum and Avg of an empty group are 0 (SPARQL 1.1
                     # §18.5.1.3-4) — the read COUNT already uses (issue #49).
-                    # MIN / MAX of an empty group are unbound in both.
-                    read = f"NOT_NULL({agg_alias}, 0)"
+                    # MIN / MAX of an empty group are unbound in both. Over rows,
+                    # null is a value that is not a number, an error that stays
+                    # unbound (#237), so 0 is read only when there are none.
+                    if not row_count:
+                        row_count.append(self.builder.fresh_alias(prefix="rows"))
+                        aggregates.append((row_count[0], "COUNT(1)"))
+                    read = f"({row_count[0]} == 0 ? 0 : {agg_alias})"
+                if agg.name in ("Aggregate_Sum", "Aggregate_Avg"):
+                    # AQL's SUM / AVG are null when a value is not a number
+                    # (``SUM(["a", 1])``), as SPARQL's are an error (§18.5.1),
+                    # so the result can be unbound and is joined and compared as
+                    # such (#237).
+                    self.state.maybe_unbound.add(agg_var)
                 if agg.name in ("Aggregate_Min", "Aggregate_Max", "Aggregate_Sample"):
                     self.state.maybe_unbound.add(agg_var)
                 # SAMPLE skips an unbound value, as COUNT does; the others fail.
@@ -1715,13 +1727,15 @@ class AlgebraVisitor:
         )
 
     def _argument_may_be_unbound(self, agg: Any) -> bool:
-        """Whether the aggregate's argument can be unbound in some solution
-        (it is, or mentions, a variable in ``state.maybe_unbound``)."""
+        """Whether the aggregate's argument can be unbound or an error in some
+        solution: a variable in ``state.maybe_unbound``, or an expression whose
+        AQL can be null there (``can_be_null``: one over such a variable, or
+        arithmetic, which a division by zero or a non-number makes null; #237).
+        """
         v = agg.vars
         if v == "*":
             return False
-        names = {str(v)} if isinstance(v, Variable) else _expression_variable_names(v)
-        return bool(names & self.state.maybe_unbound)
+        return can_be_null(v, self.state.maybe_unbound.__contains__)
 
     def _unbound_is_error(
         self, read: str, arg_expr: str, aggregates: list[tuple[str, str]], null_counts: dict[str, str]
