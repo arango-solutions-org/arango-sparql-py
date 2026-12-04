@@ -29,7 +29,7 @@ possibly-unbound value translates as it did.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -132,3 +132,31 @@ def connective(
         # A condition reads ``null`` as false, so a null operand decides nothing here.
         body = f"({' || '.join(names)}) ? true : ({_any_null(null_names)} ? null : false)"
     return _wrap(loops, body)
+
+
+#: Builtins that read a missing value without an error (§17.4.1): BOUND,
+#: COALESCE, IF (its condition is guarded where it is translated) and EXISTS.
+#: Every other builtin and every XSD cast is an error when an argument is.
+NOT_STRICT = frozenset(
+    {"Builtin_BOUND", "Builtin_COALESCE", "Builtin_IF", "Builtin_EXISTS", "Builtin_NOTEXISTS"}
+)
+
+
+def strict_call(
+    builder: AqlQueryBuilder,
+    nullable: Sequence[str],
+    emit: Callable[[dict[int, str]], str],
+    nodes: Sequence[object],
+) -> str:
+    """A builtin call that is ``null`` when one of its *nullable* arguments is.
+
+    AQL reads ``null`` as a value in most functions (``LOWER(null)`` is
+    ``""``, ``LENGTH(null)`` 0, ``TO_NUMBER(null)`` 0); SPARQL's builtin is an
+    error, which leaves a BIND unbound (#255). *nullable* are the arguments'
+    AQL, *nodes* their algebra nodes. An argument too costly to repeat is
+    named once with ``FOR``; *emit* translates the call with each node read as
+    the name given for it (a map from ``id(node)``).
+    """
+    names, loops = _named(builder, nullable)
+    body = emit({id(node): name for node, name in zip(nodes, names, strict=True)})
+    return _wrap(loops, f"{_any_null(names)} ? null : {body}")

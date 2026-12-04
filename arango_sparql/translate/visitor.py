@@ -45,7 +45,7 @@ from .builder import (
 )
 from .copies import CopyRow, copies_interchangeable, drop_repeated_copies, emit_attribute_across_copies
 from .date_arithmetic import compare_instants, date_shift, instant, is_date_shift, is_duration_literal
-from .expression_errors import can_be_null, can_error, certainly_error, unbound_variables
+from .expression_errors import can_be_null, can_error, certainly_error, operands, unbound_variables
 from .filter_builtins import translate_builtin, translate_function
 from .minus_exists import emit_minus
 from .mixed_store import emit_routed_triple, route_subject
@@ -406,6 +406,9 @@ class AlgebraVisitor:
     one row per IRI (:func:`.copies.copies_interchangeable`, #124). ``None``
     keeps every copy."""
     state: _BindingState = field(default_factory=_BindingState)
+    _named_operands: dict[int, str] = field(default_factory=dict, repr=False)
+    """While a strict builtin is emitted (:meth:`_strict_call`): the AQL name
+    given to each of its arguments that can be null, by ``id`` of the node."""
 
     # ------------------------------------------------------------------
     # Dispatch
@@ -4253,6 +4256,10 @@ class AlgebraVisitor:
         ``translateFilterExpression`` / ``translateFilterTerm`` /
         ``translateFilterFunction`` switch.
         """
+        named = self._named_operands.get(id(expr))
+        if named is not None:
+            # An argument a strict builtin already named (:meth:`_strict_call`).
+            return named
         in_scope = self.state.var_to_expr.__contains__
         if not isinstance(expr, Variable) and certainly_error(expr, in_scope):
             # Needs the value of a variable nothing binds: an error in every
@@ -4413,7 +4420,7 @@ class AlgebraVisitor:
         # expression nodes (relational / arithmetic / unary / boolean
         # composition above) recurse back here.
         if name.startswith("Builtin_"):
-            return translate_builtin(self, expr)
+            return self._strict_call(expr, translate_builtin)
 
         # ----- Function call (XSD constructor casts, etc.) ---------------
         # rdflib emits a ``Function`` node for IRI-named function calls
@@ -4421,13 +4428,37 @@ class AlgebraVisitor:
         # ``xsd:integer(?x)`` (SPARQL 1.1 §17.5). Delegated to
         # :mod:`filter_builtins` so this over-cap module doesn't grow.
         if name == "Function":
-            return translate_function(self, expr)
+            return self._strict_call(expr, translate_function)
 
         raise UnsupportedSparqlError(
             f"FILTER expression node {name!r} is not yet supported (see "
             f"references/arango-sparql/src/lib/filter-translator.js for the "
             f"legacy implementation)"
         )
+
+    def _strict_call(self, expr: Any, emit: Callable[[AlgebraVisitor, Any], str]) -> str:
+        """A builtin or cast that is null when an argument that can be null is (#255).
+
+        SPARQL's builtins (all but BOUND, COALESCE, IF and EXISTS) and XSD
+        casts are an error when an argument is, where AQL's functions read
+        ``null`` as a value: ``LOWER(null)`` is ``""``, ``TO_NUMBER(null)`` 0.
+        """
+        if expr.name in three_valued.NOT_STRICT:
+            return emit(self, expr)
+        nodes = [o for o in operands(expr) if self._can_be_null(o)]
+        if not nodes:
+            return emit(self, expr)
+        nullable = [self._translate_expr(o) for o in nodes]
+
+        def emit_named(named: dict[int, str]) -> str:
+            saved = self._named_operands
+            self._named_operands = {**saved, **named}
+            try:
+                return emit(self, expr)
+            finally:
+                self._named_operands = saved
+
+        return three_valued.strict_call(self.builder, nullable, emit_named, nodes)
 
     def _can_be_null(self, expr: Any) -> bool:
         """Whether *expr*'s AQL can be ``null`` in some row (#238): it reads a
