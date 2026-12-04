@@ -25,13 +25,33 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin
 
-from rdflib import Literal
+from rdflib import Literal, URIRef
 
 from ..errors import UnsupportedSparqlError
 from .minus_exists import emit_exists_filter
 
 if TYPE_CHECKING:
     from .visitor import AlgebraVisitor
+
+
+def _regex_flags(expr: Any) -> str:
+    """REGEX's or REPLACE's flags, ``""`` when it has none.
+
+    SPARQL's flags are a string literal (§17.4.3.14). A number crashed the
+    translation, and a variable was read as its own name (#255): both are
+    refused.
+    """
+    # ``in``, not ``get``: CompValue.get returns the key's name when absent.
+    node = expr["flags"] if "flags" in expr.keys() else None
+    if node is None:
+        return ""
+    value = node.toPython() if isinstance(node, Literal) else None
+    if not isinstance(value, str):
+        shown = node.n3() if hasattr(node, "n3") else repr(node)
+        raise UnsupportedSparqlError(
+            f'{expr.name.removeprefix("Builtin_")} flags must be a string literal such as "i"; got {shown}'
+        )
+    return value
 
 
 def translate_builtin(visitor: AlgebraVisitor, expr: Any) -> str:
@@ -74,10 +94,7 @@ def translate_builtin(visitor: AlgebraVisitor, expr: Any) -> str:
         # AQL's REGEX_TEST takes a single boolean for case-insensitive.
         # Map ``i`` → caseInsensitive=true; warn on flags we cannot
         # express so the operator knows what was lost.
-        flags_node = expr.get("flags")
-        flag_str = ""
-        if flags_node is not None:
-            flag_str = flags_node.toPython() if isinstance(flags_node, Literal) else str(flags_node)
+        flag_str = _regex_flags(expr)
         case_insensitive = "true" if "i" in flag_str.lower() else "false"
         unsupported_flags = set(flag_str.lower()) - {"i", ""}
         if unsupported_flags:
@@ -248,10 +265,7 @@ def translate_builtin(visitor: AlgebraVisitor, expr: Any) -> str:
         text = visitor._translate_expr(expr.arg)
         pattern = visitor._translate_expr(expr.pattern)
         replacement = visitor._translate_expr(expr.replacement)
-        flags_node = expr.get("flags")
-        flag_str = ""
-        if flags_node is not None:
-            flag_str = flags_node.toPython() if isinstance(flags_node, Literal) else str(flags_node)
+        flag_str = _regex_flags(expr)
         case_insensitive = "true" if "i" in flag_str.lower() else "false"
         unsupported_flags = set(flag_str.lower()) - {"i", ""}
         if unsupported_flags:
@@ -340,16 +354,43 @@ def translate_builtin(visitor: AlgebraVisitor, expr: Any) -> str:
         # subtraction happens inline in the emitted AQL so a
         # variable-driven ``start`` is correctly shifted at execution
         # time, not just at translation time.
-        source = visitor._translate_expr(expr.arg)
-        start_expr = visitor._translate_expr(expr.start)
+        #
+        # SPARQL's arguments are a string and integers; anything else is an
+        # error, so null: unbound. A stored number cannot say whether it was
+        # 2 or 2.0, so an integral one passes. The characters taken are
+        # XPath fn:substring's, those at positions p with start <= p <
+        # start + length, so a start below 1 or a negative length is not an
+        # error: SUBSTR("abcd", 0, 2) is "a", SUBSTR("abcd", 2, -1) is "".
+        # AQL's SUBSTRING reads an offset below 0 from the end, so
+        # SUBSTR("abcd", 0, 2) was "d" (#255); the offset and length are
+        # clamped at 0 unless a constant start of at least 1 makes that moot.
         # rdflib's ``CompValue.get(key)`` returns the *key name string*
         # (not ``None``) when the attribute is absent, which would
         # crash the recursive expression translator. Probe ``keys()``
         # directly so the optional-length branch is unambiguous.
-        if "length" not in expr.keys():
-            return f"SUBSTRING({source}, ({start_expr}) - 1)"
-        length_expr = visitor._translate_expr(expr["length"])
-        return f"SUBSTRING({source}, ({start_expr}) - 1, {length_expr})"
+        has_length = "length" in expr.keys()
+        integers = [expr.start, *([expr["length"]] if has_length else [])]
+        if any(isinstance(term, Literal) and term.datatype not in _XSD_INTEGERS for term in integers):
+            return "null"
+        operands = [visitor._translate_expr(expr.arg), *(visitor._translate_expr(term) for term in integers)]
+        names = [visitor.builder.fresh_alias(prefix="sub") for _ in operands]
+        loops = " ".join(f"FOR {name} IN [{operand}]" for name, operand in zip(names, operands, strict=True))
+        checks = [f"IS_STRING({names[0]})"]
+        for term, name in zip(integers, names[1:], strict=True):
+            if not isinstance(term, Literal):
+                checks.append(f"IS_NUMBER({name}) && FLOOR({name}) == {name}")
+        source, start = names[0], names[1]
+        from_one = isinstance(expr.start, Literal) and int(expr.start) >= 1
+        cut = f"{source}, {start} - 1" if from_one else f"{source}, MAX([{start} - 1, 0])"
+        if has_length:
+            length = names[2]
+            if not from_one:
+                cut += f", MAX([{start} + {length} - MAX([{start}, 1]), 0])"
+            elif isinstance(expr["length"], Literal) and int(expr["length"]) >= 0:
+                cut += f", {length}"
+            else:
+                cut += f", MAX([{length}, 0])"
+        return f"({loops} RETURN {' && '.join(checks)} ? SUBSTRING({cut}) : null)[0]"
     if name == "Builtin_STRBEFORE":
         # ``STRBEFORE(str, sep)`` — substring up to (but not
         # including) the first occurrence of ``sep``, or ``""``
@@ -375,7 +416,11 @@ def translate_builtin(visitor: AlgebraVisitor, expr: Any) -> str:
         # slices reached for the non-existent ``URL_ENCODE``; the
         # live-execution harness caught the typo against ArangoDB
         # 3.12.)
-        return f"ENCODE_URI_COMPONENT({visitor._translate_expr(expr.arg)})"
+        # It leaves ``!'()*`` as they are, which SPARQL encodes (#255).
+        encoded = f"ENCODE_URI_COMPONENT({visitor._translate_expr(expr.arg)})"
+        marks = visitor.builder.bind(list(_URI_SUB_MARKS), hint="marks")
+        codes = visitor.builder.bind([f"%{ord(c):02X}" for c in _URI_SUB_MARKS], hint="codes")
+        return f"SUBSTITUTE({encoded}, {marks}, {codes})"
     if name == "Builtin_ABS":
         return f"ABS({visitor._translate_expr(expr.arg)})"
     if name == "Builtin_CEIL":
@@ -559,6 +604,32 @@ def _timezone_duration_expr(s: str) -> str:
 # XSD namespace prefix — the constructor-cast functions
 # (``xsd:double(...)`` etc.) all live under this IRI.
 _XSD = "http://www.w3.org/2001/XMLSchema#"
+
+#: The integer datatypes (XSD's derivation from xsd:decimal), which SUBSTR's
+#: start and length must have (§17.4.3.3).
+_XSD_INTEGERS: frozenset[URIRef] = frozenset(
+    URIRef(_XSD + name)
+    for name in (
+        "integer",
+        "int",
+        "long",
+        "short",
+        "byte",
+        "nonNegativeInteger",
+        "nonPositiveInteger",
+        "negativeInteger",
+        "positiveInteger",
+        "unsignedLong",
+        "unsignedInt",
+        "unsignedShort",
+        "unsignedByte",
+    )
+)
+
+#: Characters JavaScript's encodeURIComponent (AQL's ENCODE_URI_COMPONENT)
+#: leaves as they are that SPARQL's ENCODE_FOR_URI percent-encodes: every
+#: character but A-Z, a-z, 0-9, "-", ".", "_" and "~" (§17.4.3.11).
+_URI_SUB_MARKS = ("!", "'", "(", ")", "*")
 
 # XSD constructor casts that collapse to a numeric value. SPARQL 1.1
 # §17.5 treats ``xsd:double`` / ``xsd:float`` / ``xsd:decimal`` as

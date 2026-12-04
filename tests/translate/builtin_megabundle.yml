@@ -114,22 +114,24 @@ cases:
   - name: encode_for_uri_basic
     # ``ENCODE_FOR_URI(str)`` — SPARQL 1.1 §17.4.2.8 percent-encoding
     # of every reserved/unsafe char (everything outside the unreserved
-    # set ``A-Za-z0-9-._~``). AQL's ``ENCODE_URI_COMPONENT`` matches
-    # JavaScript's ``encodeURIComponent`` semantics, which is exactly
-    # SPARQL's required behavior. NOTE: this pins ``ENCODE_URI_COMPONENT``
-    # explicitly because an earlier slice emitted the non-existent
-    # ``URL_ENCODE`` and shipped without a golden — the live-execution
-    # harness caught it against ArangoDB 3.12.
+    # set ``A-Za-z0-9-._~``). AQL's ``ENCODE_URI_COMPONENT`` follows
+    # JavaScript's ``encodeURIComponent``, which leaves ``!'()*`` as they
+    # are, so SUBSTITUTE encodes those five after it (#255). NOTE: this
+    # pins ``ENCODE_URI_COMPONENT`` explicitly because an earlier slice
+    # emitted the non-existent ``URL_ENCODE`` and shipped without a
+    # golden — the live-execution harness caught it against ArangoDB 3.12.
     sparql: |
       PREFIX : <http://ex.org/>
       SELECT (ENCODE_FOR_URI(?n) AS ?e) WHERE { ?s :n ?n }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
       FILTER HAS(doc1, "n")
-      LET bv2 = ENCODE_URI_COMPONENT(doc1.n)
+      LET bv2 = SUBSTITUTE(ENCODE_URI_COMPONENT(doc1.n), @_p1_marks, @_p2_codes)
       RETURN { e: bv2 }
     expected_bind_vars:
       "@c1_Document": "Document"
+      "_p1_marks": ["!", "'", "(", ")", "*"]
+      "_p2_codes": ["%21", "%27", "%28", "%29", "%2A"]
 
   # ---- COALESCE ------------------------------------------------------
 
