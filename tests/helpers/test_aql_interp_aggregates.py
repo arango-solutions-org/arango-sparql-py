@@ -55,6 +55,21 @@ def test_sum_over_only_nulls_is_zero_not_null() -> None:
     assert _one(aql, [{"v": None}]) == 0
 
 
+@pytest.mark.parametrize("aggregate", ["SUM", "AVG"])
+@pytest.mark.parametrize("value", ["a", "30", True])
+def test_sum_and_avg_over_a_value_that_is_not_a_number_are_null(aggregate: str, value: Any) -> None:
+    # ArangoDB: SUM(["a", 1]), SUM(["30", 1]), SUM([true, 1]) and AVG(["a", 1])
+    # are all null (#237); a null value is still skipped.
+    aql = f"FOR doc1 IN @@c1\nCOLLECT AGGREGATE s = {aggregate}(doc1.v)\nRETURN {{ r: s }}"
+    assert _one(aql, [{"v": value}, {"v": 1}, {"v": None}]) is None
+
+
+def test_division_by_zero_is_null() -> None:
+    # ArangoDB: ``RETURN 1/0`` is null (with a warning), not an error.
+    rows = run_aql_subset("FOR doc1 IN @@c1\nRETURN { r: doc1.v / 0 }", {"@c1": "C"}, {"C": [{"v": 1}]})
+    assert rows == [{"r": None}]
+
+
 def test_unique_keeps_true_apart_from_one_but_merges_one_and_one_point_zero() -> None:
     # ArangoDB: UNIQUE([1, true, 1.0, 0, false]) == [1, true, 0, false].
     docs = [{"v": v} for v in (1, True, 1.0, 0, False)]
