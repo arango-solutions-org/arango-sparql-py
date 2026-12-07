@@ -93,8 +93,9 @@ class LLMClient(Protocol):
 
         The bundled clients also take ``timeout=`` (seconds, for this call
         only), which :class:`~arango_sparql.nl2sparql.engine_adapter.EngineProviderBridge`
-        passes when it is given a ``timeout`` callable. A client without it
-        still satisfies this protocol; the bridge then never passes one."""
+        passes whenever its ``timeout`` callable gives a number. A client
+        without it still satisfies this protocol, but is called without one
+        only when the bridge has no callable or the callable gives ``None``."""
         ...
 
 
