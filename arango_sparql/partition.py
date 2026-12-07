@@ -142,7 +142,7 @@ def translate_partition(
             "DESCRIBE legs are not part of the WP-C2 contract"
         )
 
-    check_term_joins(parsed.algebra, resolver.ontology)  # #233, as in api.translate
+    term_plan = check_term_joins(parsed.algebra, resolver.ontology)  # #233, as in api.translate
     key_vars = [k.lstrip("?") for k in canonical_keys]
     builder = AqlQueryBuilder()
     with resolver.collecting_warnings() as resolver_warnings:  # this translation's only (#157)
@@ -154,7 +154,9 @@ def translate_partition(
             tenant_id=tenant_id,
             extra_projection=key_vars,
             query_triples=collect_query_triples(parsed.algebra),
+            unbox_results=True,
         )
+        visitor.state.term_plan = term_plan
         visitor.visit(parsed.algebra)
         aql, bind_vars = builder.finalize()
 

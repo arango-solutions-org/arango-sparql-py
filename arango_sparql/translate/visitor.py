@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import datetime
 import decimal
+import functools
 import logging
 from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, field
@@ -66,6 +67,7 @@ from .predicates import LoopEmitter, LoopPlan, PredicateCall, extract_predicate_
 from .resolver import ResolvedClass, ResolvedProperty, SchemaResolver, is_synthetic_iri
 from .subselect import emit_to_multiset
 from .tenant_scope import enforce_classes_tenant_scope
+from .term_boxes import BOX_TAG, TermPlan, unbox
 from .union_paths import emit_union
 from .variable_predicates import emit_variable_predicate_triple
 
@@ -180,6 +182,16 @@ class _BindingState:
     tenant: _TenantCommitment = field(default_factory=_TenantCommitment)
     """The query's tenant commitment, shared with every nested scope
     (:meth:`share_query_state`)."""
+
+    term_plan: TermPlan = field(default_factory=TermPlan)
+    """The ``VALUES`` constants emitted boxed (:mod:`.term_boxes`, #233),
+    from :func:`.term_joins.check_term_joins`; shared with every nested scope
+    (:meth:`share_query_state`)."""
+    box_tag_placeholder: str | None = None
+    """This scope's bind placeholder for :data:`.term_boxes.BOX_TAG`, minted
+    the first time a boxed variable is unboxed. Not shared, as
+    :attr:`tenant_bind_placeholder` is not handed back: a child discarded after
+    a probe pass would leave a shared one undeclared."""
 
     tenant_bind_placeholder: str | None = None
     """Cached ``@_pN_tenant`` bind placeholder so every tenant
@@ -333,6 +345,7 @@ class _BindingState:
         child.counters = self.counters
         child.tenant = self.tenant
         child.tenant_bind_placeholder = self.tenant_bind_placeholder
+        child.term_plan = self.term_plan
 
 
 def _subject_equals(value: str) -> Callable[[str], str]:
@@ -405,6 +418,12 @@ class AlgebraVisitor:
     child visitors: whether a union of a class's member collections may keep
     one row per IRI (:func:`.copies.copies_interchangeable`, #124). ``None``
     keeps every copy."""
+    unbox_results: bool = False
+    """Whether this visitor's RETURN is the query's result, so a boxed
+    ``VALUES`` constant (:mod:`.term_boxes`, #233) is returned as its AQL value.
+    Set by the top-level :func:`arango_sparql.api.translate` and
+    :func:`arango_sparql.partition.translate_partition`; a child visitor's
+    RETURN feeds a join in its parent, which compares the boxes."""
     state: _BindingState = field(default_factory=_BindingState)
     _named_operands: dict[int, str] = field(default_factory=dict, repr=False)
     """While a strict builtin is emitted (:meth:`_strict_call`): the AQL name
@@ -563,7 +582,8 @@ class AlgebraVisitor:
                     f"unbound variable ?{term}; the WHERE pattern did "
                     f"not bind it"
                 )
-            return mapped
+            # The template is the query's result, as a SELECT's RETURN is.
+            return self._value_of(str(term), mapped)
         if isinstance(term, URIRef):
             return self.builder.bind(str(term), hint="uri")
         if isinstance(term, Literal):
@@ -1536,7 +1556,7 @@ class AlgebraVisitor:
                     )
                 # A variable the pattern never binds is unbound in every
                 # solution, so it counts nothing: ``null`` below.
-                arg_expr = self._aggregate_arg_expr(agg, pattern_scope, unbound="null")
+                arg_expr = self._aggregate_arg_expr(agg, pattern_scope, unbound="null", unbox=False)
                 # AQL's COUNT and COUNT_DISTINCT both count null, and an
                 # unbound variable is null here (issue #46), so count only
                 # the rows where the argument has a value — except where
@@ -1578,6 +1598,19 @@ class AlgebraVisitor:
                 # positional argument controls variable substitution. Calling
                 # ``agg.get("separator", " ")`` therefore returned the key
                 # name ``"separator"`` when the clause omitted SEPARATOR.
+                if (
+                    distinct
+                    and isinstance(agg.vars, Variable)
+                    and str(agg.vars) in self.state.term_plan.boxed_vars
+                ):
+                    # De-duplicating boxes keeps 30 and 30.0 apart, as SPARQL
+                    # does, but their AQL strings are one text; how a term is
+                    # written is #233's other half.
+                    raise UnsupportedSparqlError(
+                        f"GROUP_CONCAT(DISTINCT ?{agg.vars}) over constants carried as RDF terms "
+                        "is not supported yet: AQL writes some distinct terms as one string "
+                        "(arango-solutions-org/arango-sparql-py#233)"
+                    )
                 arg_expr = self._aggregate_arg_expr(agg, pattern_scope)
                 raw_sep = getattr(agg, "separator", None)
                 separator = _term_to_python(raw_sep) if raw_sep is not None else " "
@@ -1685,7 +1718,9 @@ class AlgebraVisitor:
         state.maybe_unbound &= set(state.var_to_expr)
         state.date_shift_vars &= set(state.var_to_expr)
 
-    def _aggregate_arg_expr(self, agg: Any, scope: dict[str, str], *, unbound: str | None = None) -> str:
+    def _aggregate_arg_expr(
+        self, agg: Any, scope: dict[str, str], *, unbound: str | None = None, unbox: bool = True
+    ) -> str:
         """Translate the argument of a SPARQL aggregate to an AQL expression.
 
         Handles three input shapes rdflib produces:
@@ -1697,6 +1732,10 @@ class AlgebraVisitor:
             counts nothing) and is refused otherwise.
           * ``vars`` is a richer expression node → fall through to the
             FILTER expression translator.
+
+        A variable that can hold a boxed term is read unboxed
+        (``translate/term_boxes.py``, #233), unless ``unbox`` is false: COUNT
+        keeps the boxes, so ``COUNT(DISTINCT ?x)`` tells ``30`` from ``30.0``.
         """
         v = agg.vars
         if v == "*":
@@ -1707,7 +1746,7 @@ class AlgebraVisitor:
                 if unbound is not None:
                     return unbound
                 raise UnsupportedSparqlError(f"aggregate references unbound variable ?{v}")
-            return mapped
+            return self._value_of(str(v), mapped) if unbox else mapped
         return self._translate_expr(v)
 
     def _counts_every_row(self, agg: Any, scope: dict[str, str]) -> bool:
@@ -4245,6 +4284,21 @@ class AlgebraVisitor:
         ">=": ">=",
     }
 
+    def _value_of(self, name: str, expr: str) -> str:
+        """*expr*, the AQL bound to ``?name``, read as a value: unboxed where
+        a boxed ``VALUES`` constant can be in it (:mod:`.term_boxes`, #233).
+        A join compares ``var_to_expr`` itself, so a box still keeps its term
+        apart there."""
+        if name not in self.state.term_plan.boxed_vars:
+            return expr
+        return unbox(expr, self._box_tag)
+
+    def _box_tag(self) -> str:
+        """This scope's bind placeholder for :data:`.term_boxes.BOX_TAG`."""
+        if self.state.box_tag_placeholder is None:
+            self.state.box_tag_placeholder = self.builder.bind(BOX_TAG, hint="term_box")
+        return self.state.box_tag_placeholder
+
     def _translate_expr(self, expr: Any) -> str:
         """Translate a SPARQL Algebra expression node to an AQL expression
         string.
@@ -4304,7 +4358,7 @@ class AlgebraVisitor:
                 # ``NOT_NULL(?z, -3)`` from translating.
                 self._warn_unbound_variable(str(expr))
                 return "null"
-            return mapped
+            return self._value_of(str(expr), mapped)
         if isinstance(expr, URIRef):
             return self.builder.bind(str(expr), hint="uri")
         if isinstance(expr, Literal):
@@ -4562,7 +4616,16 @@ class AlgebraVisitor:
                     f"in WHERE."
                 )
             mapping.append((key, expr))
-        self.builder.return_object(mapping, distinct=self.state.distinct)
+        # The query's own result is unboxed (#233); a child's rows keep their
+        # boxes for the joins its parent makes on them.
+        unwrap: dict[str, Callable[[str], str]] = {}
+        if self.unbox_results:
+            unwrap = {
+                key: functools.partial(self._value_of, key)
+                for key, _ in mapping
+                if key in self.state.term_plan.boxed_vars
+            }
+        self.builder.return_object(mapping, distinct=self.state.distinct, unwrap=unwrap)
 
 
 # ----------------------------------------------------------------------

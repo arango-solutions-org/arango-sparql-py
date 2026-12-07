@@ -1,4 +1,4 @@
-"""Joins the translator cannot decide by RDF term, refused before emission.
+"""Joins the translator cannot decide by RDF value: boxed or refused before emission.
 
 SPARQL joins, MINUS and EXISTS substitution compare RDF **terms** (§18.3:
 compatible mappings agree on the term of every shared variable). The
@@ -77,13 +77,22 @@ variable, records what kind of term each binder gives it:
 
 Wherever two parts of the query join on a variable and one side is a constant
 or computed value, the pair must be one whose equal AQL values are equal
-terms; otherwise the query is refused with ``E_SPARQL_UNSUPPORTED``, naming
-the variable and both kinds.
+terms, or one whose ``VALUES`` constant no stored value of the variable can
+be as a term (:func:`_never_same_term`): that constant is then emitted *boxed*
+(``translate/term_boxes.py``, #233 part 2), so it equals no stored value and
+only a box of the same term. :func:`check_term_joins` returns those constants
+as a :class:`~arango_sparql.translate.term_boxes.TermPlan`. Otherwise the
+query is refused with ``E_SPARQL_UNSUPPORTED``, naming the variable and both
+kinds. A constant one join needs plain and another boxed, and two constants of
+one term spelled two ways AQL does not compare as one, are refused. Only a
+``VALUES`` cell of the joined variable itself can be boxed: a copy under
+another name (a ``BIND``, an aggregate) is read unboxed, so it is judged as
+before.
 
 Two stored binders are not checked: a variable used as a subject in one
 triple and as a datatype property's value in another compares a stored IRI
 with a stored string, which this translator has always compared by value,
-and only carrying term metadata (#233's second part) decides it.
+and still does: stored values carry no term to box (decided 2026-12-07, #278).
 
 What is safe (equal AQL values are equal terms, as the results serialiser
 renders stored values, ``service/protocol/results.py::_classify_value``):
@@ -111,7 +120,8 @@ renders stored values, ``service/protocol/results.py::_classify_value``):
   ``/`` with a stored IRI (every stored identifier is an absolute IRI, a
   ``_:`` blank node, or an ``_id`` of the form ``collection/key``).
 
-Everything else is refused: a language-tagged literal, a numeric literal
+Everything else is boxed where it is a ``VALUES`` constant no stored value
+can be as a term, and refused otherwise: a language-tagged literal, a numeric literal
 other than an integer (``30.0``, ``3.0e1``), a zoned date, dateTime or other
 typed literal, against a stored value of another or no declared type (a zoned
 date or dateTime even against a declared range: AQL compares its lexical form,
@@ -147,6 +157,7 @@ from rdflib.paths import AlternativePath, InvPath, MulPath, SequencePath
 
 from ..errors import UnsupportedSparqlError
 from ..iri_shape import looks_like_iri
+from .term_boxes import TermPlan
 
 _ISSUE = "arango-solutions-org/arango-sparql-py#233"
 
@@ -237,6 +248,9 @@ class _Shape:
     node: bool = False
     """A declared literal reached as a zero-length path's end, through the
     emitter's node set (``graph_nodes.py``, #243)."""
+    term: Any = None
+    """For a ``VALUES`` cell (a federation seed included), the constant
+    itself: the one kind of binder that can be emitted boxed (#233, part 2)."""
 
     def aql_types(self) -> frozenset[str]:
         if self.kind in (_IRI, _IRI_STORED, _TYPE_STORED):
@@ -289,21 +303,69 @@ class _Shape:
 Binders = dict[str, frozenset[_Shape]]
 
 
-def check_term_joins(algebra: Any, ontology: Any) -> None:
-    """Refuse a query that joins terms its AQL would compare by value alone.
+def check_term_joins(algebra: Any, ontology: Any) -> TermPlan:
+    """Decide how a query's joins compare terms, refusing those it cannot.
 
     *algebra* is rdflib's translated query (``ParsedQuery.algebra``);
     *ontology* the resolver's ``rdflib.Graph``, read for which properties
     are object properties and which XSD range a datatype property declares.
-    Raises :class:`~arango_sparql.errors.UnsupportedSparqlError`.
+
+    Returns the ``VALUES`` constants to emit boxed (:mod:`term_boxes`): those
+    whose term no stored value they meet can be, although their AQL values
+    can be equal (``VALUES ?a { 30.0 }`` against a stored integer). Raises
+    :class:`~arango_sparql.errors.UnsupportedSparqlError` for a join it can
+    neither answer plain nor answer boxed.
     """
-    _Walker(ontology).walk(algebra, {})
+    walker = _Walker(ontology)
+    walker.walk(algebra, {})
+    return walker.plan()
+
+
+#: A ``VALUES`` constant as one RDF term: ``(variable, datatype, value, language)``
+#: (:func:`_term_key`). Two cells that are one term (``30.0`` and ``30.00``,
+#: ``"30"^^xsd:int`` and ``30``) share a key, so they are boxed alike.
+_Key = tuple[str, str, Any, str]
 
 
 class _Walker:
     def __init__(self, ontology: Any) -> None:
         self._ontology = ontology
         self._any_stored_cache: frozenset[_Shape] | None = None
+        # #233 part 2: what each VALUES constant's joins need of it.
+        self._plain: dict[_Key, tuple[_Shape, _Shape, str]] = {}
+        """Constants a join needs plain: equal AQL values are equal terms there."""
+        self._box: dict[_Key, tuple[_Shape, _Shape, str]] = {}
+        """Constants a join needs boxed: equal AQL values are never equal terms there."""
+        self._apart: list[tuple[str, _Shape, _Shape, str]] = []
+        """Two different constants whose AQL values can be equal: one must be boxed."""
+        self._seen: dict[_Key, set[Any]] = {}
+        """Each VALUES constant's key → the rdflib terms written for it."""
+
+    def plan(self) -> TermPlan:
+        """The constants to box, once every join has been walked."""
+        boxed: dict[_Key, _Shape] = {}
+        for key, (constant, other, where) in self._box.items():
+            if key in self._plain:
+                plain_other, plain_where = self._plain[key][1], self._plain[key][2]
+                raise UnsupportedSparqlError(
+                    f"?{key[0]} holds {constant.describe()}, which is joined in {plain_where} "
+                    f"with {plain_other.describe()}, where it must compare as its AQL value, and "
+                    f"in {where} with {other.describe()}, which can never be the same RDF term. "
+                    f"The translator cannot carry one constant both ways ({_ISSUE})."
+                )
+            boxed[key] = constant
+        for var, a, b, where in self._apart:
+            keys = [(_term_key(var, shape.term), shape) for shape in (a, b)]
+            if any(key in boxed for key, _ in keys):
+                continue  # a box never equals the other constant, boxed or not
+            free = [(key, shape) for key, shape in keys if key not in self._plain]
+            if not free:
+                _refuse(f"?{var} is joined in {where}", a, b)
+            for key, shape in free:
+                boxed[key] = shape
+        return TermPlan(
+            {(key[0], term): (key[1], key[3]) for key in boxed for term in self._seen.get(key, ())}
+        )
 
     def _any_stored(self, where: str) -> frozenset[_Shape]:
         """What a variable predicate's or a negated path's object can be: a
@@ -368,7 +430,12 @@ class _Walker:
         if name == "ToMultiSet":
             return self.walk(node.p, outer)
         if name == "values":
-            return _values(_get(node, "res") or [])
+            binders = _values(_get(node, "res") or [])
+            for var, shapes in binders.items():
+                for shape in shapes:
+                    if shape.term is not None:
+                        self._seen.setdefault(_term_key(var, shape.term), set()).add(shape.term)
+            return binders
         if name == "Project":
             inner = self.walk(node.p, outer)
             keep = {str(v) for v in _get(node, "PV") or []}
@@ -542,8 +609,33 @@ class _Walker:
         for var in left.keys() & right.keys():
             for a in left[var]:
                 for b in right[var]:
-                    if not _safe(a, b):
-                        _refuse(f"?{var} is joined in {where}", a, b)
+                    self._join(var, a, b, where)
+
+    def _join(self, var: str, a: _Shape, b: _Shape, where: str) -> None:
+        """Answer the pair plain, record a ``VALUES`` constant it needs plain
+        or boxed (decided in :meth:`plan`), or refuse it."""
+        if _safe(a, b):
+            for constant, other in ((a, b), (b, a)):
+                # A partner whose AQL value can equal the constant's needs it
+                # plain. Another constant does not: the two are one term (``_safe``),
+                # so share a key and are emitted alike.
+                if constant.term is not None and other.term is None and not _never_aql_equal(constant, other):
+                    self._plain.setdefault(_term_key(var, constant.term), (constant, other, where))
+            return
+        if a.term is not None and b.term is not None:
+            # Two VALUES constants of different terms whose AQL values can be
+            # equal (``VALUES ?a { 30 } VALUES ?a { 30.0 }``): boxing either keeps
+            # them apart, if both are terms AQL holds faithfully. One term in
+            # two spellings AQL does not compare as one (``Z`` and ``+00:00``
+            # on a dateTime) is refused: a box holds the spelling.
+            if _UNKNOWN not in (a.kind, b.kind) and _term_key(var, a.term) != _term_key(var, b.term):
+                self._apart.append((var, a, b, where))
+                return
+        for constant, other in ((a, b), (b, a)):
+            if constant.term is not None and _never_same_term(constant, other):
+                self._box.setdefault(_term_key(var, constant.term), (constant, other, where))
+                return
+        _refuse(f"?{var} is joined in {where}", a, b)
 
     def _expression_patterns(self, expr: Any, env: Binders) -> None:
         """Check every ``EXISTS`` pattern inside *expr* against the row it
@@ -734,11 +826,15 @@ def _as_computed(shapes: frozenset[_Shape], what: str) -> frozenset[_Shape]:
     another declared range rather than skipped as stored-with-stored. It keeps
     the stored value's lexical form, so it joins the property it came from
     even where the datatype has several lexical forms (a date).
+
+    A copy of a ``VALUES`` cell is no cell: it is emitted as the cell's
+    unboxed value (``visitor._value_of``), so it loses the constant that would
+    let :meth:`_Walker.plan` box it, and is answered plain or refused (#233).
     """
     return frozenset(
         _Shape(_COPY, s.datatype, example=f"{what} of {s.example}")
         if s.kind == _STORED and s.datatype not in (None, _MIXED)
-        else s
+        else replace(s, term=None)
         for s in shapes
     )
 
@@ -953,15 +1049,102 @@ def _values(rows: Iterable[dict[Any, Any]]) -> Binders:
                 shape = _literal_shape(term)
             else:
                 continue  # UNDEF
-            out = _merge(out, {str(var): frozenset({shape})})
+            out = _merge(out, {str(var): frozenset({replace(shape, term=term)})})
     return out
+
+
+def _term_key(var: str, term: Any) -> _Key:
+    """*term*, a ``VALUES`` constant of *var*, as one RDF term: its canonical
+    datatype (``""`` for an IRI, the integer family as ``xsd:integer``), its
+    value, and its language tag lower-cased. pyoxigraph joins ``30.0`` with
+    ``30.00``, ``"2.5e0"^^xsd:double`` with ``2.5``, ``"30"^^xsd:int`` with
+    ``30``, and ``"A"@en`` with ``"A"@EN``; each pair shares a key."""
+    if not isinstance(term, Literal):
+        return (var, "", str(term), "")
+    if term.language:
+        return (var, _LANG_STRING, str(term), term.language.lower())
+    datatype = _canonical(str(term.datatype)) if term.datatype is not None else _STRING
+    value = term.toPython()
+    # A value rdflib does not convert (a datatype it does not know, an
+    # ill-typed form) comes back as the Literal: keyed by its lexical form.
+    return (var, datatype, str(term) if isinstance(value, Literal) else value, "")
+
+
+def _never_aql_equal(a: _Shape, b: _Shape) -> bool:
+    """Whether a value of *a* and one of *b* can never be equal in AQL, so a
+    join between them matches nothing whatever their terms."""
+    if not (a.aql_types() & b.aql_types()):
+        return True
+    pair = {a.kind, b.kind}
+    if pair == {_LITERAL, _IRI_STORED}:
+        literal = a if a.kind == _LITERAL else b
+        # A plain string with no ':' or '/' is no stored identifier's text.
+        return literal.text is not None and ":" not in literal.text and "/" not in literal.text
+    if pair == {_LITERAL, _STORED}:
+        literal, stored = (a, b) if a.kind == _LITERAL else (b, a)
+        # A date or time is stored as its lexical form, which has digits: a
+        # string without any can equal none of them.
+        return (
+            literal.datatype == _STRING
+            and stored.datatype in _LEXICAL - {_ANY_URI}
+            and literal.text is not None
+            and not any(c.isdigit() for c in literal.text)
+        )
+    if pair == {_IRI, _STORED}:
+        stored = a if a.kind == _STORED else b
+        # A date or time's lexical form starts with a digit or "-"; an IRI
+        # starts with its scheme's letter.
+        return stored.datatype in _LEXICAL - {_ANY_URI}
+    return False
+
+
+def _never_same_term(constant: _Shape, other: _Shape) -> bool:
+    """Whether *constant*, a ``VALUES`` cell, can never be the same RDF term
+    as a value of *other*, a stored value or a copy of one, so it can be
+    emitted boxed (#233, part 2).
+
+    Against a stored value of no declared range, the term is the one the
+    results serialiser renders (decided 2026-12-01): an IRI-shaped string an
+    IRI, another string a plain literal, an integral number an
+    ``xsd:integer``, another number an ``xsd:double``, a boolean an
+    ``xsd:boolean``; never a decimal, a float, a language-tagged or another
+    typed literal. A zero-length path's node (#256), a class read as the
+    store reads it (#206), a property of several ranges, and a computed value
+    are not decided here."""
+    if constant.kind not in (_LITERAL, _IRI) or other.node:
+        return False
+    if other.kind == _IRI_STORED:
+        return constant.kind == _LITERAL
+    if other.kind in (_STORED, _COPY) and other.datatype not in (None, _MIXED):
+        # A literal of the declared range. The same datatype is a value
+        # comparison ``_safe`` answers, or one AQL cannot make (a zoned date,
+        # a language tag the store does not keep): not decided here.
+        return constant.kind == _IRI or constant.datatype != other.datatype
+    if other.kind == _STORED_ANY or (other.kind == _STORED and other.datatype is None):
+        if constant.kind == _IRI:
+            return not looks_like_iri(str(constant.term))
+        if constant.datatype == _STRING:
+            return looks_like_iri(str(constant.term))
+        if constant.datatype == _DOUBLE:
+            return _integral(constant.term)
+        return constant.datatype not in (_INTEGER, _BOOLEAN)
+    return False
+
+
+def _integral(term: Any) -> bool:
+    """Whether a numeric constant's value is a whole number."""
+    try:
+        value = float(str(term))
+    except ValueError:
+        return False
+    return math.isfinite(value) and value == int(value)
 
 
 def _safe(a: _Shape, b: _Shape) -> bool:
     """Whether equal AQL values on *a* and *b* are always equal RDF terms."""
     if a.stored and b.stored:
         return True  # out of scope: see the module docstring
-    if not (a.aql_types() & b.aql_types()):
+    if _never_aql_equal(a, b):
         return True  # never equal in AQL either
     if _UNKNOWN in (a.kind, b.kind):
         return False
@@ -1005,9 +1188,7 @@ def _safe(a: _Shape, b: _Shape) -> bool:
     if pair <= {_IRI, _IRI_STORED}:
         return True
     if pair == {_LITERAL, _IRI_STORED}:
-        literal = a if a.kind == _LITERAL else b
-        # A plain string with no ':' or '/' is no stored identifier's text.
-        return literal.text is not None and ":" not in literal.text and "/" not in literal.text
+        return False  # a literal is no IRI; ``_never_aql_equal`` kept the strings no identifier has
     if _STORED_ANY in pair:
         other = b if a.kind == _STORED_ANY else a
         # Rendered by its text: a stored string equal to an IRI of the
@@ -1022,32 +1203,23 @@ def _safe(a: _Shape, b: _Shape) -> bool:
                 # A constant the user wrote as a literal is no IRI (only
                 # constants reach here: a computed string is of unknown term).
                 return other.text is not None and not looks_like_iri(other.text)
+            if other.datatype == _DOUBLE and other.term is not None:
+                # A VALUES double that is no whole number equals only a stored
+                # number that is none either, which renders as that xsd:double
+                # (pyoxigraph joins doubles by value: "2.5e0" with 2.5).
+                return not _integral(other.term)
             return other.datatype in (_INTEGER, _BOOLEAN)
         return False
     if pair == {_LITERAL, _STORED}:
         literal, stored = (a, b) if a.kind == _LITERAL else (b, a)
         if stored.datatype == _MIXED:
             return False
-        if (
-            literal.datatype == _STRING
-            and stored.datatype in _LEXICAL - {_ANY_URI}
-            and literal.text is not None
-            and not any(c.isdigit() for c in literal.text)
-        ):
-            # A date or time is stored as its lexical form, which has digits:
-            # a string without any can equal none of them, in AQL or as a term.
-            return True
         if stored.datatype is None:
             return literal.datatype in _FAITHFUL
         return _same_datatype_safe(literal, stored)
     if pair == {_LITERAL}:
         return _same_datatype_safe(a, b)
-    if pair == {_IRI, _STORED}:
-        stored = a if a.kind == _STORED else b
-        # A date or time is stored as its lexical form, which starts with a
-        # digit or "-"; an IRI starts with its scheme's letter. Never equal.
-        return stored.datatype in _LEXICAL - {_ANY_URI}
-    return False  # an IRI with a literal, stored or not
+    return False  # an IRI with a literal, stored or not (``_never_aql_equal`` kept a stored date)
 
 
 def _merge(a: Binders, b: Binders) -> Binders:

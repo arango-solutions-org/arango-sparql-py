@@ -4,11 +4,13 @@ The cases and facts are in :mod:`tests.helpers.term_join_cases`. Every
 answered case runs on a triples table and on PG documents with an edge
 collection and must match pyoxigraph on the same facts, including the ones
 the in-memory interpreter cannot run (a sub-select column joined to a stored
-value, MINUS over VALUES with ``UNDEF``). Every refused case is refused on
-both. Live because whether ArangoDB's ``==`` on a stored number and a bound
-one agrees with the term rule is the claim under test (``30`` stored, ``30``
-bound; ``2.5`` stored as a double, ``2.00`` bound). Gated like the rest of
-the integration suite (``RUN_INTEGRATION=1``).
+value, MINUS over VALUES with ``UNDEF``). So does every boxed case and every
+read of a boxed column. Every refused case is refused on both. Live because
+whether ArangoDB's ``==`` on a stored number and a bound one agrees with the
+term rule is the claim under test (``30`` stored, ``30`` bound; ``2.5`` stored
+as a double, ``2.00`` bound), as is that a boxed constant equals no stored
+value and its own box only. Gated like the rest of the integration suite
+(``RUN_INTEGRATION=1``).
 """
 
 from __future__ import annotations
@@ -25,6 +27,8 @@ from arango_sparql.translate.resolver import SchemaResolver
 from tests.helpers.oxi import drop_null_bindings, normalize_oxi_row, oxi_bindings
 from tests.helpers.term_join_cases import (
     ANSWERED,
+    BOXED,
+    BOXED_READS,
     DATA,
     EX,
     PEOPLE,
@@ -100,7 +104,9 @@ def _multiset(rows: list[dict[str, Any]]) -> list[str]:
 
 
 @pytest.mark.parametrize("mapping", sorted(_ONTOLOGIES))
-@pytest.mark.parametrize("where", ANSWERED)
+@pytest.mark.parametrize(
+    "where", ANSWERED + BOXED_READS + [pytest.param(p.values[0], id=p.id) for p in BOXED]
+)
 def test_a_join_whose_equal_values_are_equal_terms_matches_oxigraph(
     db: Any, oxi_store: Any, mapping: str, where: str
 ) -> None:
