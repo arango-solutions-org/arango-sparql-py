@@ -1,6 +1,7 @@
 # Proposal: joins that compare RDF terms (#233, part 2)
 
-Status: **Proposed, awaiting decisions** (2026-12-07). Part 1 (#245, merged
+Status: **Accepted** (2026-12-07). Arthur accepted all five recommendations;
+see [Decisions](#decisions). Not yet implemented. Part 1 (#245, merged
 060a95d, released in 0.11.0) refuses the joins this proposal would answer.
 Part 1 is described in PRD §6.6 (the "Joins compare terms, or are refused" row) and
 `arango_sparql/translate/term_joins.py`.
@@ -181,21 +182,25 @@ Each piece needs its own check:
 - **Verify on ArangoDB before building on it:** an index lookup with an array
   operand returns nothing and still uses the index.
 
-## Decisions for Arthur
+## Decisions
 
-1. **Approach.** Box constants (recommended) or tag every row (#247's design).
-2. **Output fidelity, phase 2.** Should `/sparql` render declared ranges and
-   constants as their exact terms? Recommended: yes. Clients that read
-   `datatype` see the change, for example a declared decimal no longer comes
-   back as `xsd:integer`. `/execute` and `translate()` rows stay as they are.
-3. **Two places that stay compared by value.** First, a constant in a triple
-   pattern: `?s :age 30.0` matches a stored 30, while `VALUES ?a { 30.0 }` will
-   not. Second, two stored binders of different terms: a string attribute whose
-   text is an IRI joins that IRI's subject. Recommended: keep both as they are
-   for now. The first is how lookups are written, and changing the second could
-   empty existing PG queries that join on string keys. Each would get its own
-   issue.
-4. **FILTER, phase 3.** In scope (recommended), or a separate issue.
-5. **Stored language tags.** File an analyzer issue for optional triples-table
-   language and datatype columns only when a real dataset needs tagged literals
-   (recommended), or now.
+Arthur decided all five on 2026-12-07, each as recommended.
+
+1. **Approach: box constants.** Row tagging, #247's design, is not used.
+2. **Output fidelity: yes, in phase 2.** `/sparql` renders declared ranges and
+   constants as their exact terms. Clients that read `datatype` see the change;
+   for example, a declared decimal no longer comes back as `xsd:integer`.
+   `/execute` and `translate()` rows stay as they are and gain an optional
+   `terms` map.
+3. **Two places stay compared by value for now.**
+   - A constant in a triple pattern: `?s :age 30.0` matches a stored 30, while
+     `VALUES ?a { 30.0 }` will not. This is how lookups are written. Tracked in
+     #277.
+   - Two stored binders of different terms: a string attribute whose text is an
+     IRI joins that IRI's subject. Changing it could empty existing PG queries
+     that join on string keys. Tracked in #278.
+4. **FILTER: in scope, as phase 3.**
+5. **Stored language tags: wait for a dataset that needs them.** An analyzer
+   issue for optional triples-table language and datatype columns is filed only
+   when a real dataset needs tagged literals. Until then, a language-tagged
+   constant against `rdf:langString` stays refused.
