@@ -47,7 +47,7 @@ class TestReasoningModelRequestBodyShape:
     def test_gpt5_omits_temperature(self, monkeypatch: pytest.MonkeyPatch) -> None:
         captured: dict[str, Any] = {}
 
-        def _fake_post_json(self, path, body, *, headers):  # noqa: ANN001
+        def _fake_post_json(self, path, body, *, headers, timeout):  # noqa: ANN001
             captured["body"] = body
             return _fake_openai_response()
 
@@ -64,7 +64,7 @@ class TestReasoningModelRequestBodyShape:
     def test_gpt4o_mini_keeps_temperature(self, monkeypatch: pytest.MonkeyPatch) -> None:
         captured: dict[str, Any] = {}
 
-        def _fake_post_json(self, path, body, *, headers):  # noqa: ANN001
+        def _fake_post_json(self, path, body, *, headers, timeout):  # noqa: ANN001
             captured["body"] = body
             return _fake_openai_response()
 

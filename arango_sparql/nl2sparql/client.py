@@ -89,7 +89,12 @@ class LLMClient(Protocol):
     model: str
 
     def generate(self, messages: list[dict[str, str]]) -> LLMResponse:
-        """Send ``messages`` to the backend and return the parsed envelope."""
+        """Send ``messages`` to the backend and return the parsed envelope.
+
+        The bundled clients also take ``timeout=`` (seconds, for this call
+        only), which :class:`~arango_sparql.nl2sparql.engine_adapter.EngineProviderBridge`
+        passes when it is given a ``timeout`` callable. A client without it
+        still satisfies this protocol; the bridge then never passes one."""
         ...
 
 
@@ -125,12 +130,27 @@ class _BaseHttpClient:
         self.temperature = temperature
         self.timeout = timeout
 
+    def _call_timeout(self, timeout: float | None) -> float:
+        """The timeout one call runs under: the client's own, or a shorter one
+        passed for that call. A per-call timeout never lengthens the client's.
+
+        ``requests`` applies it to connecting and to each wait for data, not to
+        the call's total; a model that sends its whole reply at the end is
+        bounded by it. Not positive (zero, negative, NaN) is refused before any
+        request is sent."""
+        if timeout is None:
+            return self.timeout
+        if not timeout > 0:
+            raise ValueError(f"a per-call timeout must be a positive number of seconds, got {timeout!r}")
+        return min(self.timeout, timeout)
+
     def _post_json(
         self,
         path: str,
         body: dict[str, Any],
         *,
         headers: dict[str, str],
+        timeout: float,
     ) -> dict[str, Any]:
         # Lazy import — keeps unit tests that never hit the network from
         # paying the ``requests`` import cost (and from blowing up in
@@ -138,7 +158,7 @@ class _BaseHttpClient:
         import requests
 
         url = f"{self.base_url}{path}"
-        resp = requests.post(url, json=body, headers=headers, timeout=self.timeout)
+        resp = requests.post(url, json=body, headers=headers, timeout=timeout)
         resp.raise_for_status()
         return resp.json()
 
@@ -184,7 +204,8 @@ class OpenAICompatibleClient(_BaseHttpClient):
             timeout=timeout if timeout is not None else float(os.getenv("NL2SPARQL_TIMEOUT", "30")),
         )
 
-    def generate(self, messages: list[dict[str, str]]) -> LLMResponse:
+    def generate(self, messages: list[dict[str, str]], *, timeout: float | None = None) -> LLMResponse:
+        call_timeout = self._call_timeout(timeout)
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
@@ -196,7 +217,7 @@ class OpenAICompatibleClient(_BaseHttpClient):
         # default unchanged.
         if not _is_reasoning_model(self.model):
             body["temperature"] = self.temperature
-        data = self._post_json("/chat/completions", body, headers=headers)
+        data = self._post_json("/chat/completions", body, headers=headers, timeout=call_timeout)
         choice = (data.get("choices") or [{}])[0]
         message = choice.get("message") or {}
         content = str(message.get("content") or "")
@@ -251,7 +272,8 @@ class AnthropicClient(_BaseHttpClient):
         )
         self.max_tokens = max_tokens
 
-    def generate(self, messages: list[dict[str, str]]) -> LLMResponse:
+    def generate(self, messages: list[dict[str, str]], *, timeout: float | None = None) -> LLMResponse:
+        call_timeout = self._call_timeout(timeout)
         system_blocks: list[str] = []
         user_turns: list[dict[str, str]] = []
         for msg in messages:
@@ -273,7 +295,7 @@ class AnthropicClient(_BaseHttpClient):
             "messages": user_turns or [{"role": "user", "content": ""}],
             "temperature": self.temperature,
         }
-        data = self._post_json("/messages", body, headers=headers)
+        data = self._post_json("/messages", body, headers=headers, timeout=call_timeout)
         text = _extract_anthropic_text(data)
         usage = data.get("usage") or {}
         input_tokens = int(usage.get("input_tokens", 0) or 0)
@@ -407,9 +429,12 @@ class ScriptedLLMClient:
         self.model = model
         self.latency_ms = latency_ms
         self.calls: list[list[dict[str, str]]] = []
+        self.timeouts: list[float | None] = []
+        """The ``timeout`` each call was passed, ``None`` when it was not."""
 
-    def generate(self, messages: list[dict[str, str]]) -> LLMResponse:
+    def generate(self, messages: list[dict[str, str]], *, timeout: float | None = None) -> LLMResponse:
         self.calls.append(list(messages))
+        self.timeouts.append(timeout)
         # Simulate latency via perf_counter-equivalent sleep — avoids
         # making tests sensitive to system clock jitter while still
         # giving the pipeline a non-zero ``latency_ms`` to bookkeep.
