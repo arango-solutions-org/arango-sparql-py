@@ -55,8 +55,9 @@ proven independently of the pipeline re-point.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol, cast
 
 from arango_query_core.nl import FewShotIndex, cached_few_shot_index
 from arango_query_core.nl.grounding import LabelIndex, _local_name
@@ -88,6 +89,14 @@ PREDICATE_DUMP_THRESHOLD = 40
 _FEWSHOT_BANK_PATH = Path(__file__).resolve().parent / "fewshot_bank.yml"
 
 
+class _PerCallTimeoutClient(Protocol):
+    """An :class:`LLMClient` whose ``generate`` also takes ``timeout=``, as the
+    bundled clients' does. The bridge treats a client as one only when its
+    ``timeout`` callable gives a number."""
+
+    def generate(self, messages: list[dict[str, str]], *, timeout: float | None = None) -> LLMResponse: ...
+
+
 class EngineProviderBridge:
     """Adapt an :class:`LLMClient` to the engine's ``LLMProvider`` protocol.
 
@@ -112,10 +121,18 @@ class EngineProviderBridge:
     on the engine's stricter, prefix-sensitive stripper) preserves the
     standalone pipeline's extraction semantics exactly, so a completion with
     leading prose (``"Here you go:\\n\\n```sparql…"``) is handled identically.
+
+    ``timeout``, when given, is read before each call. A number is passed to the
+    client as that call's ``timeout=`` (the bundled clients take it, and use it
+    only to shorten their own); ``None`` makes the call without one. A caller
+    under a request deadline passes the time its request has left, so a call
+    started late cannot run for the client's whole timeout (arango-sparql-py#246).
+    The engine's ``LLMProvider.generate(system, user)`` is unchanged.
     """
 
-    def __init__(self, client: LLMClient) -> None:
+    def __init__(self, client: LLMClient, *, timeout: Callable[[], float | None] | None = None) -> None:
         self._client = client
+        self._timeout = timeout
         self.records: list[LLMCallRecord] = []
 
     def generate(self, system: str, user: str) -> tuple[str, dict[str, int]]:
@@ -125,9 +142,14 @@ class EngineProviderBridge:
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ]
+        call_timeout = self._timeout() if self._timeout is not None else None
         t0 = time.perf_counter()
         try:
-            response: LLMResponse = self._client.generate(messages)
+            response: LLMResponse = (
+                self._client.generate(messages)
+                if call_timeout is None
+                else cast(_PerCallTimeoutClient, self._client).generate(messages, timeout=call_timeout)
+            )
         except Exception as exc:
             elapsed_ms = int((time.perf_counter() - t0) * 1000)
             self.records.append(
