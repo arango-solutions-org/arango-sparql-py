@@ -29,6 +29,7 @@ from rdflib import Literal, URIRef
 
 from ..errors import UnsupportedSparqlError
 from .minus_exists import emit_exists_filter
+from .term_filters import emit_same_term
 
 if TYPE_CHECKING:
     from .visitor import AlgebraVisitor
@@ -75,6 +76,9 @@ def translate_builtin(visitor: AlgebraVisitor, expr: Any) -> str:
     """
     name = expr.name
 
+    if name == "Builtin_sameTerm":
+        # SPARQL 1.1 §17.4.1.8: decided on the terms its operands can be (#233, phase 3).
+        return emit_same_term(visitor, expr)
     if name == "Builtin_BOUND":
         # AQL convention: a missing/null attribute returns null.
         # ``BOUND(?v)`` is true iff the binding is non-null.

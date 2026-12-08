@@ -74,6 +74,16 @@ def compare(builder: AqlQueryBuilder, left: str, op: str, right: str, nullable: 
     return _wrap(loops, f"{_any_null(checked)} ? null : ({left_name} {op} {right_name})")
 
 
+def constant(builder: AqlQueryBuilder, value: bool, nullable: Sequence[str]) -> str:
+    """*value*, decided before emission, or ``null`` when one of the
+    *nullable* operands is: a comparison of an unbound value is an error."""
+    literal = "true" if value else "false"
+    if not nullable:
+        return f"({literal})"
+    names, loops = _named(builder, nullable)
+    return _wrap(loops, f"{_any_null(names)} ? null : {literal}")
+
+
 def negate(builder: AqlQueryBuilder, operand: str, nullable: bool) -> str:
     """``!operand``, ``null`` when the operand is."""
     if not nullable:

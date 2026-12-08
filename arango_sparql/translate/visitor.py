@@ -68,6 +68,7 @@ from .resolver import ResolvedClass, ResolvedProperty, SchemaResolver, is_synthe
 from .subselect import emit_to_multiset
 from .tenant_scope import enforce_classes_tenant_scope
 from .term_boxes import BOX_TAG, TermPlan, unbox
+from .term_filters import emit_comparison
 from .union_paths import emit_union
 from .variable_predicates import emit_variable_predicate_triple
 
@@ -4411,6 +4412,10 @@ class AlgebraVisitor:
 
         # ----- Relational ------------------------------------------------
         if name == "RelationalExpression":
+            # Decided on the terms its operands can be, where it can be (#233, phase 3).
+            decided = emit_comparison(self, expr)
+            if decided is not None:
+                return decided
             op = expr.op
             if op in self._RELATIONAL_OP_MAP:
                 left = self._translate_expr(expr.expr)
