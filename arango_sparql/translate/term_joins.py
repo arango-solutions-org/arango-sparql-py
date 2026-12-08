@@ -323,9 +323,13 @@ def check_term_joins(algebra: Any, ontology: Any) -> TermPlan:
     walker = _Walker(ontology)
     plan = walker.plan(walker.walk(algebra, {}))
     # Imported here: term_filters reads this module's term shapes (phase 3).
-    from .term_filters import decide_comparisons
+    from .term_filters import decide_comparisons, decide_term_functions
 
-    return replace(plan, comparisons=decide_comparisons(walker.comparisons, walker.boxed_keys))
+    return replace(
+        plan,
+        comparisons=decide_comparisons(walker.comparisons, walker.boxed_keys),
+        term_functions=decide_term_functions(walker.comparisons, walker.boxed_keys),
+    )
 
 
 @dataclass(frozen=True)
@@ -337,7 +341,9 @@ class PendingComparison:
     """``(id(node), index of an IN member or None)``: :attr:`TermPlan.comparisons`' key."""
     kind: str
     """``"equal"`` (``=``, ``!=``), ``"member"`` (one ``IN`` / ``NOT IN``
-    member against the tested value) or ``"same"`` (``sameTerm``)."""
+    member against the tested value), ``"same"`` (``sameTerm``), or a term
+    function's node name (``Builtin_DATATYPE``, ``Builtin_LANG``), whose two
+    operands are its argument."""
     operands: tuple[Any, Any]
     shapes: tuple[frozenset[_Shape], frozenset[_Shape]]
 
@@ -705,6 +711,9 @@ class _Walker:
                     self._pend((id(expr), index), "member", left, item, env)
         elif name == "Builtin_sameTerm":
             self._pend((id(expr), None), "same", _get(expr, "arg1"), _get(expr, "arg2"), env)
+        elif name in ("Builtin_DATATYPE", "Builtin_LANG"):
+            # A term function: both operands are its argument.
+            self._pend((id(expr), None), name, _get(expr, "arg"), _get(expr, "arg"), env)
         for key, value in expr.items():
             if key != "_vars":
                 self._comparisons(value, env)

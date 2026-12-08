@@ -26,7 +26,7 @@ from tests.helpers.oxi import (
     normalize_oxi_row,
     oxi_bindings,
 )
-from tests.helpers.term_filter_cases import BY_VALUE, DECIDED, REFUSED
+from tests.helpers.term_filter_cases import BY_VALUE, DECIDED, REFUSED, TERM_FUNCTIONS
 from tests.helpers.term_join_cases import DATA, EX, query
 
 oxi = pytest.importorskip("pyoxigraph", reason="pyoxigraph required for cross tests")
@@ -56,8 +56,8 @@ def test_a_comparison_decided_on_terms_matches_oxigraph(
 
 @pytest.mark.cross
 @pytest.mark.parametrize("ontology_ttl,docs_factory", MODELS)
-@pytest.mark.parametrize("select", BY_VALUE)
-def test_a_comparison_of_values_still_matches_oxigraph(
+@pytest.mark.parametrize("select", BY_VALUE + TERM_FUNCTIONS)
+def test_a_comparison_or_term_function_matches_oxigraph(
     ontology_ttl: str, docs_factory: Any, select: str
 ) -> None:
     sparql = query(select)

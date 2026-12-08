@@ -182,7 +182,10 @@ Every row of the first table becomes an answer that matches pyoxigraph. Also:
    (refused before) uses the join rules (`_safe`, `_never_same_term`), binds a
    constant as its box where its variable holds that term boxed, and is
    refused where the rules cannot tell. Comparisons inside aggregates are
-   decided too. Left out: term functions (`DATATYPE`, `LANG`, `STR`), which
+   decided too. `DATATYPE` and `LANG` return the term the walk knows
+   (`decide_term_functions`), and a box its own; of an IRI each is an error.
+   Left out: `STR`, and a term the walk does not know (a value of no declared
+   range, a stored `rdf:langString`, a column of several datatypes), which
    still read the AQL value.
 
 Upstream and outside these phases:

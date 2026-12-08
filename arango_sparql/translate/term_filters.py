@@ -1,4 +1,4 @@
-"""FILTER comparisons decided on RDF terms (#233 part 2, phase 3).
+"""FILTER comparisons and term functions decided on RDF terms (#233 part 2, phase 3).
 
 A FILTER's ``=``, ``!=``, ``IN``, ``NOT IN`` and ``sameTerm`` compare RDF
 terms; the emitted AQL compares JSON values, which lose what tells some terms
@@ -29,11 +29,17 @@ equal values are the same term, folded to false where no value of one is ever
 the term of the other, and refused (``E_SPARQL_UNSUPPORTED``) where the
 translator cannot tell. A boxed constant is compared boxed, so it is the same
 term as its own box only.
+
+``DATATYPE(x)`` and ``LANG(x)`` read the AQL value's JSON type, so a declared
+decimal was an ``xsd:integer`` and a boxed ``"A"@en`` had no language. Where
+every plain value of *x* has one term the walk knows they return it
+(:func:`decide_term_functions`, :func:`emit_term_function`), and a box returns
+its own datatype and language.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
 from rdflib import Literal, URIRef, Variable
@@ -41,7 +47,7 @@ from rdflib import Literal, URIRef, Variable
 from ..errors import UnsupportedSparqlError
 from ..iri_shape import looks_like_iri
 from . import three_valued
-from .term_boxes import BOX_TAG, Comparison
+from .term_boxes import BOX_TAG, Comparison, TermFunction
 from .term_joins import (
     _BOOLEAN,
     _COPY,
@@ -59,6 +65,7 @@ from .term_joins import (
     _STORED_NUMBER,
     _STRING,
     PendingComparison,
+    _column_term,
     _Key,
     _never_aql_equal,
     _never_same_term,
@@ -92,6 +99,8 @@ def decide_comparisons(
     every value either can hold."""
     merged: dict[tuple[int, int | None], PendingComparison] = {}
     for item in pending:
+        if item.kind in _TERM_FUNCTIONS:
+            continue  # :func:`decide_term_functions`
         seen = merged.get(item.key)
         if seen is not None:
             item = PendingComparison(
@@ -117,6 +126,52 @@ def decide_comparisons(
     for node, items in members.items():
         out.update(_membership(node, items, boxed))
     return out
+
+
+#: The term functions decided on terms, by the rdflib node name, and the box
+#: element holding each one's answer (``[tag, value, datatype, language]``).
+_TERM_FUNCTIONS = {"Builtin_DATATYPE": 2, "Builtin_LANG": 3}
+
+
+def decide_term_functions(
+    pending: Iterable[PendingComparison], boxed: frozenset[_Key]
+) -> dict[int, TermFunction]:
+    """``DATATYPE(x)`` / ``LANG(x)`` where every plain value of *x* has one
+    answer the walk knows: a declared range, a constant, a copy of either,
+    ``COUNT`` (one datatype, and its language or none), or an IRI (an error).
+    A box carries its own; *x* that can hold one is marked so. Anything else
+    reads the AQL value, as before (a stored value of no declared range, a
+    stored ``rdf:langString``, whose tag the store does not keep, a column of
+    several datatypes, a computed value of unknown term)."""
+    shapes: dict[int, tuple[str, Any, frozenset[_Shape]]] = {}
+    for item in pending:
+        if item.kind in _TERM_FUNCTIONS:
+            seen = shapes.get(item.key[0], (item.kind, item.operands[0], frozenset()))[2]
+            shapes[item.key[0]] = (item.kind, item.operands[0], seen | item.shapes[0])
+    out: dict[int, TermFunction] = {}
+    for node, (kind, operand, values) in shapes.items():
+        if not values:
+            continue  # an argument nothing binds: an error the visitor emits as such
+        name = str(operand) if isinstance(operand, Variable) else None
+        plain = [s for s in values if not (name and _boxed(name, s, boxed))]
+        decided = _term_function(kind, plain)
+        if decided is not None or len(plain) < len(values):
+            known, value = decided if decided is not None else (False, None)
+            out[node] = TermFunction(known, value, boxes=len(plain) < len(values))
+    return out
+
+
+def _term_function(kind: str, plain: list[_Shape]) -> tuple[bool, str | None] | None:
+    """``(True, answer)`` for every value of *plain*, or ``None`` if unknown."""
+    if not plain or all(s.kind in (_IRI, _IRI_STORED) and not s.node for s in plain):
+        return (True, None)  # no plain value, or DATATYPE / LANG of an IRI: an error
+    terms = {_column_term(s) for s in plain}
+    if None in terms:
+        return None
+    if kind == "Builtin_DATATYPE":
+        return (True, next(iter(terms)).datatype) if len(terms) == 1 else None  # type: ignore[union-attr]
+    languages = {t.language for t in terms if t is not None}
+    return (True, next(iter(languages))) if len(languages) == 1 else None
 
 
 def _equality(item: PendingComparison, boxed: frozenset[_Key]) -> Comparison | None:
@@ -354,6 +409,30 @@ def _boxed_constant(visitor: AlgebraVisitor, constant: Any, box: tuple[int, str,
 
     _, datatype, language = box
     return visitor.builder.bind([BOX_TAG, _term_to_python(constant), datatype, language], hint="term_box")
+
+
+def emit_term_function(visitor: AlgebraVisitor, expr: Any, fallback: Callable[[], str]) -> str:
+    """``DATATYPE(x)`` / ``LANG(x)``: the answer the walk knows for a plain
+    value, the box's own for a box, and *fallback* (the AQL value's reading)
+    where neither is known. An unbound *x* is the caller's (a strict builtin)."""
+    decided = visitor.state.term_plan.term_functions.get(id(expr))
+    if decided is None:
+        return fallback()
+    if not decided.known:
+        plain = fallback()
+    elif decided.value is None:
+        plain = "null"  # of an IRI: an error
+    else:
+        plain = visitor.builder.bind(decided.value)
+    if not decided.boxes:
+        return plain
+    raw = visitor.state.var_to_expr.get(str(expr.arg))
+    if raw is None:
+        return plain
+    tag = visitor._box_tag()
+    # A box's datatype is "" for an IRI, whose datatype and language are errors.
+    own = f'({raw}[2] == "" ? null : {raw}[{_TERM_FUNCTIONS[expr.name]}])'
+    return f"(IS_ARRAY({raw}) && {raw}[0] == {tag} ? {own} : {plain})"
 
 
 def _read(visitor: AlgebraVisitor, operand: Any, raw: frozenset[str]) -> str:

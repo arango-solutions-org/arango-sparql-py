@@ -124,3 +124,34 @@ REFUSED = [
         id="same_term_over_two_datatypes",
     ),
 ]
+
+#: ``DATATYPE`` and ``LANG`` of a value whose term the walk knows: a declared
+#: range, a boxed constant (which carries its own), an IRI (an error). Before
+#: phase 3 they read the AQL value: a declared decimal or double was an
+#: ``xsd:integer``, a date an ``xsd:string``, an IRI an ``xsd:string``, a
+#: boxed ``"A"@en`` had no language. (Rows compared whole, so no subjects.)
+TERM_FUNCTIONS = [
+    pytest.param("SELECT ?s (DATATYPE(?x) AS ?d) WHERE { ?s :score ?x }", id="datatype_of_declared_decimal"),
+    pytest.param("SELECT ?s (DATATYPE(?x) AS ?d) WHERE { ?s :rating ?x }", id="datatype_of_declared_double"),
+    pytest.param("SELECT ?s (DATATYPE(?x) AS ?d) WHERE { ?s :born ?x }", id="datatype_of_declared_date"),
+    pytest.param(
+        "SELECT ?s (DATATYPE(?o) AS ?d) WHERE { ?s :knows ?o }", id="datatype_of_an_iri_is_an_error"
+    ),
+    pytest.param("SELECT ?s (LANG(?o) AS ?d) WHERE { ?s :knows ?o }", id="lang_of_an_iri_is_an_error"),
+    pytest.param(
+        "SELECT ?s WHERE { ?s :rating ?r FILTER(DATATYPE(?r) = <http://www.w3.org/2001/XMLSchema#double>) }",
+        id="filter_on_datatype",
+    ),
+    pytest.param(
+        "SELECT (DATATYPE(?a) AS ?d) WHERE { VALUES ?a { 30.0 30 } OPTIONAL { ?t :age ?a } }",
+        id="datatype_of_a_box_and_a_stored_integer",
+    ),
+    pytest.param(
+        'SELECT (LANG(?n) AS ?l) (DATATYPE(?n) AS ?d) WHERE { VALUES ?n { "A"@EN } OPTIONAL { ?t :name ?n } }',
+        id="lang_of_a_box",
+    ),
+    pytest.param(
+        'SELECT (STR(?n) AS ?v) WHERE { VALUES ?n { "A"@en "B" } OPTIONAL { ?t :name ?n } FILTER(LANGMATCHES(LANG(?n), "en")) }',
+        id="langmatches_on_a_box",
+    ),
+]

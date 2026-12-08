@@ -31,7 +31,7 @@ from arango_sparql.errors import UnsupportedSparqlError
 from arango_sparql.translate.resolver import SchemaResolver
 from tests.helpers.output_term_cases import EXACT, assert_same_terms, oxi_terms, rendered_terms
 from tests.helpers.oxi import drop_null_bindings, normalize_oxi_row, oxi_bindings
-from tests.helpers.term_filter_cases import BY_VALUE, DECIDED
+from tests.helpers.term_filter_cases import BY_VALUE, DECIDED, TERM_FUNCTIONS
 from tests.helpers.term_filter_cases import REFUSED as FILTER_REFUSED
 from tests.helpers.term_join_cases import (
     ANSWERED,
@@ -151,7 +151,9 @@ def test_sparql_results_carry_the_terms_oxigraph_returns(
 
 
 @pytest.mark.parametrize("mapping", sorted(_ONTOLOGIES))
-@pytest.mark.parametrize("select", [pytest.param(p.values[0], id=p.id) for p in DECIDED] + BY_VALUE)
+@pytest.mark.parametrize(
+    "select", [pytest.param(p.values[0], id=p.id) for p in DECIDED] + BY_VALUE + TERM_FUNCTIONS
+)
 def test_a_filter_comparison_matches_oxigraph(db: Any, oxi_store: Any, mapping: str, select: str) -> None:
     sparql = query(select)
     res = translate(sparql, resolver=SchemaResolver.from_turtle(_ONTOLOGIES[mapping]))

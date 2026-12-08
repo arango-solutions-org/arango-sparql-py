@@ -168,3 +168,59 @@ def test_same_term_the_translator_cannot_decide_is_refused(where: str) -> None:
 def test_same_term_of_an_unbound_variable_is_an_error() -> None:
     aql, _ = _aql("SELECT ?s WHERE { ?s :age ?a FILTER(sameTerm(?zz, 30)) }")
     assert "FILTER null" in aql or "FILTER (null)" in aql
+
+
+@pytest.mark.parametrize(
+    "select,expected",
+    [
+        pytest.param(
+            "SELECT (DATATYPE(?x) AS ?d) WHERE { ?s :dec ?x }", _XSD + "decimal", id="declared_decimal"
+        ),
+        pytest.param("SELECT (DATATYPE(?x) AS ?d) WHERE { ?s :born ?x }", _XSD + "date", id="declared_date"),
+        pytest.param(
+            "SELECT (DATATYPE(?x) AS ?d) WHERE { ?s :code ?x }", _XSD + "string", id="declared_string"
+        ),
+        pytest.param('SELECT (LANG(?x) AS ?d) WHERE { VALUES ?x { "A"@EN } }', "en", id="tagged_constant"),
+        pytest.param("SELECT (LANG(?x) AS ?d) WHERE { ?s :dec ?x }", "", id="lang_of_a_declared_decimal"),
+        pytest.param("SELECT (DATATYPE(COUNT(?s)) AS ?d) WHERE { ?s :age ?a }", _XSD + "integer", id="count"),
+    ],
+)
+def test_a_term_function_of_a_known_term_is_that_term(select: str, expected: str) -> None:
+    aql, bind_vars = _aql(select)
+    assert expected in bind_vars.values()
+    assert "IS_NUMBER" not in aql
+
+
+@pytest.mark.parametrize(
+    "select",
+    [
+        pytest.param("SELECT (DATATYPE(?x) AS ?d) WHERE { ?s :name ?x }", id="no_declared_range"),
+        pytest.param("SELECT (DATATYPE(?x) AS ?d) WHERE { ?s :amount ?x }", id="several_ranges"),
+        pytest.param(
+            "SELECT (DATATYPE(?x) AS ?d) WHERE { { ?s :dec ?x } UNION { ?s :age ?x } }", id="two_datatypes"
+        ),
+        pytest.param("SELECT (DATATYPE(?x * 2) AS ?d) WHERE { ?s :dec ?x }", id="computed_value"),
+    ],
+)
+def test_a_term_function_of_an_unknown_term_reads_the_value_as_before(select: str) -> None:
+    aql, _ = _aql(select)
+    assert "IS_NUMBER" in aql
+
+
+def test_lang_of_a_stored_lang_string_is_not_known() -> None:
+    # The store keeps no tag: LANG reads as before ("").
+    aql, bind_vars = _aql("SELECT (LANG(?x) AS ?d) WHERE { ?s :label ?x }")
+    assert '""' in aql and "en" not in bind_vars.values()
+
+
+def test_a_term_function_of_an_iri_is_an_error() -> None:
+    aql, _ = _aql("SELECT (DATATYPE(?o) AS ?d) WHERE { ?s :knows ?o }")
+    assert any(line.startswith("LET ") and line.endswith(" = null") for line in aql.splitlines())
+
+
+def test_a_term_function_reads_a_box_its_own_term() -> None:
+    aql, _ = _aql(
+        "SELECT (DATATYPE(?a) AS ?d) (LANG(?a) AS ?l) WHERE { VALUES ?a { 30.0 } OPTIONAL { ?t :age ?a } }"
+    )
+    assert '[2] == "" ? null : row1.a[2]' in aql
+    assert '[2] == "" ? null : row1.a[3]' in aql

@@ -80,6 +80,19 @@ class Comparison:
 
 
 @dataclass(frozen=True)
+class TermFunction:
+    """``DATATYPE(x)`` or ``LANG(x)`` where the walk knows *x*'s term (phase 3),
+    decided by :func:`~arango_sparql.translate.term_filters.decide_comparisons`."""
+
+    known: bool
+    """Every plain (unboxed) value of *x* has :attr:`value` as its answer."""
+    value: str | None = None
+    """The datatype IRI or language tag; ``None`` for an error (*x* is an IRI)."""
+    boxes: bool = False
+    """*x* can hold a box, which carries its own datatype and language."""
+
+
+@dataclass(frozen=True)
 class TermPlan:
     """The constants a query's VALUES rows carry boxed, from
     :func:`~arango_sparql.translate.term_joins.check_term_joins`."""
@@ -100,6 +113,9 @@ class TermPlan:
     index of an ``IN`` / ``NOT IN`` member (``None`` for the node itself).
     Keyed by identity because the visitor translates the very nodes the walk
     read (``translate`` passes one parsed algebra to both)."""
+
+    term_functions: Mapping[int, TermFunction] = field(default_factory=dict)
+    """``DATATYPE`` / ``LANG`` nodes decided on terms, by ``id(node)``."""
 
     def column_terms(self, *, boxes_kept: bool = False) -> dict[str, ColumnTerm]:
         """The term of every value of each result column that has one.

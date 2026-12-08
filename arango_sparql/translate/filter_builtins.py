@@ -29,7 +29,7 @@ from rdflib import Literal, URIRef
 
 from ..errors import UnsupportedSparqlError
 from .minus_exists import emit_exists_filter
-from .term_filters import emit_same_term
+from .term_filters import emit_same_term, emit_term_function
 
 if TYPE_CHECKING:
     from .visitor import AlgebraVisitor
@@ -205,8 +205,9 @@ def translate_builtin(visitor: AlgebraVisitor, expr: Any) -> str:
         # translation while returning the conservative
         # "no language" result at runtime — that's a known
         # storage-model limitation tracked in the PRD §6.6
-        # row, not a translation bug.
-        return '""'
+        # row, not a translation bug. Where the walk knows the term (a declared
+        # range, a constant, a boxed constant) its language is returned (#233, phase 3).
+        return emit_term_function(visitor, expr, lambda: '""')
     if name == "Builtin_LANGMATCHES":
         # ``LANGMATCHES(langTag, range)`` — SPARQL 1.1
         # §17.4.2.3 / RFC 4647. Returns true iff the lang tag
@@ -247,17 +248,22 @@ def translate_builtin(visitor: AlgebraVisitor, expr: Any) -> str:
         # stored value: bool → xsd:boolean, number →
         # xsd:integer (we don't distinguish int vs float in
         # PG storage; this is a known fidelity gap), string
-        # → xsd:string, anything else → null.
-        arg = visitor._translate_expr(expr.arg)
-        return (
-            f"(IS_BOOL({arg}) ? "
-            f'"http://www.w3.org/2001/XMLSchema#boolean" : '
-            f"(IS_NUMBER({arg}) ? "
-            f'"http://www.w3.org/2001/XMLSchema#integer" : '
-            f"(IS_STRING({arg}) ? "
-            f'"http://www.w3.org/2001/XMLSchema#string" : '
-            f"null)))"
-        )
+        # → xsd:string, anything else → null. Where the walk knows the term
+        # (a declared range, a constant, a boxed constant) its datatype is
+        # returned instead (#233, phase 3).
+        def from_value() -> str:
+            arg = visitor._translate_expr(expr.arg)
+            return (
+                f"(IS_BOOL({arg}) ? "
+                f'"http://www.w3.org/2001/XMLSchema#boolean" : '
+                f"(IS_NUMBER({arg}) ? "
+                f'"http://www.w3.org/2001/XMLSchema#integer" : '
+                f"(IS_STRING({arg}) ? "
+                f'"http://www.w3.org/2001/XMLSchema#string" : '
+                f"null)))"
+            )
+
+        return emit_term_function(visitor, expr, from_value)
     if name == "Builtin_REPLACE":
         # ``REPLACE(text, pattern, replacement, flags?)`` —
         # SPARQL §17.4.2.16. AQL's ``REGEX_REPLACE`` takes
