@@ -817,7 +817,11 @@ def _execute_protocol_query(request: Request, query: str) -> Response:
     # ``CrossTenantJoinError`` from the visitor — caught below.
     tenant_id = resolve_tenant_id(request)
     try:
-        transpiled = _translate(query, resolver=resolver, tenant_id=tenant_id)
+        # A SELECT's rows keep their boxed constants, which the serialiser
+        # renders as their exact terms (#233 part 2, phase 2).
+        transpiled = _translate(
+            query, resolver=resolver, tenant_id=tenant_id, keep_boxes=form is QueryForm.SELECT
+        )
         if transpiled.schema_warnings:
             # A protocol client gets only the count header: log what they were.
             logger.info(
@@ -884,6 +888,7 @@ def _execute_protocol_query(request: Request, query: str) -> Response:
             media_type,
             (b for b in bindings if isinstance(b, dict)),
             explicit_vars=explicit_vars,
+            terms=transpiled.terms,
         )
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)

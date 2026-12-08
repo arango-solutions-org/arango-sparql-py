@@ -9,8 +9,10 @@ read of a boxed column. Every refused case is refused on both. Live because
 whether ArangoDB's ``==`` on a stored number and a bound one agrees with the
 term rule is the claim under test (``30`` stored, ``30`` bound; ``2.5`` stored
 as a double, ``2.00`` bound), as is that a boxed constant equals no stored
-value and its own box only. Gated like the rest of the integration suite
-(``RUN_INTEGRATION=1``).
+value and its own box only. The terms ``/sparql`` renders the rows as (phase
+2, :mod:`tests.helpers.output_term_cases`) are checked here too, on the JSON
+values ArangoDB returns (a stored ``2.0`` comes back as ``2``). Gated like the
+rest of the integration suite (``RUN_INTEGRATION=1``).
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ import pytest
 from arango_sparql.api import translate
 from arango_sparql.errors import UnsupportedSparqlError
 from arango_sparql.translate.resolver import SchemaResolver
+from tests.helpers.output_term_cases import EXACT, assert_same_terms, oxi_terms, rendered_terms
 from tests.helpers.oxi import drop_null_bindings, normalize_oxi_row, oxi_bindings
 from tests.helpers.term_join_cases import (
     ANSWERED,
@@ -128,3 +131,15 @@ def test_a_join_on_terms_its_aql_value_cannot_tell_apart_is_refused(
     assert sorted(subjects, key=str) == sorted((EX + k if k else None for k in expected), key=str)
     with pytest.raises(UnsupportedSparqlError, match="#233"):
         translate(sparql, resolver=SchemaResolver.from_turtle(_ONTOLOGIES[mapping]))
+
+
+@pytest.mark.parametrize("mapping", sorted(_ONTOLOGIES))
+@pytest.mark.parametrize("select", EXACT)
+def test_sparql_results_carry_the_terms_oxigraph_returns(
+    db: Any, oxi_store: Any, mapping: str, select: str
+) -> None:
+    sparql = query(select)
+    variables, expected = oxi_terms(oxi_store, sparql)
+    res = translate(sparql, resolver=SchemaResolver.from_turtle(_ONTOLOGIES[mapping]), keep_boxes=True)
+    rows = list(db.aql.execute(res.aql, bind_vars=res.bind_vars))
+    assert_same_terms(expected, rendered_terms(rows, variables, res.terms))

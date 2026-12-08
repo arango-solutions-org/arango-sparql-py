@@ -88,6 +88,9 @@ class PartitionResult:
     provenance: PartitionProvenance | None = None
     warnings: list[dict[str, Any]] = field(default_factory=list)
     schema_warnings: list[dict[str, Any]] = field(default_factory=list)
+    terms: dict[str, dict[str, str]] = field(default_factory=dict)
+    """The RDF term of each projected column whose values are all literals of
+    one datatype, as :attr:`arango_sparql.api.TranslateResult.terms`."""
 
 
 def translate_partition(
@@ -188,6 +191,7 @@ def translate_partition(
         schema_warnings=[
             w for w in combined_warnings if str(w.get("code", "")).startswith(_SCHEMA_WARNING_CODE_PREFIX)
         ],
+        terms={var: term.as_json() for var, term in term_plan.column_terms().items()},
     )
 
 

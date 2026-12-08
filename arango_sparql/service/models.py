@@ -140,6 +140,9 @@ class TranslateResponse(BaseModel):
     # projection. See :func:`arango_sparql.api.translate` for the
     # population point.
     schema_warnings: list[dict[str, Any]] = Field(default_factory=list)
+    # Result variable → ``{"datatype": <IRI>, "language"?: <tag>}`` where every
+    # value of the column is a literal of one datatype (``TranslateResult.terms``).
+    terms: dict[str, dict[str, str]] = Field(default_factory=dict)
     elapsed_ms: float | None = None
 
 
@@ -185,6 +188,10 @@ class SparqlExecuteResponse(BaseModel):
     # banner so the operator knows to refine the query rather than
     # assume they saw the full set.
     truncated: bool = False
+    # The RDF term of each column whose values are all literals of one datatype,
+    # which ``bindings`` (plain JSON values) cannot show: a declared ``xsd:decimal``
+    # 30 is the number 30 there (``TranslateResult.terms``, #233 part 2).
+    terms: dict[str, dict[str, str]] = Field(default_factory=dict)
 
     # Set on a ``graph`` run: the patterns the graph view draws the rows with.
     graph: GraphShape | None = None

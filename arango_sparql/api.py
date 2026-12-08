@@ -54,6 +54,14 @@ class TranslateResult:
     bind_vars: dict[str, Any] = field(default_factory=dict)
     warnings: list[dict[str, Any]] = field(default_factory=list)
     schema_warnings: list[dict[str, Any]] = field(default_factory=list)
+    terms: dict[str, dict[str, str]] = field(default_factory=dict)
+    """Result variable → the RDF term of its values, where every value of the
+    column is a literal of one datatype: ``{"datatype": <IRI>}``, with
+    ``"language"`` for a language-tagged constant (#233 part 2, phase 2). The
+    rows carry JSON values, which lose it: a declared ``xsd:decimal`` 30 is
+    the number 30. A column missing from the map holds IRIs, values of no
+    declared range or of unknown term, or several datatypes. With
+    ``keep_boxes`` the map covers the values that are not boxes."""
 
 
 def translate(
@@ -63,6 +71,7 @@ def translate(
     params: dict[str, Any] | None = None,
     tenant_id: str | None = None,
     values: InlineValues | None = None,
+    keep_boxes: bool = False,
 ) -> TranslateResult:
     """Translate a SPARQL 1.1 query string into AQL.
 
@@ -93,6 +102,11 @@ def translate(
         as the rows written into *sparql*, without parsing them
         (:class:`~arango_sparql.translate.parser.InlineValues`). A bind join's
         seed is the case this is for (arango-solutions-org/arango-sparql-py#160).
+    keep_boxes:
+        Return a constant carried as an RDF term (``translate/term_boxes.py``)
+        still boxed in the result rows, for a caller that renders each box as
+        its exact term (``/sparql``). By default the rows hold its plain AQL
+        value, as for every other value.
 
     Returns
     -------
@@ -115,7 +129,7 @@ def translate(
             base_iri=parsed.base_iri,
             tenant_id=tenant_id,
             query_triples=collect_query_triples(parsed.algebra),
-            unbox_results=True,
+            unbox_results=not keep_boxes,
         )
         visitor.state.term_plan = term_plan
         visitor.visit(parsed.algebra)
@@ -132,6 +146,7 @@ def translate(
         bind_vars=bind_vars,
         warnings=combined_warnings,
         schema_warnings=schema_warnings,
+        terms={var: term.as_json() for var, term in term_plan.column_terms(boxes_kept=keep_boxes).items()},
     )
 
 

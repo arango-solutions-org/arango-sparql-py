@@ -332,6 +332,13 @@ def test_translate_happy_path(client: TestClient) -> None:
     assert body["elapsed_ms"] is None or body["elapsed_ms"] >= 0
 
 
+def test_translate_returns_the_terms_of_its_columns(client: TestClient) -> None:
+    # ``:name`` is declared xsd:string; ``?s`` is a subject, which has no entry.
+    resp = client.post("/translate", json={"sparql": SELECT_QUERY, "ontology_ttl": ONTOLOGY_TTL})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["terms"] == {"n": {"datatype": "http://www.w3.org/2001/XMLSchema#string"}}
+
+
 def test_translate_parse_error_returns_422(client: TestClient) -> None:
     resp = client.post("/translate", json={"sparql": "SELECT WHERE { broken"})
     assert resp.status_code == 422
@@ -484,6 +491,23 @@ def test_execute_happy_path(
     fake_db = fake._dbs["_system"]
     assert fake_db.aql.last_aql == body["aql"]
     assert fake_db.aql.last_bind_vars == body["bind_vars"]
+
+
+def test_execute_returns_the_terms_of_its_columns_beside_plain_rows(
+    client: TestClient, fake_client_factory: type[_FakeArangoClient]
+) -> None:
+    token = _connect_session(client)
+    sparql = "PREFIX : <http://ex.org/> SELECT ?s ?a WHERE { ?s a :Person ; :age ?a }"
+    resp = client.post(
+        "/execute",
+        json={"sparql": sparql, "ontology_ttl": ONTOLOGY_TTL},
+        headers={"X-Arango-Session": token},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["terms"] == {"a": {"datatype": "http://www.w3.org/2001/XMLSchema#integer"}}
+    # The rows are the cursor's, unchanged.
+    assert body["bindings"] == [{"s": "u/1", "n": "Alice"}]
 
 
 def test_execute_translation_error_returns_422_before_db(
