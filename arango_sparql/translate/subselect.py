@@ -328,12 +328,16 @@ def _emit_values(visitor: AlgebraVisitor, values_node: Any) -> None:
         # rdflib's row dict keys are ``Variable`` objects; we
         # index by string name for stable JSON output.
         term_by_name = {str(k): v for k, v in row.items()}
+        # A constant no stored value it meets can be as a term is boxed
+        # (:mod:`.term_boxes`, #233): it then fails every join on its AQL value.
         rows_python.append(
             {
                 name: (
                     None
                     if not isinstance(term_by_name.get(name), (URIRef, Literal))
-                    else _term_to_python(term_by_name[name])
+                    else visitor.state.term_plan.box(
+                        name, term_by_name[name], _term_to_python(term_by_name[name])
+                    )
                 )
                 for name in var_names
             }
@@ -373,7 +377,14 @@ def _is_semi_join(
     for name in var_names:
         if name not in visitor.state.var_to_expr or name in visitor.state.maybe_unbound:
             return False
-    return len({tuple(row[name] for name in var_names) for row in rows}) == len(rows)
+    # A boxed constant (#233) is a list: compared as a tuple, which a number,
+    # string or boolean never equals, as in AQL.
+    return len({tuple(_hashable(row[name]) for name in var_names) for row in rows}) == len(rows)
+
+
+def _hashable(value: Any) -> Any:
+    """*value*, a VALUES cell's JSON value, with lists as tuples."""
+    return tuple(_hashable(item) for item in value) if isinstance(value, list) else value
 
 
 def _emit_semi_join(visitor: AlgebraVisitor, var_names: list[str], rows: list[dict[str, Any]]) -> None:

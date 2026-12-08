@@ -364,6 +364,8 @@ _AQL_BUILTINS: dict[str, Any] = {
     "IS_STRING": lambda v: isinstance(v, str),
     "IS_NUMBER": lambda v: isinstance(v, int | float) and not isinstance(v, bool),
     "IS_BOOL": lambda v: isinstance(v, bool),
+    # A boxed VALUES constant is an array (``translate/term_boxes.py``, #233).
+    "IS_ARRAY": lambda v: isinstance(v, list),
     # ``MINUS(a, b)``: the distinct values of *a* not in *b*, by value — the
     # property-path depth guard compares row objects with it (issue #183).
     "MINUS": lambda a, b: _unique([x for x in (a or []) if x not in (b or [])]),
@@ -689,6 +691,34 @@ def _replace_inline_scalar_subqueries(
     return rewritten, values
 
 
+def _replace_unboxes(
+    expr: str,
+    env: dict[str, dict[str, Any]],
+    bind_vars: dict[str, Any],
+    let_env: dict[str, Any] | None,
+) -> tuple[str, dict[str, Any]]:
+    """Replace each unboxed read ``(IS_ARRAY(x) && … ? x[1] : x)`` with a
+    token for its value (``translate/term_boxes.py``, #233).
+
+    The regex ternary rewrite in :func:`_eval_expr` cannot take a ternary
+    group that is an operand (``(… ? x[1] : x) > @p``). Evaluated on its own,
+    the group is a top-level ternary, which is split exactly.
+    """
+    values: dict[str, Any] = {}
+    search_from = 0
+    while (start := expr.find("(IS_ARRAY(", search_from)) >= 0:
+        end = _matching_delimiter(expr, start, "(", ")")
+        inner = expr[start + 1 : end]
+        if _split_top_level_ternary(inner) is None:
+            search_from = start + 1
+            continue
+        token = f"_unboxed_{len(values)}"
+        values[token] = _eval_expr(inner, env, bind_vars, let_env)
+        expr = f"{expr[:start]}{token}{expr[end + 1 :]}"
+        search_from = start + len(token)
+    return expr, values
+
+
 def _replace_negated_ternaries(
     expr: str,
     env: dict[str, dict[str, Any]],
@@ -761,6 +791,8 @@ def _eval_expr(
     scoped_let = {**(let_env or {}), **scalar_values}
     expr, negated = _replace_negated_ternaries(expr, env, bind_vars, scoped_let)
     scoped_let.update(negated)
+    expr, unboxed = _replace_unboxes(expr, env, bind_vars, scoped_let)
+    scoped_let.update(unboxed)
     if ternary := _split_top_level_ternary(expr):
         condition, when_true, when_false = ternary
         branch = when_true if _eval_expr(condition, env, bind_vars, scoped_let) else when_false
@@ -1338,21 +1370,22 @@ def run_aql_subset(
     if seen_collect:
         keys = collect_keys or []
         aggregates = collect_aggregates or []
-        groups: dict[tuple[Any, ...], list[tuple[dict, dict]]] = {}
+        # Grouped by AQL equality (``_aql_identity``): a key can be an array
+        # (a boxed term, #233), which Python cannot hash.
+        groups: dict[Any, tuple[tuple[Any, ...], list[tuple[dict, dict]]]] = {}
         for env, let_env in envs:
             key_tuple = tuple(_eval_expr(expr, env, bind_vars, let_env) for _, expr in keys)
-            groups.setdefault(key_tuple, []).append((env, let_env))
+            groups.setdefault(_aql_identity(list(key_tuple)), (key_tuple, []))[1].append((env, let_env))
         if not keys and not groups:
             # A COLLECT with no group keys returns one row even over no input
             # (WITH COUNT INTO → 0, SUM → null), as ArangoDB does.
-            groups[()] = []
+            groups[_aql_identity([])] = ((), [])
         new_envs: list[tuple[dict, dict]] = []
         try:
-            sorted_keys = sorted(groups.keys())
+            grouped = sorted(groups.values(), key=lambda group: group[0])
         except TypeError:
-            sorted_keys = list(groups.keys())
-        for key_tuple in sorted_keys:
-            members = groups[key_tuple]
+            grouped = list(groups.values())
+        for key_tuple, members in grouped:
             new_let: dict[str, Any] = {}
             for (alias, _), value in zip(keys, key_tuple, strict=True):
                 new_let[alias] = value
@@ -1438,7 +1471,7 @@ def run_aql_subset(
         seen: set[tuple] = set()
         deduped: list[dict[str, Any]] = []
         for r in rows:
-            dedup_key = tuple(sorted(r.items()))
+            dedup_key = _aql_identity(r)
             if dedup_key not in seen:
                 seen.add(dedup_key)
                 deduped.append(r)

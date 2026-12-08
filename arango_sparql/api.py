@@ -100,8 +100,9 @@ def translate(
         Generated AQL plus bind variables and any non-fatal warnings.
     """
     parsed = parse_sparql(sparql, values)
-    # A join on terms its AQL would compare by value alone is refused (#233).
-    check_term_joins(parsed.algebra, resolver.ontology)
+    # A join on terms its AQL would compare by value alone is answered with
+    # the constants it needs boxed, or refused (#233).
+    term_plan = check_term_joins(parsed.algebra, resolver.ontology)
     builder = AqlQueryBuilder(seed_params=params or {})
     # This translation's advisories only, even on a resolver reused across
     # translations (#157).
@@ -114,7 +115,9 @@ def translate(
             base_iri=parsed.base_iri,
             tenant_id=tenant_id,
             query_triples=collect_query_triples(parsed.algebra),
+            unbox_results=True,
         )
+        visitor.state.term_plan = term_plan
         visitor.visit(parsed.algebra)
         aql, bind_vars = builder.finalize()
     # Merge resolver advisories ahead of builder advisories so the UI

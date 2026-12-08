@@ -14,7 +14,7 @@ visitor methods are ported via the SPARQL→AQL skill recipe.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any
@@ -370,6 +370,11 @@ class AqlQueryBuilder:
     _return_distinct: bool = False
     """Set by :meth:`return_object` for a ``RETURN DISTINCT``, so
     :meth:`finalize` de-duplicates *before* a ``LIMIT`` rather than after."""
+    _return_unwrapped: tuple[str, str] | None = None
+    """``(row alias, object body)`` set by :meth:`return_object` for a
+    ``RETURN DISTINCT`` with values to unwrap: :meth:`finalize` reads the
+    de-duplicated rows as the alias and returns the body, so de-duplication
+    compares the values before they are unwrapped (#233)."""
     _ask_mode: bool = False
     """When set, :meth:`finalize` wraps the assembled body in
     ``RETURN LENGTH(<body>) > 0`` so an ASK query produces a single
@@ -1308,15 +1313,33 @@ class AqlQueryBuilder:
         mapping: list[tuple[str, str]],
         *,
         distinct: bool = False,
+        unwrap: Mapping[str, Callable[[str], str]] | None = None,
     ) -> AqlQueryBuilder:
         """Emit a ``RETURN { key: expr, ... }`` clause.
 
         ``mapping`` is a list of ``(key, expression)`` tuples in the
         order the SPARQL projection requested them. The order is
         preserved deterministically so golden-test diffs stay readable.
+
+        ``unwrap`` maps a key to how its value is read for the result: given
+        an expression, the expression to return (a boxed term is unboxed,
+        ``translate/term_boxes.py``, #233). It is applied to the key's
+        expression, except under ``distinct``: there it is applied to the
+        de-duplicated row in :meth:`finalize`, since unwrapping first would
+        merge rows SPARQL keeps apart (a stored ``30`` and a boxed ``30.0``).
         """
         if self._return_clause is not None:
             raise AqlEmitError("RETURN already emitted; only one RETURN per query")
+        unwrap = dict(unwrap or {})
+        if distinct and unwrap:
+            row = self.fresh_alias(prefix="row")
+            read = ", ".join(
+                f"{object_key(k)}: {unwrap[k](attribute_ref(row, k)) if k in unwrap else attribute_ref(row, k)}"
+                for k, _ in mapping
+            )
+            self._return_unwrapped = (row, read)
+        else:
+            mapping = [(k, unwrap[k](expr) if k in unwrap else expr) for k, expr in mapping]
         # Keys are SPARQL variable names: quoted where AQL cannot take them
         # bare (``?_2``, ``?desc``), refused where AQL cannot quote them.
         body = ", ".join(f"{object_key(k)}: {expr}" for k, expr in mapping)
@@ -1456,6 +1479,9 @@ class AqlQueryBuilder:
         if self._empty_result_fallback:
             ordered.append(self._return_clause)
             inner = "\n".join(c.text for c in ordered)
+            if self._return_unwrapped is not None:
+                row, read = self._return_unwrapped
+                inner = f"FOR {row} IN (\n{indent_aql(inner)}\n)\nRETURN {{ {read} }}"
             indented = indent_aql(inner)
             results_alias = self.fresh_alias(prefix="results")
             result_alias = self.fresh_alias(prefix="result")
@@ -1467,7 +1493,7 @@ class AqlQueryBuilder:
                 wrapper.append(self._limit_clause.text)
             wrapper.append(f"RETURN {result_alias}")
             body = "\n".join(wrapper)
-        elif self._limit_clause is not None and self._return_distinct:
+        elif self._return_distinct and (self._limit_clause is not None or self._return_unwrapped is not None):
             # SPARQL de-duplicates before it slices: the algebra is
             # Slice(Distinct(Project(…))) (SPARQL 1.1 §18.2.5). AQL runs a
             # LIMIT where it is written, so ``LIMIT n RETURN DISTINCT`` would
@@ -1482,17 +1508,25 @@ class AqlQueryBuilder:
             # LIMIT before RETURN DISTINCT, the same bug) and not
             # arango-cypher-py's ``COLLECT k = … SORT … LIMIT``: SPARQL may
             # ORDER BY a variable it does not project, which COLLECT drops.
+            #
+            # The same subquery de-duplicates a projection with values to
+            # unwrap, which the outer RETURN then unwraps (#233).
             ordered.append(self._return_clause)
             inner = "\n".join(c.text for c in ordered)
             indented = indent_aql(inner)
             rows_alias = self.fresh_alias(prefix="deduped")
-            row_alias = self.fresh_alias(prefix="row")
+            if self._return_unwrapped is not None:
+                row_alias, read = self._return_unwrapped
+                final = f"RETURN {{ {read} }}"
+            else:
+                row_alias = self.fresh_alias(prefix="row")
+                final = f"RETURN {row_alias}"
             body = "\n".join(
                 [
                     f"LET {rows_alias} = (\n{indented}\n)",
                     f"FOR {row_alias} IN {rows_alias}",
-                    self._limit_clause.text,
-                    f"RETURN {row_alias}",
+                    *([self._limit_clause.text] if self._limit_clause is not None else []),
+                    final,
                 ]
             )
         else:

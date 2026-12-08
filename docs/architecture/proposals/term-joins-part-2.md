@@ -1,10 +1,22 @@
 # Proposal: joins that compare RDF terms (#233, part 2)
 
 Status: **Accepted** (2026-12-07). Arthur accepted all five recommendations;
-see [Decisions](#decisions). Not yet implemented. Part 1 (#245, merged
-060a95d, released in 0.11.0) refuses the joins this proposal would answer.
-Part 1 is described in PRD §6.6 (the "Joins compare terms, or are refused" row) and
-`arango_sparql/translate/term_joins.py`.
+see [Decisions](#decisions). Phase 1 (joins) is implemented in
+`arango_sparql/translate/term_boxes.py` and `term_joins.py`; phases 2 and 3 are
+not started. Part 1 (#245, merged 060a95d, released in 0.11.0) refused the
+joins phase 1 answers. Both are described in PRD §6.6 (the "Joins compare
+terms: answered, boxed, or refused" row).
+
+Found while implementing phase 1, and now part of it:
+- `DISTINCT` must compare the boxes before unboxing, or a stored `30` and a
+  boxed `30.0` merge into one row. The builder de-duplicates in a subquery and
+  unboxes after it.
+- Aggregates read unboxed values, except `COUNT`, which keeps the boxes so
+  `COUNT(DISTINCT)` counts terms. `GROUP_CONCAT(DISTINCT)` over a boxed column
+  is refused, since two terms can be one AQL string.
+- A copy of a constant under another name (`BIND(?a AS ?b)`, `COALESCE`, a
+  renamed sub-select column, `SAMPLE`) is read unboxed, so it cannot be
+  boxed: such a join is refused, as before.
 
 ## The problem part 1 left
 

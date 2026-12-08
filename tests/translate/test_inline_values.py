@@ -21,6 +21,7 @@ from rdflib.plugins.sparql.parser import parseQuery
 from arango_sparql.api import InlineValues, translate
 from arango_sparql.errors import SparqlParseError, UnsupportedSparqlError
 from arango_sparql.translate.resolver import SchemaResolver
+from arango_sparql.translate.term_boxes import BOX_TAG
 
 _TTL = """@prefix owl: <http://www.w3.org/2002/07/owl#> .
 <http://ex.org/name> a owl:DatatypeProperty .
@@ -41,7 +42,7 @@ CASES = [
     (
         "two_variables_mixed_terms",
         # ``?label`` joins nothing: a language-tagged cell joined with a
-        # stored name is refused (#233; see the test after the parametrized one).
+        # stored name is boxed (#233; see the test after the parametrized one).
         "SELECT ?s ?n ?label WHERE { ?s :name ?n }",
         'VALUES (?s ?label) { (:alice "Alice") (<http://ex.org/bob> "Bob"@en) '
         '(:carol "C\\"arol"^^<http://www.w3.org/2001/XMLSchema#string>) }',
@@ -128,15 +129,25 @@ def test_rows_as_data_translate_as_the_same_rows_written(case: str, query: str, 
         'VALUES (?s) { ("http://ex.org/bob") }',
     ],
 )
-def test_rows_as_data_that_join_terms_by_value_are_refused_as_written(clause: str) -> None:
-    # A cell whose term its AQL value cannot tell from another's, joined with
-    # a stored value, is refused the same way in both forms (#233).
+def test_rows_as_data_that_join_terms_by_value_are_boxed_as_written(clause: str) -> None:
+    # A cell whose term no stored value of its variable can be, though its
+    # AQL value can equal one, is carried boxed the same way in both forms
+    # (#233, translate/term_boxes.py).
     query = _PREFIX + "SELECT ?s ?n ?a WHERE { ?s :name ?n ; :age ?a }"
-    with pytest.raises(UnsupportedSparqlError, match="#233") as written:
-        translate(query + "\n" + clause, resolver=_resolver())
-    with pytest.raises(UnsupportedSparqlError, match="#233") as as_data:
-        translate(query, resolver=_resolver(), values=_rows_rdflib_reads(query + "\n" + clause))
-    assert str(as_data.value) == str(written.value)
+    written = translate(query + "\n" + clause, resolver=_resolver())
+    as_data = translate(query, resolver=_resolver(), values=_rows_rdflib_reads(query + "\n" + clause))
+    assert as_data.aql == written.aql
+    assert as_data.bind_vars == written.bind_vars
+    # A one-variable trailing VALUES is a semi-join's list of values; others
+    # are rows of cells.
+    assert any(
+        cell[:1] == [BOX_TAG]
+        for value in written.bind_vars.values()
+        if isinstance(value, list)
+        for row in value
+        for cell in (row.values() if isinstance(row, dict) else [row])
+        if isinstance(cell, list)
+    ), written.bind_vars
 
 
 def _trailing_values_goldens() -> list[tuple[str, str, str, str, dict[str, Any]]]:

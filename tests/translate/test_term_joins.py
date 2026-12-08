@@ -9,12 +9,15 @@ message.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from arango_sparql.api import translate
 from arango_sparql.errors import UnsupportedSparqlError
 from arango_sparql.partition import translate_partition
 from arango_sparql.translate.resolver import SchemaResolver
+from arango_sparql.translate.term_boxes import BOX_TAG
 
 _TTL = """
 @prefix : <http://ex.org/> .
@@ -43,6 +46,29 @@ _PREFIX = "PREFIX : <http://ex.org/>\n"
 
 def _translate(where: str) -> None:
     translate(_PREFIX + where, resolver=SchemaResolver.from_turtle(_TTL))
+
+
+def _boxes(bind_vars: dict[str, Any]) -> list[list[Any]]:
+    """Every boxed constant a translation binds (in a VALUES row's cells)."""
+    found: list[list[Any]] = []
+
+    def visit(value: Any) -> None:
+        if isinstance(value, list):
+            if value[:1] == [BOX_TAG]:
+                found.append(value)
+                return
+            for item in value:
+                visit(item)
+        elif isinstance(value, dict):
+            for item in value.values():
+                visit(item)
+
+    visit(list(bind_vars.values()))
+    return found
+
+
+def _binds_a_box(bind_vars: dict[str, Any]) -> bool:
+    return bool(_boxes(bind_vars))
 
 
 @pytest.mark.parametrize(
@@ -169,20 +195,8 @@ def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> Non
 @pytest.mark.parametrize(
     "where,named",
     [
-        # Of no IRI shape, so an equal stored string is a literal, not this IRI.
-        pytest.param(
-            "SELECT ?s WHERE { ?s :homepage ?h VALUES ?h { <urn:x:home> } }", "?h", id="undeclared_urn"
-        ),
-        pytest.param(
-            'SELECT ?s WHERE { ?s :homepage ?h VALUES ?h { "http://ex.org/home" } }',
-            "?h",
-            id="undeclared_iri_shaped_string",
-        ),
         pytest.param(
             'SELECT ?s WHERE { ?s ?p ?o VALUES ?o { "Person/a" } }', "?o", id="string_of_an_id_shape"
-        ),
-        pytest.param(
-            'SELECT ?g WHERE { GRAPH ?g { ?s :name ?n } VALUES ?g { "g:1" } }', "?g", id="graph_string"
         ),
         pytest.param(
             'SELECT ?s WHERE { ?s :name ?n BIND(UCASE("a"@en) AS ?u) ?t :name ?u }',
@@ -210,11 +224,6 @@ def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> Non
             'SELECT ?s WHERE { ?s :ts ?b VALUES ?b { "2000-01-01T00:00:00Z"^^<http://www.w3.org/2001/XMLSchema#dateTime> } }',
             "?b",
             id="datetime_against_a_declared_datetime",
-        ),
-        pytest.param(
-            'SELECT ?s WHERE { ?s :born ?b OPTIONAL { ?t :name ?n FILTER EXISTS { VALUES ?b { "x"@en } } } }',
-            "?b",
-            id="exists_in_an_optional_body",
         ),
         # Review of #245: computed numeric values must not keep _STORED and bypass _safe.
         pytest.param(
@@ -253,28 +262,15 @@ def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> Non
             "?y",
             id="untyped_avg_to_decimal",
         ),
-        # Review of #245: EXISTS must propagate outer shapes into BIND.
-        pytest.param(
-            "SELECT ?s WHERE { ?s :age ?a FILTER EXISTS { BIND(?a AS ?x) VALUES ?x { 1.0 } } }",
-            "?x",
-            id="exists_bind_outer_integer_against_decimal",
-        ),
         # Alternative path mixing an object property and a datatype property can bind a literal.
         pytest.param(
             "SELECT ?s WHERE { ?s (:knows|:name) ?o VALUES ?o { <urn:x:a> } }",
             "?o",
             id="mixed_alternative_path_urn",
         ),
-        # Review of b2a74c5, finding 1: an inverse path's subject is the value.
-        pytest.param("SELECT ?s WHERE { ?v ^:age ?s VALUES ?v { 30.0 } }", "?v", id="inverse_path_subject"),
-        pytest.param(
-            "SELECT ?s WHERE { ?v ^:age/^:knows ?s VALUES ?v { 20.0 } }", "?v", id="inverse_sequence_subject"
-        ),
+        # An inverse path's subject is the property's value: 2 can be an integer age.
         pytest.param(
             "SELECT ?s WHERE { ?v (^:age|^:dec) ?s VALUES ?v { 2 } }", "?v", id="inverse_alternative_subject"
-        ),
-        pytest.param(
-            "SELECT ?s WHERE { ?v ^(:knows/:age) ?s VALUES ?v { 20.0 } }", "?v", id="inverse_of_a_sequence"
         ),
         # Finding 2: a variable predicate's object reaches the declared ranges.
         pytest.param(
@@ -302,8 +298,6 @@ def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> Non
             "?m",
             id="avg_to_decimal",
         ),
-        # Finding 5: a range that is not exactly one XSD datatype is unknown.
-        pytest.param('SELECT ?s WHERE { ?s :label ?v VALUES ?v { "A" } }', "?v", id="lang_string_range"),
         pytest.param("SELECT ?s WHERE { ?s :amount ?v VALUES ?v { 2 } }", "?v", id="two_ranges"),
         pytest.param("SELECT ?s WHERE { ?s :any ?v VALUES ?v { 2 } }", "?v", id="rdfs_literal_range"),
         # Finding 6: a copy of a date joined to another date property.
@@ -348,10 +342,6 @@ def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> Non
             "SELECT ?s WHERE { ?x :dbl ?v BIND(<http://www.w3.org/2001/XMLSchema#integer>(?v) AS ?y) ?s :age ?y }",
             "?y",
             id="cast_double_to_integer",
-        ),
-        # A declared xsd:string is a literal: an IRI with the same text is not it.
-        pytest.param(
-            "SELECT ?s WHERE { ?s :code ?c VALUES ?c { <http://ex.org/x> } }", "?c", id="iri_on_a_string"
         ),
         # Third check of #245. Arithmetic on a declared double: x/0 and an
         # overflow are INF in SPARQL but null in AQL, which joins every row.
@@ -527,12 +517,6 @@ def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> Non
         pytest.param(
             'SELECT ?s ?o WHERE { ?s :knows? ?o VALUES ?s { "x" } }', "?s", id="zero_length_any_subject"
         ),
-        # Past a step that can be empty, a sequence ends where the earlier one does.
-        pytest.param(
-            'SELECT ?s WHERE { ?s :knows/:age* ?o VALUES ?o { "Person/a" } }',
-            "?o",
-            id="sequence_past_an_empty_step",
-        ),
         # IF on BOUND is either branch: here a decimal against an integer.
         pytest.param(
             "SELECT ?s WHERE { ?s :code ?c OPTIONAL { ?s :age ?k } BIND(IF(BOUND(?k), ?k, 2.5) AS ?x) ?t :age ?x }",
@@ -604,32 +588,12 @@ def test_a_join_whose_equal_values_are_equal_terms_translates(where: str) -> Non
         ),
         pytest.param("SELECT ?t WHERE { ?s :dec ?a BIND(?a AS ?x) ?t :name ?x }", "?x", id="copy_vs_untyped"),
         pytest.param(
-            'SELECT ?s WHERE { ?s :born ?d VALUES ?d { "2000-01-01" } }', "?d", id="date_string_with_digits"
-        ),
-        pytest.param(
-            'SELECT ?s WHERE { GRAPH ?g { VALUES ?g { "x:y" } ?s :age ?a } }', "?g", id="graph_string_inside"
-        ),
-        pytest.param(
-            "SELECT ?s WHERE { ?s :age ?a BIND(EXISTS { VALUES ?a { 2.0 } } AS ?e) }",
-            "?a",
-            id="exists_in_bind",
-        ),
-        pytest.param(
             "SELECT ?s WHERE { { ?s :age ?a } UNION { ?s :dec ?a } VALUES ?a { 2 } }",
             "?a",
             id="union_right_arm",
         ),
         pytest.param("SELECT ?t WHERE { BIND(-0.0e0 AS ?x) ?t :dbl ?x }", "?x", id="negated_double_constant"),
-        pytest.param(
-            "SELECT ?s WHERE { ?s :dec/:knows? ?o VALUES ?o { 2 } }", "?o", id="sequence_object_past_empty"
-        ),
-        pytest.param(
-            "SELECT ?o WHERE { ?s (:knows?/^:dec) ?o VALUES ?s { 2 } }",
-            "?s",
-            id="sequence_subject_past_empty",
-        ),
         pytest.param("SELECT ?t WHERE { ?o ^(:knows?) 2 . ?t :dec ?o }", "?o", id="inverse_of_empty"),
-        pytest.param("SELECT ?s WHERE { ?s :dec+ ?o VALUES ?o { 2 } }", "?o", id="one_or_more_object"),
         # Eighth check of #245: pins for the path rules it found unpinned.
         pytest.param(
             "SELECT ?t WHERE { :a :knows? ?o . ?t :code ?o }", "?o", id="iri_constant_zero_length_end"
@@ -663,12 +627,190 @@ def test_a_join_on_terms_its_aql_value_cannot_tell_apart_is_refused(where: str, 
     assert refused.value.code == "E_SPARQL_UNSUPPORTED"
 
 
+@pytest.mark.parametrize(
+    "where",
+    [
+        # Of no IRI shape, so an equal stored string is a literal, not this IRI.
+        pytest.param("SELECT ?s WHERE { ?s :homepage ?h VALUES ?h { <urn:x:home> } }", id="undeclared_urn"),
+        pytest.param(
+            'SELECT ?s WHERE { ?s :homepage ?h VALUES ?h { "http://ex.org/home" } }',
+            id="undeclared_iri_shaped_string",
+        ),
+        pytest.param('SELECT ?g WHERE { GRAPH ?g { ?s :name ?n } VALUES ?g { "g:1" } }', id="graph_string"),
+        pytest.param(
+            'SELECT ?s WHERE { ?s :born ?b OPTIONAL { ?t :name ?n FILTER EXISTS { VALUES ?b { "x"@en } } } }',
+            id="exists_in_an_optional_body",
+        ),
+        # Review of #245: EXISTS must propagate outer shapes into BIND.
+        pytest.param(
+            "SELECT ?s WHERE { ?s :age ?a FILTER EXISTS { BIND(?a AS ?x) VALUES ?x { 1.0 } } }",
+            id="exists_bind_outer_integer_against_decimal",
+        ),
+        # Review of b2a74c5, finding 1: an inverse path's subject is the value.
+        pytest.param("SELECT ?s WHERE { ?v ^:age ?s VALUES ?v { 30.0 } }", id="inverse_path_subject"),
+        pytest.param(
+            "SELECT ?s WHERE { ?v ^:age/^:knows ?s VALUES ?v { 20.0 } }", id="inverse_sequence_subject"
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?v ^(:knows/:age) ?s VALUES ?v { 20.0 } }", id="inverse_of_a_sequence"
+        ),
+        # A declared rdf:langString holds language-tagged literals, never a plain one.
+        pytest.param('SELECT ?s WHERE { ?s :label ?v VALUES ?v { "A" } }', id="lang_string_range"),
+        # A declared xsd:string is a literal: an IRI with the same text is not it.
+        pytest.param("SELECT ?s WHERE { ?s :code ?c VALUES ?c { <http://ex.org/x> } }", id="iri_on_a_string"),
+        # Past a step that can be empty, a sequence ends where the earlier one does.
+        pytest.param(
+            'SELECT ?s WHERE { ?s :knows/:age* ?o VALUES ?o { "Person/a" } }',
+            id="sequence_past_an_empty_step",
+        ),
+        pytest.param(
+            'SELECT ?s WHERE { ?s :born ?d VALUES ?d { "2000-01-01" } }', id="date_string_with_digits"
+        ),
+        pytest.param(
+            'SELECT ?s WHERE { GRAPH ?g { VALUES ?g { "x:y" } ?s :age ?a } }', id="graph_string_inside"
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?s :age ?a BIND(EXISTS { VALUES ?a { 2.0 } } AS ?e) }", id="exists_in_bind"
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { ?s :dec/:knows? ?o VALUES ?o { 2 } }", id="sequence_object_past_empty"
+        ),
+        pytest.param(
+            "SELECT ?o WHERE { ?s (:knows?/^:dec) ?o VALUES ?s { 2 } }", id="sequence_subject_past_empty"
+        ),
+        pytest.param("SELECT ?s WHERE { ?s :dec+ ?o VALUES ?o { 2 } }", id="one_or_more_object"),
+    ],
+)
+def test_a_constant_no_stored_value_can_equal_is_boxed(where: str) -> None:
+    # Refused before #233 part 2: each constant's AQL value can equal a stored
+    # value of another term, but no stored value of its variable is its term,
+    # so it is carried boxed and joins none of them.
+    result = translate(_PREFIX + where, resolver=SchemaResolver.from_turtle(_TTL))
+    assert _binds_a_box(result.bind_vars), result.bind_vars
+
+
+_XSD = "http://www.w3.org/2001/XMLSchema#"
+
+
+def _result(where: str) -> Any:
+    return translate(_PREFIX + where, resolver=SchemaResolver.from_turtle(_TTL))
+
+
+@pytest.mark.parametrize(
+    "where,box",
+    [
+        # The canonical value and datatype: 30.0 and 30.00 are one decimal.
+        pytest.param(
+            "SELECT ?s WHERE { ?s :age ?a VALUES ?a { 30.00 } }", [30.0, _XSD + "decimal", ""], id="decimal"
+        ),
+        # The language tag lower-cased: "A"@EN is "A"@en.
+        pytest.param(
+            'SELECT ?s WHERE { ?s :name ?n VALUES ?n { "A"@EN } }',
+            ["A", "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString", "en"],
+            id="language_tag",
+        ),
+        # An IRI's datatype is "".
+        pytest.param(
+            "SELECT ?s WHERE { ?s :code ?c VALUES ?c { <http://ex.org/x> } }",
+            ["http://ex.org/x", "", ""],
+            id="iri",
+        ),
+    ],
+)
+def test_a_box_holds_the_value_datatype_and_language(where: str, box: list[Any]) -> None:
+    assert _boxes(_result(where).bind_vars) == [[BOX_TAG, *box]]
+
+
+def test_a_query_with_no_box_reads_its_values_as_before() -> None:
+    result = _result("SELECT ?s ?a WHERE { ?s :age ?a VALUES ?a { 30 } }")
+    assert not _boxes(result.bind_vars)
+    assert "IS_ARRAY(" not in result.aql
+
+
+def test_the_result_is_unboxed_and_a_childs_rows_are_not() -> None:
+    # The sub-select's rows keep the box for the outer join on ?a; the
+    # query's own result reads its value.
+    result = _result("SELECT ?s ?a WHERE { { SELECT ?a WHERE { VALUES ?a { 30.0 40 } } } ?s :age ?a }")
+    assert _boxes(result.bind_vars) == [[BOX_TAG, 30.0, _XSD + "decimal", ""]]
+    child, _, outer = result.aql.rpartition("RETURN {")
+    assert "IS_ARRAY(" not in child
+    assert "IS_ARRAY(" in outer
+
+
+def test_distinct_compares_the_boxes_then_unboxes() -> None:
+    # SPARQL keeps a stored 30 and the constant 30.0 as two rows; their AQL
+    # values are one number, so the unboxing comes after RETURN DISTINCT.
+    result = _result(
+        "SELECT DISTINCT ?a WHERE { { ?s :age ?a } UNION { VALUES ?a { 30.0 } OPTIONAL { ?t :age ?a } } }"
+    )
+    distinct = result.aql.index("RETURN DISTINCT")
+    assert "IS_ARRAY(" not in result.aql[:distinct]
+    assert "IS_ARRAY(" in result.aql[distinct:].split("\n", 1)[1]
+
+
+def test_constants_of_two_terms_one_aql_value_are_both_boxed() -> None:
+    result = _result("SELECT ?a WHERE { VALUES ?a { 30 } VALUES ?a { 30.0 } }")
+    assert sorted(_boxes(result.bind_vars), key=str) == sorted(
+        [[BOX_TAG, 30, _XSD + "integer", ""], [BOX_TAG, 30.0, _XSD + "decimal", ""]], key=str
+    )
+
+
+def test_one_term_spelled_two_ways_is_refused() -> None:
+    # One instant, two lexical forms: a box holds the spelling, so the two
+    # would never join, though SPARQL joins them.
+    with pytest.raises(UnsupportedSparqlError, match="#233"):
+        _translate(
+            f'SELECT ?v WHERE {{ VALUES ?v {{ "2000-01-01T00:00:00Z"^^<{_XSD}dateTime> }} '
+            f'VALUES ?v {{ "2000-01-01T00:00:00+00:00"^^<{_XSD}dateTime> }} }}'
+        )
+
+
+def test_a_constant_needed_plain_and_boxed_is_refused() -> None:
+    # 30.0 joins a stored decimal by its value, and must never join an integer age.
+    with pytest.raises(UnsupportedSparqlError, match="cannot carry one constant both ways"):
+        _translate("SELECT ?s WHERE { VALUES ?a { 30.0 } ?s :dec ?a . ?t :age ?a }")
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        pytest.param("SELECT ?s WHERE { VALUES ?a { 30.0 } BIND(?a AS ?b) ?s :age ?b }", id="bind"),
+        pytest.param(
+            "SELECT ?s WHERE { VALUES ?a { 30.0 } BIND(COALESCE(?a, 1) AS ?b) ?s :age ?b }", id="coalesce"
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { { SELECT (?a AS ?b) WHERE { VALUES ?a { 30.0 } } } ?s :age ?b }",
+            id="renamed_column",
+        ),
+        pytest.param(
+            "SELECT ?s WHERE { { SELECT (SAMPLE(?a) AS ?b) WHERE { VALUES ?a { 30.0 } } } ?s :age ?b }",
+            id="sample",
+        ),
+    ],
+)
+def test_a_copy_of_a_constant_is_not_boxed(where: str) -> None:
+    # A copy is read as the constant's value, so it cannot be kept from a join
+    # its AQL value would make.
+    with pytest.raises(UnsupportedSparqlError, match="#233"):
+        _translate(where)
+
+
+def test_group_concat_distinct_over_a_boxed_column_is_refused() -> None:
+    with pytest.raises(UnsupportedSparqlError, match=r"GROUP_CONCAT\(DISTINCT \?a\)"):
+        _translate(
+            "SELECT (GROUP_CONCAT(DISTINCT ?a) AS ?c) WHERE "
+            "{ { ?s :age ?a } UNION { VALUES ?a { 30.0 } OPTIONAL { ?t :age ?a } } }"
+        )
+
+
 def test_the_refusal_names_the_variable_both_terms_and_the_join() -> None:
+    # "A"@en may be a stored label's term or not: AQL holds no language.
     with pytest.raises(UnsupportedSparqlError) as refused:
-        _translate('SELECT ?s WHERE { ?s :name ?n VALUES ?n { "A"@en } }')
+        _translate('SELECT ?s WHERE { ?s :label ?n VALUES ?n { "A"@en } }')
     message = str(refused.value)
     assert message.startswith(
-        '?n is joined in a join on a stored value (the value of <http://ex.org/name>) and "A"@en'
+        "?n is joined in a join on a stored literal declared language-tagged "
+        '(the value of <http://ex.org/label>) and "A"@en'
     )
     assert "compares their AQL values, not their RDF terms" in message
     assert "arango-solutions-org/arango-sparql-py#233" in message
@@ -680,17 +822,31 @@ def test_a_federation_seed_is_checked_as_a_trailing_values_is() -> None:
     resolver = SchemaResolver.from_turtle(_TTL)
     with pytest.raises(UnsupportedSparqlError, match="#233"):
         translate_partition(
-            _PREFIX + "SELECT ?s ?n WHERE { ?s :name ?n }",
+            _PREFIX + "SELECT ?s ?n WHERE { ?s :label ?n }",
             resolver=resolver,
             canonical_keys=["?s"],
             seed_bindings=[{"n": {"type": "literal", "value": "A", "xml:lang": "en"}}],
         )
-    translate_partition(
+    # No stored name is language-tagged: the seed is carried boxed, joins none,
+    # and the partition's own rows are unboxed.
+    boxed = translate_partition(
+        _PREFIX + "SELECT ?s ?n WHERE { ?s :name ?n }",
+        resolver=resolver,
+        canonical_keys=["?s"],
+        seed_bindings=[{"n": {"type": "literal", "value": "A", "xml:lang": "en"}}],
+    )
+    assert _boxes(boxed.bind_vars) == [
+        [BOX_TAG, "A", "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString", "en"]
+    ]
+    assert "IS_ARRAY(" in boxed.aql
+    plain = translate_partition(
         _PREFIX + "SELECT ?s ?n WHERE { ?s :name ?n }",
         resolver=resolver,
         canonical_keys=["?s"],
         seed_bindings=[{"n": {"type": "literal", "value": "A"}}],
     )
+    assert not _boxes(plain.bind_vars)
+    assert "IS_ARRAY(" not in plain.aql
 
 
 #: Without decimal, double or open-ended ranges, a variable predicate's object
