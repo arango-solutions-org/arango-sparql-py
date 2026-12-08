@@ -11,8 +11,11 @@ term rule is the claim under test (``30`` stored, ``30`` bound; ``2.5`` stored
 as a double, ``2.00`` bound), as is that a boxed constant equals no stored
 value and its own box only. The terms ``/sparql`` renders the rows as (phase
 2, :mod:`tests.helpers.output_term_cases`) are checked here too, on the JSON
-values ArangoDB returns (a stored ``2.0`` comes back as ``2``). Gated like the
-rest of the integration suite (``RUN_INTEGRATION=1``).
+values ArangoDB returns (a stored ``2.0`` comes back as ``2``). So are the FILTER
+comparisons decided on terms (phase 3, :mod:`tests.helpers.term_filter_cases`):
+a folded comparison, an ``IN`` with a member dropped, a boxed column read with
+its boxes, and ``sameTerm``. Gated like the rest of the integration suite
+(``RUN_INTEGRATION=1``).
 """
 
 from __future__ import annotations
@@ -28,6 +31,8 @@ from arango_sparql.errors import UnsupportedSparqlError
 from arango_sparql.translate.resolver import SchemaResolver
 from tests.helpers.output_term_cases import EXACT, assert_same_terms, oxi_terms, rendered_terms
 from tests.helpers.oxi import drop_null_bindings, normalize_oxi_row, oxi_bindings
+from tests.helpers.term_filter_cases import BY_VALUE, DECIDED, TERM_FUNCTIONS
+from tests.helpers.term_filter_cases import REFUSED as FILTER_REFUSED
 from tests.helpers.term_join_cases import (
     ANSWERED,
     BOXED,
@@ -143,3 +148,28 @@ def test_sparql_results_carry_the_terms_oxigraph_returns(
     res = translate(sparql, resolver=SchemaResolver.from_turtle(_ONTOLOGIES[mapping]), keep_boxes=True)
     rows = list(db.aql.execute(res.aql, bind_vars=res.bind_vars))
     assert_same_terms(expected, rendered_terms(rows, variables, res.terms))
+
+
+@pytest.mark.parametrize("mapping", sorted(_ONTOLOGIES))
+@pytest.mark.parametrize(
+    "select", [pytest.param(p.values[0], id=p.id) for p in DECIDED] + BY_VALUE + TERM_FUNCTIONS
+)
+def test_a_filter_comparison_matches_oxigraph(db: Any, oxi_store: Any, mapping: str, select: str) -> None:
+    sparql = query(select)
+    res = translate(sparql, resolver=SchemaResolver.from_turtle(_ONTOLOGIES[mapping]))
+    db.aql.validate(res.aql)
+    actual = [drop_null_bindings(r) for r in db.aql.execute(res.aql, bind_vars=res.bind_vars)]
+    expected = [normalize_oxi_row(r) for r in oxi_bindings(oxi_store, sparql)]
+    assert _multiset(actual) == _multiset(expected)
+
+
+@pytest.mark.parametrize("mapping", sorted(_ONTOLOGIES))
+@pytest.mark.parametrize("select,expected", FILTER_REFUSED)
+def test_a_same_term_the_translator_cannot_decide_is_refused(
+    db: Any, oxi_store: Any, mapping: str, select: str, expected: list[str | None]
+) -> None:
+    sparql = query(select)
+    subjects = [normalize_oxi_row(r).get("s") for r in oxi_bindings(oxi_store, sparql)]
+    assert sorted(subjects, key=str) == sorted((EX + k if k else None for k in expected), key=str)
+    with pytest.raises(UnsupportedSparqlError, match="#233"):
+        translate(sparql, resolver=SchemaResolver.from_turtle(_ONTOLOGIES[mapping]))

@@ -59,6 +59,40 @@ class ColumnTerm:
 
 
 @dataclass(frozen=True)
+class Comparison:
+    """How one FILTER comparison is emitted (#233 part 2, phase 3), decided by
+    :func:`~arango_sparql.translate.term_filters.decide_comparisons` from the
+    terms its operands can be. A comparison with no entry compares AQL values,
+    as before."""
+
+    never: bool = False
+    """No value of one operand is ever equal to one of the other (``=``), or
+    the same term (``sameTerm``): ``=`` is false and ``!=`` true, an ``IN``
+    member matches nothing, wherever both operands are bound."""
+
+    raw: frozenset[str] = frozenset()
+    """Variables read with their boxes kept rather than unboxed: a box then
+    equals only the same box, never a plain value."""
+
+    box: tuple[int, str, str] | None = None
+    """For ``sameTerm`` with a constant operand: ``(operand index, datatype
+    IRI, language)``, to bind the constant as the box its variable holds it in."""
+
+
+@dataclass(frozen=True)
+class TermFunction:
+    """``DATATYPE(x)`` or ``LANG(x)`` where the walk knows *x*'s term (phase 3),
+    decided by :func:`~arango_sparql.translate.term_filters.decide_comparisons`."""
+
+    known: bool
+    """Every plain (unboxed) value of *x* has :attr:`value` as its answer."""
+    value: str | None = None
+    """The datatype IRI or language tag; ``None`` for an error (*x* is an IRI)."""
+    boxes: bool = False
+    """*x* can hold a box, which carries its own datatype and language."""
+
+
+@dataclass(frozen=True)
 class TermPlan:
     """The constants a query's VALUES rows carry boxed, from
     :func:`~arango_sparql.translate.term_joins.check_term_joins`."""
@@ -72,6 +106,16 @@ class TermPlan:
     it: ``(term, boxed)``, the term ``None`` where it is not one literal
     datatype (an IRI, a stored value of no declared range, a computed value of
     unknown term), and *boxed* for a ``VALUES`` constant this plan boxes."""
+
+    comparisons: Mapping[tuple[int, int | None], Comparison] = field(default_factory=dict)
+    """FILTER comparisons decided on terms (phase 3), by ``(id(node), item)``:
+    the rdflib ``RelationalExpression`` or ``Builtin_sameTerm`` node, and the
+    index of an ``IN`` / ``NOT IN`` member (``None`` for the node itself).
+    Keyed by identity because the visitor translates the very nodes the walk
+    read (``translate`` passes one parsed algebra to both)."""
+
+    term_functions: Mapping[int, TermFunction] = field(default_factory=dict)
+    """``DATATYPE`` / ``LANG`` nodes decided on terms, by ``id(node)``."""
 
     def column_terms(self, *, boxes_kept: bool = False) -> dict[str, ColumnTerm]:
         """The term of every value of each result column that has one.

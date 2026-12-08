@@ -5,7 +5,8 @@ see [Decisions](#decisions). Phase 1 (joins) is implemented in
 `arango_sparql/translate/term_boxes.py` and `term_joins.py` (#280). Phase 2
 (exact output terms) is implemented in `term_joins.py::_column_term`,
 `TermPlan.column_terms`, `translate(keep_boxes=…)` and the `/sparql`
-serialiser (`service/protocol/results.py`); phase 3 is not started. Part 1 (#245, merged 060a95d, released in 0.11.0) refused the
+serialiser (`service/protocol/results.py`). Phase 3 (FILTER comparisons) is
+implemented in `arango_sparql/translate/term_filters.py`. Part 1 (#245, merged 060a95d, released in 0.11.0) refused the
 joins phase 1 answers. Both are described in PRD §6.6 (the "Joins compare
 terms: answered, boxed, or refused" row).
 
@@ -168,6 +169,24 @@ Every row of the first table becomes an answer that matches pyoxigraph. Also:
    constant, an IRI or a string compared with a date, are decided from the same
    shapes. Pairs that can never be equal fold to `false`. Today these compare
    AQL values (PRD §6.6, "Not checked").
+
+   As implemented: the walk records every `=`, `!=`, `IN`, `NOT IN` and
+   `sameTerm` with the shapes of its operands (`PendingComparison`), and
+   `term_filters.decide_comparisons` decides each after the boxes are
+   chosen. pyoxigraph and rdflib answer `=` between literals of different
+   kinds, or an IRI and a literal, with false (not an error), and `!=` with
+   true, so the fold is false / true, and `null` where an operand is unbound.
+   Only comparisons where *every* pair of operand kinds is decided are folded;
+   a column of several kinds keeps the AQL comparison. A boxed column is read
+   with its boxes where every box is unequal to the constant. `sameTerm`
+   (refused before) uses the join rules (`_safe`, `_never_same_term`), binds a
+   constant as its box where its variable holds that term boxed, and is
+   refused where the rules cannot tell. Comparisons inside aggregates are
+   decided too. `DATATYPE` and `LANG` return the term the walk knows
+   (`decide_term_functions`), and a box its own; of an IRI each is an error.
+   Left out: `STR`, and a term the walk does not know (a value of no declared
+   range, a stored `rdf:langString`, a column of several datatypes), which
+   still read the AQL value.
 
 Upstream and outside these phases:
 - **arango-schema-analyzer#86**, an explicit CSI `datatype`, makes declared

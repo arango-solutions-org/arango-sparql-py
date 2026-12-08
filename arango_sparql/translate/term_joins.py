@@ -129,13 +129,17 @@ and one instant has several, ``Z`` and ``+00:00``); a string against a stored
 IRI, or an IRI against a stored literal; and a computed value whose term the
 translator cannot work out.
 
+A ``FILTER`` comparison (``=``, ``!=``, ``IN``, ``NOT IN``, ``sameTerm``) is
+recorded by the same walk with the terms its operands can be
+(:class:`PendingComparison`) and decided in :mod:`.term_filters` (phase 3):
+folded where its operands can never be equal, ``sameTerm`` by the join rules
+above.
+
 Out of scope, and answered as before (by AQL value, which can be wrong):
 
-* A ``FILTER`` comparison. ``=`` on numbers compares values in SPARQL too
-  (``30 = 30.0`` is true), but ``FILTER(?n = "A"@en)`` or ``IN ("A"@en)``
-  against a stored ``"A"``, a string against a date (``?b = "2000-01-01"``),
-  ``sameTerm``, and ``=`` between a literal and an IRI still compare AQL
-  values, and are answered as equal where SPARQL says they are not.
+* A ``FILTER`` comparison :mod:`.term_filters` cannot decide: a column of
+  several kinds, a stored ``rdf:langString`` against a tagged constant, two
+  stored values, a computed value of unknown term.
 * A constant in a triple pattern (``?s :age 30.0``, ``?s :name "A"@en``)
   is matched by value. Refusing it would refuse the usual way to write a
   lookup; carrying each stored value's term decides it.
@@ -317,7 +321,31 @@ def check_term_joins(algebra: Any, ontology: Any) -> TermPlan:
     neither answer plain nor answer boxed.
     """
     walker = _Walker(ontology)
-    return walker.plan(walker.walk(algebra, {}))
+    plan = walker.plan(walker.walk(algebra, {}))
+    # Imported here: term_filters reads this module's term shapes (phase 3).
+    from .term_filters import decide_comparisons, decide_term_functions
+
+    return replace(
+        plan,
+        comparisons=decide_comparisons(walker.comparisons, walker.boxed_keys),
+        term_functions=decide_term_functions(walker.comparisons, walker.boxed_keys),
+    )
+
+
+@dataclass(frozen=True)
+class PendingComparison:
+    """A FILTER comparison as the walk met it, with the terms each operand can
+    be there (#233 part 2, phase 3), for :mod:`term_filters` to decide."""
+
+    key: tuple[int, int | None]
+    """``(id(node), index of an IN member or None)``: :attr:`TermPlan.comparisons`' key."""
+    kind: str
+    """``"equal"`` (``=``, ``!=``), ``"member"`` (one ``IN`` / ``NOT IN``
+    member against the tested value), ``"same"`` (``sameTerm``), or a term
+    function's node name (``Builtin_DATATYPE``, ``Builtin_LANG``), whose two
+    operands are its argument."""
+    operands: tuple[Any, Any]
+    shapes: tuple[frozenset[_Shape], frozenset[_Shape]]
 
 
 #: A ``VALUES`` constant as one RDF term: ``(variable, datatype, value, language)``
@@ -339,6 +367,10 @@ class _Walker:
         """Two different constants whose AQL values can be equal: one must be boxed."""
         self._seen: dict[_Key, set[Any]] = {}
         """Each VALUES constant's key → the rdflib terms written for it."""
+        self.comparisons: list[PendingComparison] = []
+        """Every FILTER comparison walked, for :mod:`term_filters` (phase 3)."""
+        self.boxed_keys: frozenset[_Key] = frozenset()
+        """The keys of the constants :meth:`plan` boxes."""
 
     def plan(self, result: Binders) -> TermPlan:
         """The constants to box, once every join has been walked, and the
@@ -363,6 +395,7 @@ class _Walker:
                 _refuse(f"?{var} is joined in {where}", a, b)
             for key, shape in free:
                 boxed[key] = shape
+        self.boxed_keys = frozenset(boxed)
         return TermPlan(
             {(key[0], term): (key[1], key[3]) for key in boxed for term in self._seen.get(key, ())},
             columns={
@@ -456,6 +489,7 @@ class _Walker:
             out: Binders = {}
             for agg in _get(node, "A") or []:
                 out[str(agg.res)] = self._aggregate_shapes(agg, env)
+                self._comparisons(_get(agg, "vars"), env)
             return out
         if name in ("Group", "OrderBy", "Distinct", "Reduced", "Slice"):
             inner = self.walk(node.p, outer)
@@ -653,6 +687,45 @@ class _Walker:
         for graph in _exists_graphs(expr):
             inner = self.walk(graph, env)
             self._check(env, inner, "EXISTS")
+        self._comparisons(expr, env)
+
+    def _comparisons(self, expr: Any, env: Binders) -> None:
+        """Record every ``=``, ``!=``, ``IN``, ``NOT IN`` and ``sameTerm`` in
+        *expr*, with what each operand can be in *env* (phase 3). An
+        ``EXISTS`` pattern's own are recorded when it is walked."""
+        if expr is None or isinstance(expr, (Variable, URIRef, Literal)):
+            return
+        if isinstance(expr, list):
+            for item in expr:
+                self._comparisons(item, env)
+            return
+        name = getattr(expr, "name", None)
+        if not isinstance(name, str) or name in ("Builtin_EXISTS", "Builtin_NOTEXISTS"):
+            return
+        if name == "RelationalExpression":
+            op, left, right = _get(expr, "op"), _get(expr, "expr"), _get(expr, "other")
+            if op in ("=", "!="):
+                self._pend((id(expr), None), "equal", left, right, env)
+            elif op in ("IN", "NOT IN") and isinstance(right, list):  # ``()`` is rdf:nil
+                for index, item in enumerate(right):
+                    self._pend((id(expr), index), "member", left, item, env)
+        elif name == "Builtin_sameTerm":
+            self._pend((id(expr), None), "same", _get(expr, "arg1"), _get(expr, "arg2"), env)
+        elif name in ("Builtin_DATATYPE", "Builtin_LANG"):
+            # A term function: both operands are its argument.
+            self._pend((id(expr), None), name, _get(expr, "arg"), _get(expr, "arg"), env)
+        for key, value in expr.items():
+            if key != "_vars":
+                self._comparisons(value, env)
+
+    def _pend(self, key: tuple[int, int | None], kind: str, left: Any, right: Any, env: Binders) -> None:
+        shapes = tuple(
+            frozenset({replace(_constant_shape(o), term=o)})
+            if isinstance(o, (URIRef, Literal))
+            else self.expression_shapes(o, env)
+            for o in (left, right)
+        )
+        self.comparisons.append(PendingComparison(key, kind, (left, right), (shapes[0], shapes[1])))
 
     # -- expressions ---------------------------------------------------------
 
