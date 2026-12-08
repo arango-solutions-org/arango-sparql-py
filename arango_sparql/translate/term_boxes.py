@@ -24,6 +24,13 @@ indexes.
 
 Where a variable that can hold a box is read as a value (an expression, the
 query's result), it is unboxed to its AQL value (:func:`unbox`).
+
+The same walk tells, for each result column, the term its values have where
+every binder of the column gives one datatype (a declared range, a constant,
+a copy of either, ``COUNT``): :meth:`TermPlan.column_terms`, as a
+:class:`ColumnTerm` (phase 2). ``translate()`` returns them as its ``terms``
+map, and ``/sparql`` renders values with them, and a box as its own term
+(:func:`as_box`), instead of guessing from the JSON value.
 """
 
 from __future__ import annotations
@@ -39,6 +46,19 @@ BOX_TAG = "\u0000t"
 
 
 @dataclass(frozen=True)
+class ColumnTerm:
+    """The RDF term kind of every value of a result column: a literal of
+    *datatype*, with *language* (lower-cased) for ``rdf:langString``."""
+
+    datatype: str
+    language: str = ""
+
+    def as_json(self) -> dict[str, str]:
+        """The column's entry in ``translate()``'s ``terms`` map."""
+        return {"datatype": self.datatype, **({"language": self.language} if self.language else {})}
+
+
+@dataclass(frozen=True)
 class TermPlan:
     """The constants a query's VALUES rows carry boxed, from
     :func:`~arango_sparql.translate.term_joins.check_term_joins`."""
@@ -46,6 +66,27 @@ class TermPlan:
     boxed: Mapping[tuple[str, Any], tuple[str, str]] = field(default_factory=dict)
     """``(variable name, rdflib term)`` → ``(datatype IRI, language)`` of each
     boxed constant. The datatype is ``""`` for an IRI."""
+
+    columns: Mapping[str, frozenset[tuple[ColumnTerm | None, bool]]] = field(default_factory=dict)
+    """Each variable of the query's result → what each of its binders gives
+    it: ``(term, boxed)``, the term ``None`` where it is not one literal
+    datatype (an IRI, a stored value of no declared range, a computed value of
+    unknown term), and *boxed* for a ``VALUES`` constant this plan boxes."""
+
+    def column_terms(self, *, boxes_kept: bool = False) -> dict[str, ColumnTerm]:
+        """The term of every value of each result column that has one.
+
+        With *boxes_kept* the rows keep their boxes (``/sparql``, which decodes
+        each box as its own term), so a boxed constant does not count against
+        its column; otherwise its value is one more value of the column."""
+        out: dict[str, ColumnTerm] = {}
+        for var, binders in self.columns.items():
+            terms = {term for term, boxed in binders if not (boxed and boxes_kept)}
+            if len(terms) == 1:
+                (term,) = terms
+                if term is not None:
+                    out[var] = term
+        return out
 
     @property
     def boxed_vars(self) -> frozenset[str]:
@@ -60,6 +101,20 @@ class TermPlan:
             return value
         datatype, language = kind
         return [BOX_TAG, value, datatype, language]
+
+
+def as_box(value: Any) -> tuple[Any, str, str] | None:
+    """``(AQL value, datatype IRI, language)`` of a boxed term, or ``None``
+    when *value* is not a box. The datatype is ``""`` for an IRI."""
+    if (
+        isinstance(value, list)
+        and len(value) == 4
+        and value[0] == BOX_TAG
+        and isinstance(value[2], str)
+        and isinstance(value[3], str)
+    ):
+        return value[1], value[2], value[3]
+    return None
 
 
 def unbox(expr: str, tag: Callable[[], str]) -> str:

@@ -213,6 +213,7 @@ def translate_endpoint(
         bind_vars=result.bind_vars,
         warnings=result.warnings,
         schema_warnings=result.schema_warnings,
+        terms=result.terms,
         elapsed_ms=elapsed_ms,
     )
 
@@ -317,6 +318,7 @@ def execute_endpoint(
         translate_ms=translate_ms,
         exec_ms=exec_ms,
         truncated=truncated,
+        terms=transpiled.terms,
         graph=graph,
     )
 

@@ -157,7 +157,7 @@ from rdflib.paths import AlternativePath, InvPath, MulPath, SequencePath
 
 from ..errors import UnsupportedSparqlError
 from ..iri_shape import looks_like_iri
-from .term_boxes import TermPlan
+from .term_boxes import ColumnTerm, TermPlan
 
 _ISSUE = "arango-solutions-org/arango-sparql-py#233"
 
@@ -317,8 +317,7 @@ def check_term_joins(algebra: Any, ontology: Any) -> TermPlan:
     neither answer plain nor answer boxed.
     """
     walker = _Walker(ontology)
-    walker.walk(algebra, {})
-    return walker.plan()
+    return walker.plan(walker.walk(algebra, {}))
 
 
 #: A ``VALUES`` constant as one RDF term: ``(variable, datatype, value, language)``
@@ -341,8 +340,9 @@ class _Walker:
         self._seen: dict[_Key, set[Any]] = {}
         """Each VALUES constant's key → the rdflib terms written for it."""
 
-    def plan(self) -> TermPlan:
-        """The constants to box, once every join has been walked."""
+    def plan(self, result: Binders) -> TermPlan:
+        """The constants to box, once every join has been walked, and the
+        term of each column of *result* (the query's own binders)."""
         boxed: dict[_Key, _Shape] = {}
         for key, (constant, other, where) in self._box.items():
             if key in self._plain:
@@ -364,7 +364,17 @@ class _Walker:
             for key, shape in free:
                 boxed[key] = shape
         return TermPlan(
-            {(key[0], term): (key[1], key[3]) for key in boxed for term in self._seen.get(key, ())}
+            {(key[0], term): (key[1], key[3]) for key in boxed for term in self._seen.get(key, ())},
+            columns={
+                var: frozenset(
+                    (
+                        _column_term(shape),
+                        shape.term is not None and _term_key(var, shape.term) in boxed,
+                    )
+                    for shape in shapes
+                )
+                for var, shapes in result.items()
+            },
         )
 
     def _any_stored(self, where: str) -> frozenset[_Shape]:
@@ -837,6 +847,22 @@ def _as_computed(shapes: frozenset[_Shape], what: str) -> frozenset[_Shape]:
         else replace(s, term=None)
         for s in shapes
     )
+
+
+def _column_term(shape: _Shape) -> ColumnTerm | None:
+    """The term every value *shape* gives a result column has, if it is one
+    literal datatype: a stored literal of one declared range, a copy of one, a
+    constant, ``COUNT``. Its datatype is the canonical one, as pyoxigraph
+    returns it (``"30"^^xsd:int`` comes back as an ``xsd:integer``). A stored
+    ``rdf:langString`` has no tag the store keeps, and a stored value of no
+    declared range, an IRI or a value of unknown term none the walk knows:
+    ``None``, so the column keeps the serialiser's reading of each value."""
+    if shape.kind not in (_LITERAL, _COPY, _STORED) or shape.datatype in (None, _MIXED):
+        return None
+    if shape.datatype == _LANG_STRING:
+        language = getattr(shape.term, "language", None)
+        return ColumnTerm(_LANG_STRING, language.lower()) if language else None
+    return ColumnTerm(shape.datatype)
 
 
 def _same_datatype_safe(a: _Shape, b: _Shape) -> bool:

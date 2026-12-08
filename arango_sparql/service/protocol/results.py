@@ -37,21 +37,36 @@ performs best-effort type inference matching the legacy
 * ``str`` matching IRI shape  → ``uri``
 * anything else as a fallback → plain literal (``str(value)``)
 
-This is intentionally lossy — operators who need round-trip type
-fidelity will use the ``/execute`` JSON envelope, not the W3C
-wire formats.
+Two things replace the guess where the translator knows the term
+(#233 part 2, phase 2; PRD §6.6):
+
+* a result column with an entry in ``translate()``'s ``terms`` map (every
+  value of it a literal of one datatype: a declared range, a constant, a
+  copy of either, ``COUNT``) renders each value as that datatype, so a
+  declared ``xsd:decimal`` 30 is ``"30"^^xsd:decimal``, not an
+  ``xsd:integer``, and a declared ``xsd:string`` of IRI shape is a literal;
+* a constant carried boxed (``translate/term_boxes.py``; the protocol route
+  translates with ``keep_boxes``) renders as its own term, its language tag
+  included.
+
+A value whose JSON type does not fit its datatype (a string under a declared
+``xsd:integer``) is read as above, so data that misstates its mapping is
+shown as it is stored rather than as an ill-typed literal.
 """
 
 from __future__ import annotations
 
 import csv
+import decimal
 import io
 import json
+import math
 import xml.sax.saxutils as _xml_escape
 from collections.abc import Iterable, Mapping
 from typing import Any
 
 from ...iri_shape import looks_like_iri as _looks_like_iri
+from ...translate.term_boxes import as_box
 
 __all__ = [
     "render_ask",
@@ -84,34 +99,110 @@ MEDIA_TYPE_TO_FORMAT: dict[str, str] = {
 # immutable, and identical across formats so we don't have four
 # parallel "is this an IRI?" implementations drifting apart.
 
-_XSD_INTEGER = "http://www.w3.org/2001/XMLSchema#integer"
-_XSD_DOUBLE = "http://www.w3.org/2001/XMLSchema#double"
-_XSD_BOOLEAN = "http://www.w3.org/2001/XMLSchema#boolean"
+_XSD = "http://www.w3.org/2001/XMLSchema#"
+_XSD_INTEGER = _XSD + "integer"
+_XSD_DECIMAL = _XSD + "decimal"
+_XSD_DOUBLE = _XSD + "double"
+_XSD_FLOAT = _XSD + "float"
+_XSD_BOOLEAN = _XSD + "boolean"
+_XSD_STRING = _XSD + "string"
+_RDF_LANG_STRING = "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString"
+
+#: ``(rdf_kind, lex_form, datatype, language)``; see :func:`_classify_value`.
+Classified = tuple[str, str, str | None, str | None]
+
+#: A result column's entry in ``translate()``'s ``terms`` map:
+#: ``{"datatype": <IRI>, "language"?: <tag>}``.
+ColumnTerms = Mapping[str, Mapping[str, str]]
 
 
-def _classify_value(value: Any) -> tuple[str, str, str | None]:
-    """Return ``(rdf_kind, lex_form, datatype)`` for *value*.
+def _classify_value(value: Any, term: Mapping[str, str] | None = None) -> Classified:
+    """Return ``(rdf_kind, lex_form, datatype, language)`` for *value*.
 
     ``rdf_kind`` is one of ``uri`` / ``literal`` / ``typed-literal``.
     ``lex_form`` is the string the wire format will emit verbatim.
     ``datatype`` is the IRI of the XSD datatype for ``typed-literal``
-    bindings, ``None`` otherwise.
+    bindings, ``None`` otherwise; ``language`` the tag of a
+    language-tagged ``literal``, ``None`` otherwise.
+
+    *term* is the column's entry in ``translate()``'s ``terms`` map, if it
+    has one. A boxed constant is rendered as its own term whatever *term*
+    says.
 
     ``None`` values are *not* expected to reach this function — the
     caller filters them out at the binding-row level so the W3C
     "no binding entry for an unbound variable" rule is honoured.
     """
+    box = as_box(value)
+    if box is not None:
+        inner, datatype, language = box
+        return _as_term(inner, datatype, language) or _guess(inner)
+    if term is not None:
+        typed = _as_term(value, term.get("datatype", ""), term.get("language", ""))
+        if typed is not None:
+            return typed
+    return _guess(value)
+
+
+def _as_term(value: Any, datatype: str, language: str) -> Classified | None:
+    """*value* rendered as a term of *datatype* (``""``: an IRI), or ``None``
+    when its JSON type does not fit that datatype. Numbers take the
+    lexical forms pyoxigraph returns: an integer and a decimal with no
+    exponent (``30``, ``2.5``, ``0.0000001``), a double as Python writes it."""
+    if datatype == "":
+        return ("uri", value, None, None) if isinstance(value, str) else None
+    if datatype == _RDF_LANG_STRING:
+        return ("literal", value, None, language) if isinstance(value, str) and language else None
+    if datatype == _XSD_STRING:
+        return ("literal", value, None, None) if isinstance(value, str) else None
+    if datatype == _XSD_BOOLEAN:
+        return (
+            ("typed-literal", "true" if value else "false", datatype, None)
+            if isinstance(value, bool)
+            else None
+        )
+    numeric = isinstance(value, (int, float)) and not isinstance(value, bool) and _finite(value)
+    if datatype == _XSD_INTEGER:
+        if numeric and float(value).is_integer():
+            return "typed-literal", str(int(value)), datatype, None
+        return None
+    if datatype == _XSD_DECIMAL:
+        return ("typed-literal", _decimal_lexical(value), datatype, None) if numeric else None
+    if datatype in (_XSD_DOUBLE, _XSD_FLOAT):
+        return ("typed-literal", repr(float(value)), datatype, None) if numeric else None
+    # A date, time, xsd:anyURI or other datatype is stored as its lexical form.
+    return ("typed-literal", value, datatype, None) if isinstance(value, str) else None
+
+
+def _finite(value: int | float) -> bool:
+    """Whether *value* is a finite double (an integer beyond one is not)."""
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
+def _decimal_lexical(value: int | float) -> str:
+    """An ``xsd:decimal`` lexical form of *value*, without an exponent."""
+    if isinstance(value, int):
+        return str(value)
+    exact = decimal.Decimal(repr(value))
+    return str(int(exact)) if exact == exact.to_integral_value() else format(exact, "f")
+
+
+def _guess(value: Any) -> Classified:
+    """*value*'s term read from its JSON value alone (the module docstring)."""
 
     if isinstance(value, bool):
         # ``bool`` *must* precede ``int`` because ``isinstance(True, int)``
         # is ``True`` in Python — order matters here.
-        return "typed-literal", "true" if value else "false", _XSD_BOOLEAN
+        return "typed-literal", "true" if value else "false", _XSD_BOOLEAN, None
     if isinstance(value, int):
-        return "typed-literal", str(value), _XSD_INTEGER
+        return "typed-literal", str(value), _XSD_INTEGER, None
     if isinstance(value, float):
         # ``repr`` keeps round-tripping precision; the W3C grammar
         # accepts any xsd:double lexical form so this is safe.
-        return "typed-literal", repr(value), _XSD_DOUBLE
+        return "typed-literal", repr(value), _XSD_DOUBLE, None
     if isinstance(value, Mapping):
         # ArangoDB document — prefer ``_id`` (collection-qualified)
         # over ``_key`` (collection-relative) so the IRI is unique
@@ -119,16 +210,16 @@ def _classify_value(value: Any) -> tuple[str, str, str | None]:
         # an inline RETURN of a sub-object), fall back to a JSON
         # serialisation so the data isn't silently dropped.
         if "_id" in value and isinstance(value["_id"], str):
-            return "uri", value["_id"], None
-        return "literal", json.dumps(value, default=str, sort_keys=True), None
+            return "uri", value["_id"], None, None
+        return "literal", json.dumps(value, default=str, sort_keys=True), None, None
     if isinstance(value, str):
         if _looks_like_iri(value):
-            return "uri", value, None
-        return "literal", value, None
+            return "uri", value, None, None
+        return "literal", value, None, None
     # Lists / tuples / arbitrary objects — JSON-encode so we don't
     # crash on structured AQL return shapes, but mark them as plain
     # literals (the operator gets to see *something*).
-    return "literal", json.dumps(value, default=str, sort_keys=True), None
+    return "literal", json.dumps(value, default=str, sort_keys=True), None, None
 
 
 # ---------------------------------------------------------------------------
@@ -170,7 +261,7 @@ def _resolve_vars(
 
 
 def _bindings_json(
-    rows: Iterable[Mapping[str, Any]], vars_list: list[str]
+    rows: Iterable[Mapping[str, Any]], vars_list: list[str], terms: ColumnTerms
 ) -> list[dict[str, dict[str, str]]]:
     out: list[dict[str, dict[str, str]]] = []
     for row in rows:
@@ -181,19 +272,21 @@ def _bindings_json(
             value = row[var]
             if value is None:
                 continue
-            kind, lex, datatype = _classify_value(value)
+            kind, lex, datatype, language = _classify_value(value, terms.get(var))
             entry: dict[str, str] = {"type": kind, "value": lex}
             if datatype is not None:
                 entry["datatype"] = datatype
+            if language is not None:
+                entry["xml:lang"] = language
             binding[var] = entry
         out.append(binding)
     return out
 
 
-def _render_json_select(rows: list[Mapping[str, Any]], vars_list: list[str]) -> str:
+def _render_json_select(rows: list[Mapping[str, Any]], vars_list: list[str], terms: ColumnTerms) -> str:
     payload = {
         "head": {"vars": vars_list},
-        "results": {"bindings": _bindings_json(rows, vars_list)},
+        "results": {"bindings": _bindings_json(rows, vars_list, terms)},
     }
     # ``ensure_ascii=False`` so unicode literals (Person names with
     # diacritics, Hebrew labels in a Bible ontology, etc.) round-trip
@@ -232,7 +325,7 @@ def _xml_text(value: str) -> str:
     return _xml_escape.escape(value)
 
 
-def _render_xml_select(rows: list[Mapping[str, Any]], vars_list: list[str]) -> str:
+def _render_xml_select(rows: list[Mapping[str, Any]], vars_list: list[str], terms: ColumnTerms) -> str:
     parts: list[str] = ['<?xml version="1.0" encoding="UTF-8"?>\n']
     parts.append(f'<sparql xmlns="{_xml_attr(_SPARQL_XML_NS)}">\n')
     parts.append("  <head>\n")
@@ -248,7 +341,7 @@ def _render_xml_select(rows: list[Mapping[str, Any]], vars_list: list[str]) -> s
             value = row[var]
             if value is None:
                 continue
-            kind, lex, datatype = _classify_value(value)
+            kind, lex, datatype, language = _classify_value(value, terms.get(var))
             attr = f' name="{_xml_attr(var)}"'
             parts.append(f"      <binding{attr}>")
             if kind == "uri":
@@ -259,6 +352,8 @@ def _render_xml_select(rows: list[Mapping[str, Any]], vars_list: list[str]) -> s
                 # ``datatype`` attribute — ``typed-literal`` was
                 # the 2008 spec name and is no longer emitted.
                 parts.append(f'<literal datatype="{_xml_attr(datatype or "")}">{_xml_text(lex)}</literal>')
+            elif language is not None:
+                parts.append(f'<literal xml:lang="{_xml_attr(language)}">{_xml_text(lex)}</literal>')
             else:
                 parts.append(f"<literal>{_xml_text(lex)}</literal>")
             parts.append("</binding>\n")
@@ -290,7 +385,7 @@ def _render_xml_ask(value: bool) -> str:
 #   for us, including doubling embedded ``"`` characters.
 
 
-def _render_csv_select(rows: list[Mapping[str, Any]], vars_list: list[str]) -> str:
+def _render_csv_select(rows: list[Mapping[str, Any]], vars_list: list[str], terms: ColumnTerms) -> str:
     buf = io.StringIO()
     # ``\r\n`` is the spec-mandated line terminator (RFC 4180 §2.1);
     # the ``csv`` module's default ``\r\n`` matches.
@@ -303,7 +398,7 @@ def _render_csv_select(rows: list[Mapping[str, Any]], vars_list: list[str]) -> s
             if value is None:
                 out_row.append("")
                 continue
-            _, lex, _ = _classify_value(value)
+            _, lex, _, _ = _classify_value(value, terms.get(var))
             out_row.append(lex)
         writer.writerow(out_row)
     return buf.getvalue()
@@ -347,22 +442,24 @@ def _nt_literal(value: str) -> str:
     return "".join(_NT_ESCAPE.get(ch, ch) for ch in value)
 
 
-def _tsv_cell(value: Any) -> str:
+def _tsv_cell(value: Any, term: Mapping[str, str] | None = None) -> str:
     if value is None:
         return ""
-    kind, lex, datatype = _classify_value(value)
+    kind, lex, datatype, language = _classify_value(value, term)
     if kind == "uri":
         return f"<{lex}>"
     if kind == "typed-literal":
         return f'"{_nt_literal(lex)}"^^<{datatype}>'
+    if language is not None:
+        return f'"{_nt_literal(lex)}"@{language}'
     return f'"{_nt_literal(lex)}"'
 
 
-def _render_tsv_select(rows: list[Mapping[str, Any]], vars_list: list[str]) -> str:
+def _render_tsv_select(rows: list[Mapping[str, Any]], vars_list: list[str], terms: ColumnTerms) -> str:
     lines: list[str] = []
     lines.append("\t".join(f"?{v}" for v in vars_list))
     for row in rows:
-        lines.append("\t".join(_tsv_cell(row.get(v)) for v in vars_list))
+        lines.append("\t".join(_tsv_cell(row.get(v), terms.get(v)) for v in vars_list))
     return "\n".join(lines) + "\n"
 
 
@@ -398,9 +495,13 @@ def render_select(
     rows: Iterable[Mapping[str, Any]],
     *,
     explicit_vars: Iterable[str] | None = None,
+    terms: ColumnTerms | None = None,
 ) -> str:
     """Serialise *rows* as the W3C SELECT-form payload for
     *media_type*.
+
+    *terms* is ``translate()``'s ``terms`` map: the term of each column
+    whose values are all literals of one datatype (module docstring).
 
     *explicit_vars* lets the route pass the projected variable list
     so the head's ``vars`` is correct even when ``rows`` is empty
@@ -418,7 +519,7 @@ def render_select(
         raise ValueError(f"unsupported media type for SELECT: {media_type!r}")
     rows_list = list(rows)
     vars_list = _resolve_vars(rows_list, explicit_vars)
-    return _SELECT_RENDERERS[fmt](rows_list, vars_list)
+    return _SELECT_RENDERERS[fmt](rows_list, vars_list, terms or {})
 
 
 def render_ask(media_type: str, value: bool) -> str:

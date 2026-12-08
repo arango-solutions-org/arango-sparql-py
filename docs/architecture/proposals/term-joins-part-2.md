@@ -2,8 +2,10 @@
 
 Status: **Accepted** (2026-12-07). Arthur accepted all five recommendations;
 see [Decisions](#decisions). Phase 1 (joins) is implemented in
-`arango_sparql/translate/term_boxes.py` and `term_joins.py`; phases 2 and 3 are
-not started. Part 1 (#245, merged 060a95d, released in 0.11.0) refused the
+`arango_sparql/translate/term_boxes.py` and `term_joins.py` (#280). Phase 2
+(exact output terms) is implemented in `term_joins.py::_column_term`,
+`TermPlan.column_terms`, `translate(keep_boxes=…)` and the `/sparql`
+serialiser (`service/protocol/results.py`); phase 3 is not started. Part 1 (#245, merged 060a95d, released in 0.11.0) refused the
 joins phase 1 answers. Both are described in PRD §6.6 (the "Joins compare
 terms: answered, boxed, or refused" row).
 
@@ -153,6 +155,15 @@ Every row of the first table becomes an answer that matches pyoxigraph. Also:
    `translate()` and `/execute` gain an optional `terms` map (variable →
    datatype or language) and leave their rows alone. **This changes service
    output; see decision 2.**
+
+   As implemented: a column's term is the canonical datatype pyoxigraph
+   returns (`xsd:int` comes back as `xsd:integer`, `30.0` as
+   `"30"^^xsd:decimal`), constants and `COUNT` count as binders of one
+   datatype, and `/translate` and `translate_partition` return the map too.
+   Left out, as follow-ups: `CONSTRUCT` / `DESCRIBE` results (a term per
+   template position, not per column), `/nl-translate` and `/nl-execute`
+   (their translation comes through the shared NL pipeline), and columns of
+   several terms, which keep today's rendering.
 3. **FILTER term semantics.** `sameTerm`, and `=` / `IN` with a language-tagged
    constant, an IRI or a string compared with a date, are decided from the same
    shapes. Pairs that can never be equal fold to `false`. Today these compare
