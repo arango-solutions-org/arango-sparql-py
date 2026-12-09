@@ -325,6 +325,7 @@ cases:
         MINUS { ?s a :Person ; :email ?e OPTIONAL { ?s :knows ?f } }
       }
     expected_aql: |-
+      WITH @@c1_Person
       FOR doc1 IN @@c1_Person
       FOR v2, e3 IN OUTBOUND doc1 @@c2_knows
       LET minus_probe9 = LENGTH((

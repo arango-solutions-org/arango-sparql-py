@@ -14,7 +14,7 @@ visitor methods are ported via the SPARQL→AQL skill recipe.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any
@@ -361,6 +361,14 @@ class AqlQueryBuilder:
     :meth:`finalize` prepends (PRD §6.5.3). Order-preserving and
     de-duplicated by string equality — two triples that both
     reference the ``[us, eu, apac]`` family produce one ``WITH`` line."""
+    _traversal_vertices: tuple[str, ...] = ()
+    """The vertex collections a traversal may reach
+    (:meth:`declare_traversal_vertices`). A cluster refuses a traversal that
+    reaches a collection the query's leading ``WITH`` does not name (ERR
+    1521), and a single server accepts the ``WITH`` too, so once this query
+    walks an edge (:attr:`_walks`), :meth:`finalize` names them all."""
+    _walks: bool = False
+    """This builder, or a child it absorbed, emitted a traversal."""
     _sort_keys: list[str] = field(default_factory=list)
     """Pending ``SORT`` keys, joined into a single comma-separated clause
     by :meth:`finalize`. Each entry is a ``"<expr> <ASC|DESC>"`` string
@@ -628,6 +636,22 @@ class AqlQueryBuilder:
         """
         return tuple(self._scanned_aliases)
 
+    def declare_traversal_vertices(self, collections: Iterable[str]) -> AqlQueryBuilder:
+        """Record the vertex collections a traversal of this query may reach.
+
+        :func:`arango_sparql.api.translate` passes every document collection
+        the mapping places a class in. They are named in the leading ``WITH``
+        only if the query walks an edge (:meth:`for_traversal` other than
+        ``ANY``, :meth:`for_reachable`); a query that walks none is unchanged.
+        Children spawned afterwards inherit the list.
+        """
+        names = tuple(collections)
+        for name in names:
+            if not isinstance(name, str) or not name:
+                raise ValueError(f"invalid vertex collection name: {name!r}")
+        self._traversal_vertices = tuple(dict.fromkeys(names))
+        return self
+
     def for_traversal(
         self,
         vertex_alias: str,
@@ -687,6 +711,7 @@ class AqlQueryBuilder:
                 f"FOR {vertex_alias}, {edge_alias} IN {direction} {start_alias} {coll_ref}",
             )
         )
+        self._walks = True
         return self
 
     def for_reachable(
@@ -739,6 +764,7 @@ class AqlQueryBuilder:
             text += f" PRUNE {prune}"
         text += f" OPTIONS {{ order: {order}, uniqueVertices: {unique_vertices} }}"
         self._body_clauses.append(_Clause(_ClauseKind.FOR, text))
+        self._walks = True
         return self
 
     def for_sharded(
@@ -967,6 +993,7 @@ class AqlQueryBuilder:
         child._bind_counter = self._bind_counter
         child._alias_counter = self._alias_counter
         child._coll_counter = self._coll_counter
+        child._traversal_vertices = self._traversal_vertices
         return child
 
     def absorb_child(self, child: AqlQueryBuilder) -> str:
@@ -1011,6 +1038,13 @@ class AqlQueryBuilder:
         self._bind_counter = max(self._bind_counter, child._bind_counter)
         self._alias_counter = max(self._alias_counter, child._alias_counter)
         self._coll_counter = max(self._coll_counter, child._coll_counter)
+        # WITH is legal only as the first clause of the whole query (ERR 1501
+        # inside a subquery, #231): a child names its collections here, and
+        # the root's finalize() writes them.
+        for name in child._with_collections:
+            if name not in self._with_collections:
+                self._with_collections.append(name)
+        self._walks = self._walks or child._walks
         return inner_aql
 
     def for_union(
@@ -1438,14 +1472,17 @@ class AqlQueryBuilder:
         if not any(c.kind == _ClauseKind.FOR for c in self._body_clauses):
             raise AqlEmitError("query has no FOR clause; every BGP/SELECT translation needs at least one")
         with_clause: str | None = None
-        if self._with_collections:
+        with_names = list(self._with_collections)
+        if self._walks:
+            with_names += [n for n in self._traversal_vertices if n not in with_names]
+        if with_names and not self._is_child:
             # ArangoDB cluster mode: ``WITH`` must be the FIRST clause
             # so the planner knows which collections to lock at parse
             # time (PRD §6.5.3). Bind every member as a ``@@coll``
             # placeholder — :meth:`bind_collection` is idempotent so
             # we always end up referencing the SAME bind name that
             # the per-shard FOR sub-scans use, never a new one.
-            refs = ", ".join(self.bind_collection(name) for name in self._with_collections)
+            refs = ", ".join(self.bind_collection(name) for name in with_names)
             with_clause = f"WITH {refs}"
         ordered: list[_Clause] = []
         if not self._is_child:

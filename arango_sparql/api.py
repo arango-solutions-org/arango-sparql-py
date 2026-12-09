@@ -103,6 +103,8 @@ def translate(
     # A join on terms its AQL would compare by value alone is refused (#233).
     check_term_joins(parsed.algebra, resolver.ontology)
     builder = AqlQueryBuilder(seed_params=params or {})
+    # A traversal on a cluster must name what it may reach (ERR 1521).
+    builder.declare_traversal_vertices(resolver.vertex_collections())
     # This translation's advisories only, even on a resolver reused across
     # translations (#157).
     with resolver.collecting_warnings() as resolver_warnings:

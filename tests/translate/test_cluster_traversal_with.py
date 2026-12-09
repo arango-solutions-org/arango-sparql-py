@@ -1,0 +1,76 @@
+"""A query that walks an edge names, in one leading ``WITH``, every vertex
+collection the walk may reach.
+
+An ArangoDB cluster refuses a traversal whose reachable vertex collections
+the query does not declare (ERR 1521, "collection not known to traversal"); a
+single server accepts the same AQL, so the gap showed only on a cluster. A
+``WITH`` is legal only as the first clause of the whole query (ERR 1501
+inside a subquery, #231), so a walk inside an OPTIONAL hands its collections
+to the root query rather than writing its own.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from arango_sparql.api import translate
+from arango_sparql.translate.builder import AqlQueryBuilder
+from arango_sparql.translate.resolver import SchemaResolver
+
+_TTL = """
+@prefix : <http://ex.org/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix phys: <https://arango.solutions/phys#> .
+
+:Person a owl:Class ; phys:collectionName "Person" .
+:Company a owl:Class ; phys:collectionName "Company" .
+:name a owl:DatatypeProperty .
+:knows a owl:ObjectProperty ; phys:edgeCollectionName "knows" .
+:worksAt a owl:ObjectProperty ; phys:edgeCollectionName "worksAt" .
+"""
+
+
+def _translate(sparql: str):
+    return translate("PREFIX : <http://ex.org/>\n" + sparql, resolver=SchemaResolver.from_turtle(_TTL))
+
+
+def _with_names(result) -> set[str]:
+    first = result.aql.split("\n", 1)[0]
+    assert first.startswith("WITH "), result.aql
+    return {result.bind_vars[ref.strip()[1:]] for ref in first[len("WITH ") :].split(",")}
+
+
+def test_a_walk_names_every_vertex_collection_first() -> None:
+    # The far end (Company) is never scanned: only the WITH tells a cluster
+    # the walk may reach it.
+    result = _translate("SELECT ?p ?c WHERE { ?p a :Person ; :worksAt ?c }")
+    assert _with_names(result) == {"Person", "Company"}
+    assert "OUTBOUND" in result.aql
+
+
+def test_a_query_that_walks_no_edge_has_no_with() -> None:
+    result = _translate("SELECT ?p ?n WHERE { ?p a :Person ; :name ?n }")
+    assert "WITH" not in result.aql
+    assert "@Company" not in result.bind_vars.values()
+
+
+def test_a_walk_inside_optional_names_its_collections_at_the_root_only() -> None:
+    result = _translate("SELECT ?p ?c WHERE { ?p a :Person . OPTIONAL { ?p :worksAt ?c } }")
+    assert _with_names(result) == {"Person", "Company"}
+    assert result.aql.count("WITH ") == 1
+
+
+def test_two_walks_share_one_with() -> None:
+    result = _translate("SELECT ?p ?q ?c WHERE { ?p a :Person ; :knows ?q . ?q :worksAt ?c }")
+    assert _with_names(result) == {"Person", "Company"}
+    assert result.aql.count("WITH ") == 1
+
+
+def test_the_resolver_lists_the_mapped_document_collections() -> None:
+    assert set(SchemaResolver.from_turtle(_TTL).vertex_collections()) == {"Person", "Company"}
+
+
+@pytest.mark.parametrize("bad", ["", 7, None])
+def test_an_invalid_vertex_collection_name_is_refused(bad) -> None:
+    with pytest.raises(ValueError, match="invalid vertex collection name"):
+        AqlQueryBuilder().declare_traversal_vertices(["Person", bad])

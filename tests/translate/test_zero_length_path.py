@@ -40,6 +40,12 @@ def _translate(body: str, ttl: str = _NODE, **kwargs: Any) -> TranslateResult:
     return translate("PREFIX : <http://ex.org/>\n" + body, resolver=resolver, **options)
 
 
+def _body(aql: str) -> str:
+    """The query after its leading ``WITH``, which a query that walks an edge
+    carries (a cluster refuses the walk without it, ERR 1521)."""
+    return aql.split("\n", 1)[1] if aql.startswith("WITH ") else aql
+
+
 def _lists_nodes(aql: str) -> bool:
     return "LET nodes" in aql
 
@@ -57,13 +63,13 @@ def _lists_nodes(aql: str) -> bool:
 def test_two_free_ends_list_every_node_once_per_query(query: str) -> None:
     aql = _translate(query).aql
     # A root LET: computed once, however many rows an outer pattern has.
-    assert aql.startswith("LET nodes")
+    assert _body(aql).startswith("LET nodes")
     assert aql.count("LET nodes") == 1
 
 
 def test_the_list_stays_at_the_root_after_another_pattern() -> None:
     aql = _translate('SELECT ?x ?s ?o WHERE { ?x :label "a" . ?s :next* ?o }').aql
-    assert aql.startswith("LET nodes")
+    assert _body(aql).startswith("LET nodes")
 
 
 @pytest.mark.parametrize(
@@ -85,7 +91,7 @@ def test_a_bound_end_lists_nothing(query: str) -> None:
 def test_a_constant_object_binds_the_subject_to_it() -> None:
     # (iii): the term itself, not a scan of the default collection for it.
     result = _translate("SELECT ?s WHERE { ?s :next* :nowhere }")
-    first_arm = result.aql.split("),\n(")[0]
+    first_arm = _body(result.aql).split("),\n(")[0]
     assert "@@" not in first_arm and "RETURN { s: @_p" in first_arm
     assert "http://ex.org/nowhere" in result.bind_vars.values()
 

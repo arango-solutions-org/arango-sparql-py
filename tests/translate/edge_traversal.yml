@@ -50,10 +50,12 @@ cases:
         ?a :knows ?b .
       }
     expected_aql: |-
+      WITH @@c3_Company, @@c1_Person
       FOR doc1 IN @@c1_Person
       FOR v2, e3 IN OUTBOUND doc1 @@c2_knows
       RETURN { a: NOT_NULL(doc1._uri, doc1._id), b: NOT_NULL(v2._uri, v2._id) }
     expected_bind_vars:
+      "@c3_Company": "Company"
       "@c1_Person": "Person"
       "@c2_knows": "knows"
 
@@ -65,11 +67,13 @@ cases:
         ?a :worksAt ?b .
       }
     expected_aql: |-
+      WITH @@c3_Company, @@c1_Person
       FOR doc1 IN @@c1_Person
       FOR v2, e3 IN OUTBOUND doc1 @@c2_rel
       FILTER e3.type == @_p1_type
       RETURN { a: NOT_NULL(doc1._uri, doc1._id), b: NOT_NULL(v2._uri, v2._id) }
     expected_bind_vars:
+      "@c3_Company": "Company"
       "@c1_Person": "Person"
       "@c2_rel": "rel"
       "_p1_type": "worksAt"
@@ -88,6 +92,7 @@ cases:
         ?b :name ?n .
       }
     expected_aql: |-
+      WITH @@c3_Company, @@c1_Person
       FOR doc1 IN @@c1_Person
       FILTER HAS(doc1, "name")
       FOR doc2 IN @@c1_Person
@@ -95,6 +100,7 @@ cases:
       FILTER NOT_NULL(v3._uri, v3._id) == NOT_NULL(doc1._uri, doc1._id)
       RETURN { a: NOT_NULL(doc2._uri, doc2._id), b: NOT_NULL(doc1._uri, doc1._id), n: doc1.name }
     expected_bind_vars:
+      "@c3_Company": "Company"
       "@c1_Person": "Person"
       "@c2_knows": "knows"
 
@@ -106,11 +112,14 @@ cases:
       PREFIX : <http://ex.org/>
       SELECT ?b WHERE { :alice :knows ?b . }
     expected_aql: |-
+      WITH @@c3_Company, @@c4_Person
       FOR doc1 IN @@c1_Document
       FILTER (doc1._uri == @_p1_uri || (doc1._uri == null && doc1._id == @_p1_uri))
       FOR v2, e3 IN OUTBOUND doc1 @@c2_knows
       RETURN { b: NOT_NULL(v2._uri, v2._id) }
     expected_bind_vars:
+      "@c4_Person": "Person"
+      "@c3_Company": "Company"
       "@c1_Document": "Document"
       "_p1_uri": "http://ex.org/alice"
       "@c2_knows": "knows"
@@ -125,11 +134,13 @@ cases:
         ?a :knows :alice .
       }
     expected_aql: |-
+      WITH @@c3_Company, @@c1_Person
       FOR doc1 IN @@c1_Person
       FOR v2, e3 IN OUTBOUND doc1 @@c2_knows
       FILTER (v2._uri == @_p1_uri || (v2._uri == null && v2._id == @_p1_uri))
       RETURN { a: NOT_NULL(doc1._uri, doc1._id) }
     expected_bind_vars:
+      "@c3_Company": "Company"
       "@c1_Person": "Person"
       "@c2_knows": "knows"
       "_p1_uri": "http://ex.org/alice"
@@ -150,6 +161,7 @@ cases:
         ?a :livesIn ?p .
       }
     expected_aql: |-
+      WITH @@c3_Company, @@c1_Person
       FOR doc1 IN @@c1_Person
       FOR v2, e3 IN OUTBOUND doc1 @@c2_rel
       FILTER e3.type == @_p1_type
@@ -157,6 +169,7 @@ cases:
       FILTER e5.type == @_p2_type
       RETURN { a: NOT_NULL(doc1._uri, doc1._id), c: NOT_NULL(v4._uri, v4._id), p: NOT_NULL(v2._uri, v2._id) }
     expected_bind_vars:
+      "@c3_Company": "Company"
       "@c1_Person": "Person"
       "@c2_rel": "rel"
       "_p1_type": "livesIn"
@@ -176,6 +189,7 @@ cases:
         OPTIONAL { ?s :knows ?b }
       }
     expected_aql: |-
+      WITH @@c3_Company, @@c1_Person
       FOR doc1 IN @@c1_Person
       LET optsub4 = (
         FOR v2, e3 IN OUTBOUND doc1 @@c2_knows
@@ -184,6 +198,7 @@ cases:
       FOR optrow5 IN (LENGTH(optsub4) > 0 ? optsub4 : [null])
       RETURN { s: NOT_NULL(doc1._uri, doc1._id), b: optrow5.f0 }
     expected_bind_vars:
+      "@c3_Company": "Company"
       "@c1_Person": "Person"
       "@c2_knows": "knows"
 
@@ -197,6 +212,7 @@ cases:
         OPTIONAL { ?s :worksAt ?c }
       }
     expected_aql: |-
+      WITH @@c3_Company, @@c1_Person
       FOR doc1 IN @@c1_Person
       LET optsub4 = (
         FOR v2, e3 IN OUTBOUND doc1 @@c2_rel
@@ -206,6 +222,7 @@ cases:
       FOR optrow5 IN (LENGTH(optsub4) > 0 ? optsub4 : [null])
       RETURN { s: NOT_NULL(doc1._uri, doc1._id), c: optrow5.f0 }
     expected_bind_vars:
+      "@c3_Company": "Company"
       "@c1_Person": "Person"
       "@c2_rel": "rel"
       "_p1_type": "worksAt"
@@ -222,6 +239,7 @@ cases:
         OPTIONAL { ?s :email ?email ; :knows ?b }
       }
     expected_aql: |-
+      WITH @@c3_Company, @@c1_Person
       FOR doc1 IN @@c1_Person
       LET optsub4 = (
         FOR v2, e3 IN OUTBOUND doc1 @@c2_knows
@@ -231,6 +249,7 @@ cases:
       FOR optrow5 IN (LENGTH(optsub4) > 0 ? optsub4 : [null])
       RETURN { s: NOT_NULL(doc1._uri, doc1._id), email: optrow5.f1, b: optrow5.f0 }
     expected_bind_vars:
+      "@c3_Company": "Company"
       "@c1_Person": "Person"
       "@c2_knows": "knows"
 
@@ -246,6 +265,7 @@ cases:
         OPTIONAL { ?s :knows ?b ; :email ?e FILTER(CONTAINS(?e, "@ex.org") && ?n != "Bob") }
       }
     expected_aql: |-
+      WITH @@c3_Company, @@c1_Person
       FOR doc1 IN @@c1_Person
       FILTER HAS(doc1, "name")
       LET optsub4 = (
@@ -257,6 +277,7 @@ cases:
       FOR optrow5 IN (LENGTH(optsub4) > 0 ? optsub4 : [null])
       RETURN { s: NOT_NULL(doc1._uri, doc1._id), b: optrow5.f0 }
     expected_bind_vars:
+      "@c3_Company": "Company"
       "@c1_Person": "Person"
       "@c2_knows": "knows"
       "_p1": "@ex.org"
