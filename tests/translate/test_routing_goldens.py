@@ -40,6 +40,7 @@ def test_a_symmetric_property_from_a_domain_routed_constant_walks_both_direction
 
 def test_a_constant_object_is_looked_up_in_its_range_and_walked_inbound() -> None:
     assert _aql(PG_ONTOLOGY, "SELECT ?m WHERE { ?m :hasCreator :bob }") == (
+        "WITH @@c3_Comment, @@c1_Person, @@c4_Post\n"
         "FOR doc1 IN @@c1_Person\n"
         "FILTER (doc1._uri == @_p1_uri || (doc1._uri == null && doc1._id == @_p1_uri))\n"
         "FOR v2, e3 IN INBOUND doc1 @@c2_has_creator\n"
@@ -69,6 +70,7 @@ def test_a_pg_union_domain_reads_each_collection() -> None:
     # Plan D9: ?m is a Post or a Comment, so both collections are scanned and
     # the traversal starts from either kind of document.
     assert _aql(PG_ONTOLOGY, "SELECT ?m ?n WHERE { ?m :hasCreator ?p . ?p :firstName ?n }") == (
+        "WITH @@c4_Comment, @@c5_Person, @@c6_Post\n"
         "FOR doc3 IN UNION(\n"
         "(\n"
         "  FOR doc1 IN @@c1_Comment\n"
@@ -143,6 +145,7 @@ def test_a_value_bound_object_is_looked_up_and_walked_inbound() -> None:
     # looked up in its range by _uri, then the edge walked backwards, instead
     # of every message read forwards from hasCreator's domain.
     assert _aql(PG_ONTOLOGY, "SELECT ?m WHERE { VALUES ?p { :bob } ?m :hasCreator ?p }") == (
+        "WITH @@c3_Comment, @@c1_Person, @@c4_Post\n"
         "FOR row1 IN @_p1_values\n"
         "FOR doc2 IN @@c1_Person\n"
         "FILTER (row1.p != null && (doc2._uri == row1.p || (doc2._uri == null && doc2._id == row1.p)))\n"
@@ -156,6 +159,7 @@ def test_a_reverse_walk_from_a_bound_document_starts_from_every_copy_in_the_rang
     # One IRI can be several documents (#105): the edge may point at a copy
     # other than the bound one, so its copies in the range are walked too.
     assert _aql(PG_ONTOLOGY, "SELECT ?m WHERE { ?p a :Person . ?m :hasCreator ?p }") == (
+        "WITH @@c4_Comment, @@c1_Person, @@c5_Post\n"
         "FOR doc1 IN @@c1_Person\n"
         "FOR doc4 IN UNION(\n"
         "(\n"
@@ -231,6 +235,7 @@ def test_a_walk_into_the_subjects_class_replaces_the_class_scan() -> None:
     assert _aql(
         PG_ONTOLOGY, "SELECT ?post WHERE { ?foaf a :Person OPTIONAL { ?post :hasCreator ?foaf ; a :Post } }"
     ) == (
+        "WITH @@c4_Comment, @@c1_Person, @@c5_Post\n"
         "FOR doc1 IN @@c1_Person\n"
         "LET optsub7 = (\n"
         "  FOR doc4 IN UNION(\n"

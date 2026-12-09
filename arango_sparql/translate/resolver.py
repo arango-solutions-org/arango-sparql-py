@@ -1246,6 +1246,16 @@ class SchemaResolver(AdvisoryLog):
             return tuple(sorted({*collections, self.default_collection})), tables
         return collections, tables
 
+    def vertex_collections(self) -> tuple[str, ...]:
+        """Every document collection a class of the mapping is placed in (a
+        sharded class's whole family), for the leading ``WITH`` a traversal
+        needs on a cluster (ERR 1521). Unlike :meth:`store_sources`, it leaves
+        out the default collection, which a cluster refuses in ``WITH`` when
+        it does not exist (ERR 1203). Uses the same cached class survey."""
+        if self._store_sources is None:
+            self._store_sources = self._class_sources()
+        return self._store_sources[0]
+
     def described_sources(self) -> tuple[tuple[str, ...], tuple[ResolvedClass, ...]]:
         """Deprecated alias of :meth:`store_sources` (shipped in 0.8.1 for
         ``DESCRIBE``; the mixed-store reads use the same survey since #199)."""
