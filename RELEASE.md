@@ -10,8 +10,8 @@
 `v0.8.0`), 0.8.1 (2026-11-18, tag `v0.8.1`), 0.9.0 (2026-11-24, tag
 `v0.9.0`), 0.10.0 (2026-12-01, tag `v0.10.0`), 0.11.0 (2026-12-02, tag
 `v0.11.0`), 0.11.1 (2026-12-03, tag `v0.11.1`), 0.11.2 (2026-12-04, tag
-`v0.11.2`), 0.11.3 (2026-12-04, tag `v0.11.3`) and 0.12.0 (2026-12-07, tag
-`v0.12.0`). Later releases follow
+`v0.11.2`), 0.11.3 (2026-12-04, tag `v0.11.3`), 0.12.0 (2026-12-07, tag
+`v0.12.0`) and 0.13.0 (2026-12-10, tag `v0.13.0`). Later releases follow
 "Cut a release" below, minus the one-time setup. The workflow that does the upload —
 [`.github/workflows/publish.yml`](.github/workflows/publish.yml) — is **inert
 until a `v*` tag is pushed**, and mirrors `arango-query-core`'s proven setup
@@ -31,9 +31,9 @@ dependency, `arangodb-schema-analyzer[...]` — whose band is declared only in
 
 ```toml
 # [nl] extra
-"arango-query-core>=0.2.3,<0.3.0"
+"arango-query-core>=0.3.0,<0.4.0"
 # [dense] extra
-"arango-query-core[dense]>=0.2.3,<0.3.0"
+"arango-query-core[dense]>=0.3.0,<0.4.0"
 ```
 
 The floor is 0.2.3, the first release with `PostconditionViolation.soft`
