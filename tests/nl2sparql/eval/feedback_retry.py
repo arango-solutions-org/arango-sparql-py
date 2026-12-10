@@ -21,11 +21,14 @@ How the feedback arm is built, so the comparison isolates the lever:
   system prompt — and so candidate 1's distribution — is W1a's.
 * **An equal budget.** Up to five candidates in all (candidate 1 included) and
   three model calls per candidate after the first (W1a's one call plus two
-  repairs), so at most twelve real calls follow the replayed candidate.
-* **Selection outside the engine.** The engine fails closed when a
-  postcondition still objects after the budget; an empty answer is sometimes
-  right, so the chain takes the first candidate that returned rows, else the
-  first that ran (W1a's ``first-nonempty`` rule).
+  syntax repairs), so at most twelve real calls follow the replayed candidate
+  (four execution retries and eight syntax repairs, separated via the engine's
+  ``max_execution_retries`` budget).
+* **Selection inside the engine.** An empty answer is sometimes right, so
+  ``ExecutionFeedback`` marks ``execution_empty`` violations ``soft=True`` and
+  ``execution_error`` violations ``soft=False``. When the execution budget is
+  spent without rows, the engine falls back to the first empty candidate that
+  ran (W1a's ``first-nonempty`` rule) and fails closed if every candidate errored.
 
 Two steps, so the paid part runs once:
 
@@ -105,31 +108,37 @@ def _bad(signature: str) -> bool:
 class ExecutionFeedback:
     """Postcondition: a candidate must execute and return something.
 
-    Records every candidate it is shown (``executed``) so the caller can select
-    among them. After ``cap`` executed candidates it accepts whatever it sees, so
-    the engine stops drawing; the caller still selects by :func:`select`.
+    Records every candidate it is shown (``executed``) for audit logging. Empty
+    results return a ``soft=True`` violation so ``NLQueryEngine`` falls back to
+    the first empty candidate when ``max_execution_retries`` runs out; execution
+    errors return a hard (``soft=False``) violation so errored queries are never
+    selected.
     """
 
     store: Any
     label_map: dict[str, str]
-    cap: int
     code: str = "execution_feedback"
     executed: list[dict[str, Any]] = field(default_factory=list)
 
     def check(self, query: str, *, context: PostconditionContext) -> PostconditionViolation | None:
-
         signature, error = executed_signature(self.store, query, self.label_map)
         self.executed.append(
             {"sparql": query, "signature": signature, "error": error, "attempt": context.attempt}
         )
-        if not _bad(signature) or len(self.executed) >= self.cap:
+        if not _bad(signature):
             return None
         if signature == SIG_EMPTY:
             return PostconditionViolation(
-                reason=EMPTY_REASON, suggested_hint=EMPTY_HINT, code="execution_empty"
+                reason=EMPTY_REASON,
+                suggested_hint=EMPTY_HINT,
+                code="execution_empty",
+                soft=True,
             )
         return PostconditionViolation(
-            reason=ERROR_REASON.format(error=error), suggested_hint=ERROR_HINT, code="execution_error"
+            reason=ERROR_REASON.format(error=error),
+            suggested_hint=ERROR_HINT,
+            code="execution_error",
+            soft=False,
         )
 
     def prompt_section(self) -> str:
@@ -163,38 +172,31 @@ class ReplayFirstClient:
 
 
 def chain_budget(replayed: bool) -> tuple[int, int]:
-    """``(max_repairs, executed-candidate cap)`` for one chain.
+    """``(max_syntax_repairs, max_execution_retries)`` for one chain.
 
-    A replayed base occupies attempt 0 and is one of the chain's executed
-    candidates. A base that never produced a query (nothing to replay) still
-    counts against the five candidates, so its chain may execute only four.
+    Four follow-up candidates each get two syntax repairs (``(CANDIDATE_BUDGET - 1)
+    * (CALLS_PER_CANDIDATE - 1) = 8``). A replayed base occupies attempt 0 and is
+    one of the five executed candidates (``max_execution_retries = 4``); a base
+    that never produced a query still counts against the five candidates, so its
+    chain may execute only four (``max_execution_retries = 3``). Both paths cap
+    real model calls at 12.
     """
-    real_calls = (CANDIDATE_BUDGET - 1) * CALLS_PER_CANDIDATE
-    if replayed:
-        return real_calls, CANDIDATE_BUDGET
-    return real_calls - 1, CANDIDATE_BUDGET - 1
+    syntax_repairs = (CANDIDATE_BUDGET - 1) * (CALLS_PER_CANDIDATE - 1)
+    exec_retries = CANDIDATE_BUDGET - 1 if replayed else CANDIDATE_BUDGET - 2
+    return syntax_repairs, exec_retries
 
 
-def apply_budget(pipeline: Any, max_repairs: int) -> Any:
-    """Give ``pipeline`` exactly ``max_repairs`` retries.
+def apply_budget(pipeline: Any, max_repairs: int, max_execution_retries: int) -> Any:
+    """Give ``pipeline`` its exact syntax and execution retry budgets.
 
     ``RepairLoop`` clamps a requested budget at the product ceiling
-    (``MAX_REPAIRS_CEILING`` = 5), which would hold a chain to five real calls
-    against the resample arm's twelve. The experiment needs the equal budget,
-    so it sets the loop's public attribute after construction.
+    (``MAX_REPAIRS_CEILING`` = 5), which would hold a chain's syntax repairs
+    below the experiment's eight. Setting the public attributes after
+    construction keeps the equal budget intact.
     """
     pipeline.repair_loop.max_repairs = max_repairs
+    pipeline.max_execution_retries = max_execution_retries
     return pipeline
-
-
-def select(executed: Sequence[dict[str, Any]]) -> int | None:
-    """Index of the candidate to answer with: the first that returned something,
-    else the first that ran (an empty answer), else ``None``."""
-    ran = [i for i, c in enumerate(executed) if c["signature"] != SIG_ERROR]
-    answered = [i for i in ran if executed[i]["signature"] != SIG_EMPTY]
-    if answered:
-        return answered[0]
-    return ran[0] if ran else None
 
 
 # ---------------------------------------------------------------------------
@@ -203,9 +205,6 @@ def select(executed: Sequence[dict[str, Any]]) -> int | None:
 
 
 def _sample(args: argparse.Namespace) -> int:
-    from arango_sparql.api import translate
-    from arango_sparql.errors import SparqlError
-    from arango_sparql.nl2sparql.models import PipelineOutcome
     from tests.helpers.oxi import load_store_from_string
     from tests.nl2sparql.eval.runner import _build_label_map, _client_for, _judge, build_arm
 
@@ -247,39 +246,28 @@ def _sample(args: argparse.Namespace) -> int:
         case = cases[base["case"]]
         store, label_map = _store()
         replayed = bool(base["transpiled"] and base["sparql"].strip())
-        max_repairs, cap = chain_budget(replayed)
-        check = ExecutionFeedback(store=store, label_map=label_map, cap=cap)
+        max_repairs, max_exec_retries = chain_budget(replayed)
+        check = ExecutionFeedback(store=store, label_map=label_map)
         client = _client_for(arm.config, case)
         if replayed:
             client = ReplayFirstClient(client, base["sparql"])
-        pipeline = apply_budget(arm.pipeline(case, client, postconditions=[check]), max_repairs)
+        pipeline = apply_budget(
+            arm.pipeline(case, client, postconditions=[check]),
+            max_repairs,
+            max_exec_retries,
+        )
         t0 = time.perf_counter()
         outcome = pipeline.run(case["nl"], params=case.get("params"))
         elapsed_ms = (time.perf_counter() - t0) * 1000
-        chosen = select(check.executed)
-        # upstream: arango-solutions-org/arango-query-core#4 — remove when the engine can stop after N executed candidates and return the first that answered (#4's separate execution budget; 0.2.3's soft fallback covers budget exhaustion only)
-        if chosen is None:
-            passed, note, chosen_sparql = False, "no candidate executed", ""
+        if not outcome.aql:
+            chosen, passed, note, chosen_sparql = None, False, "no candidate executed", ""
         else:
-            chosen_sparql = check.executed[chosen]["sparql"]
-            if outcome.aql and outcome.sparql == chosen_sparql:
-                judged = outcome
-            else:
-                try:
-                    tr = translate(chosen_sparql, resolver=pipeline.resolver, params=case.get("params"))
-                    aql, bind_vars = tr.aql, dict(tr.bind_vars)
-                except (SparqlError, ValueError):
-                    aql, bind_vars = "", {}
-                judged = PipelineOutcome(
-                    nl=case["nl"],
-                    sparql=chosen_sparql,
-                    aql=aql,
-                    bind_vars=bind_vars,
-                    warnings=[],
-                    latency_ms=0,
-                    repaired=False,
-                )
-            passed, note = _judge(arm.judge_name, case, judged, arm.data_ttl)
+            chosen_sparql = outcome.sparql
+            chosen = next(
+                (i for i, c in enumerate(check.executed) if c["sparql"] == chosen_sparql),
+                None,
+            )
+            passed, note = _judge(arm.judge_name, case, outcome, arm.data_ttl)
         real_calls = outcome.llm_calls - (1 if replayed else 0)
         cost = outcome.cost_usd
         with lock:

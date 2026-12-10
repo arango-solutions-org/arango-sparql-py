@@ -139,12 +139,14 @@ class NlPipeline:
         path_index: ClassPathIndex | None = None,
         schema_summary: str = "",
         postconditions: Sequence[Postcondition] = (),
+        max_execution_retries: int | None = None,
     ) -> None:
         self.client = client
         self.resolver = resolver
         self.ontology_ttl = ontology_ttl
         self.schema_summary = schema_summary
         self.repair_loop = RepairLoop(max_repairs=max_repairs)
+        self.max_execution_retries = max_execution_retries
         # rule-300 caps few-shot at <=3 shots; the Plan 04 sweep overrides
         # both via explicit passthrough (zero/dense/bm25 arm selection)
         # without needing to edit this file again.
@@ -217,7 +219,7 @@ class NlPipeline:
         t0 = time.perf_counter()
 
         try:
-            result = engine.generate(nl, schema_context="")
+            result = engine.generate(nl, schema_context="", max_execution_retries=self.max_execution_retries)
         except Exception as exc:
             # A genuine transport failure is recorded by the bridge and
             # re-raised (so the engine loop doesn't validate an empty string).
