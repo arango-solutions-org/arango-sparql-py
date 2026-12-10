@@ -21,7 +21,6 @@ from tests.nl2sparql.eval.feedback_retry import (
     disjoint_runs,
     per_question,
     resample_continuation,
-    select,
 )
 from tests.nl2sparql.eval.sample_vote import SIG_EMPTY, SIG_ERROR
 
@@ -71,40 +70,33 @@ def _ctx(attempt: int = 0) -> PostconditionContext:
 
 
 def test_feedback_accepts_a_candidate_that_returns_rows(store, labels) -> None:
-    check = ExecutionFeedback(store=store, label_map=labels, cap=5)
+    check = ExecutionFeedback(store=store, label_map=labels)
     assert check.check(ANSWERED, context=_ctx()) is None
     assert check.executed[0]["signature"] not in (SIG_EMPTY, SIG_ERROR)
 
 
-def test_feedback_rejects_an_empty_result_with_the_domain_free_hint(store, labels) -> None:
-    check = ExecutionFeedback(store=store, label_map=labels, cap=5)
+def test_feedback_rejects_an_empty_result_softly_with_the_domain_free_hint(store, labels) -> None:
+    check = ExecutionFeedback(store=store, label_map=labels)
     violation = check.check(EMPTY, context=_ctx())
     assert violation is not None
-    assert violation.code == "execution_empty"
+    assert violation.code == "execution_empty" and violation.soft is True
     assert violation.reason == EMPTY_REASON and violation.suggested_hint == EMPTY_HINT
     assert check.executed == [{"sparql": EMPTY, "signature": SIG_EMPTY, "error": None, "attempt": 0}]
 
 
-def test_feedback_rejects_an_execution_error_and_quotes_the_engine(store, labels) -> None:
-    check = ExecutionFeedback(store=store, label_map=labels, cap=5)
+def test_feedback_rejects_an_execution_error_hard_and_quotes_the_engine(store, labels) -> None:
+    check = ExecutionFeedback(store=store, label_map=labels)
     violation = check.check("SELECT ?x WHERE { ?x ?p }", context=_ctx(2))
-    assert violation is not None and violation.code == "execution_error"
+    assert violation is not None and violation.code == "execution_error" and violation.soft is False
     assert check.executed[0]["error"] and check.executed[0]["error"] in violation.reason
     assert check.executed[0]["attempt"] == 2
 
 
-def test_feedback_stops_objecting_at_its_cap(store, labels) -> None:
-    check = ExecutionFeedback(store=store, label_map=labels, cap=2)
-    assert check.check(EMPTY, context=_ctx(0)) is not None
-    assert check.check(EMPTY, context=_ctx(1)) is None
-    assert len(check.executed) == 2
-
-
 def test_feedback_adds_nothing_to_the_system_prompt(store, labels) -> None:
-    assert ExecutionFeedback(store=store, label_map=labels, cap=5).prompt_section() == ""
+    assert ExecutionFeedback(store=store, label_map=labels).prompt_section() == ""
 
 
-# --- replay, budget, selection ----------------------------------------------
+# --- replay, budget ---------------------------------------------------------
 
 
 def test_replay_returns_the_recorded_query_once_at_no_cost_then_delegates() -> None:
@@ -122,21 +114,13 @@ def test_replay_returns_the_recorded_query_once_at_no_cost_then_delegates() -> N
     assert (client.provider, client.model) == (inner.provider, inner.model)
 
 
-def test_chain_budget_matches_four_more_candidates_of_three_calls() -> None:
-    assert chain_budget(replayed=True) == (12, CANDIDATE_BUDGET)
-    # Nothing to replay: attempt 0 is a real call, and the failed base still
-    # used one of the five candidates.
-    assert chain_budget(replayed=False) == (11, CANDIDATE_BUDGET - 1)
-
-
-def test_select_prefers_an_answer_then_the_first_that_ran_then_none() -> None:
-    def ex(*sigs):
-        return [{"signature": s} for s in sigs]
-
-    assert select(ex(SIG_EMPTY, SIG_ERROR, "a", "b")) == 2
-    assert select(ex(SIG_ERROR, SIG_EMPTY, SIG_EMPTY)) == 1
-    assert select(ex(SIG_ERROR, SIG_ERROR)) is None
-    assert select([]) is None
+def test_chain_budget_separates_syntax_repairs_from_execution_retries() -> None:
+    # Four follow-up candidates × 2 syntax repairs = 8; plus 4 execution retries
+    # (12 real calls, 5 executed candidates) when the base is replayed.
+    assert chain_budget(replayed=True) == (8, CANDIDATE_BUDGET - 1)
+    # Nothing to replay: attempt 0 is a real call, so 3 execution retries
+    # (4 executed candidates) + 8 syntax repairs + 1 initial call = 12 real calls.
+    assert chain_budget(replayed=False) == (8, CANDIDATE_BUDGET - 2)
 
 
 # --- the full chain through the real pipeline (scripted model) ----------------
@@ -154,17 +138,21 @@ def test_a_chain_replays_the_empty_base_feeds_back_and_keeps_the_answer(store, l
         ],
         latency_ms=0,
     )
-    max_repairs, cap = chain_budget(replayed=True)
-    check = ExecutionFeedback(store=store, label_map=labels, cap=cap)
-    outcome = NlPipeline(
-        client=ReplayFirstClient(inner, EMPTY),
-        resolver=SchemaResolver.from_turtle(ONTOLOGY),
-        ontology_ttl=ONTOLOGY,
-        max_repairs=max_repairs,
-        postconditions=[check],
-    ).run("Who are the people?")
+    max_repairs, max_exec_retries = chain_budget(replayed=True)
+    check = ExecutionFeedback(store=store, label_map=labels)
+    pipeline = apply_budget(
+        NlPipeline(
+            client=ReplayFirstClient(inner, EMPTY),
+            resolver=SchemaResolver.from_turtle(ONTOLOGY),
+            ontology_ttl=ONTOLOGY,
+            max_repairs=max_repairs,
+            postconditions=[check],
+        ),
+        max_repairs,
+        max_exec_retries,
+    )
+    outcome = pipeline.run("Who are the people?")
     assert [c["signature"] == SIG_EMPTY for c in check.executed] == [True, False]
-    assert select(check.executed) == 1
     assert outcome.aql and outcome.sparql == ANSWERED
     assert outcome.llm_calls == 2  # the replay plus one real call
     assert len(inner.calls) == 1
@@ -172,35 +160,115 @@ def test_a_chain_replays_the_empty_base_feeds_back_and_keeps_the_answer(store, l
     assert EMPTY_REASON in retry_prompt and EMPTY in retry_prompt
 
 
-def test_a_chain_that_stays_empty_stops_at_the_cap(store, labels) -> None:
+def test_a_chain_that_stays_empty_stops_at_execution_budget_and_falls_back_to_first(store, labels) -> None:
     from arango_sparql.nl2sparql import LLMResponse, NlPipeline, ScriptedLLMClient
     from arango_sparql.translate.resolver import SchemaResolver
 
+    empty2 = 'PREFIX : <http://ex.org/>\nSELECT ?n WHERE { ?s a :Person ; :name ?n FILTER(?n = "Other") }'
     inner = ScriptedLLMClient(
         [
             LLMResponse(
-                content=f"```sparql\n{EMPTY}\n```", prompt_tokens=1, completion_tokens=1, total_tokens=2
+                content=f"```sparql\n{empty2}\n```", prompt_tokens=1, completion_tokens=1, total_tokens=2
             )
         ],
         latency_ms=0,
     )
-    max_repairs, cap = chain_budget(replayed=True)
-    check = ExecutionFeedback(store=store, label_map=labels, cap=cap)
-    NlPipeline(
-        client=ReplayFirstClient(inner, EMPTY),
-        resolver=SchemaResolver.from_turtle(ONTOLOGY),
-        ontology_ttl=ONTOLOGY,
-        max_repairs=max_repairs,
-        postconditions=[check],
-    ).run("Who is called Nobody?")
+    max_repairs, max_exec_retries = chain_budget(replayed=True)
+    check = ExecutionFeedback(store=store, label_map=labels)
+    pipeline = apply_budget(
+        NlPipeline(
+            client=ReplayFirstClient(inner, EMPTY),
+            resolver=SchemaResolver.from_turtle(ONTOLOGY),
+            ontology_ttl=ONTOLOGY,
+            max_repairs=max_repairs,
+            postconditions=[check],
+        ),
+        max_repairs,
+        max_exec_retries,
+    )
+    outcome = pipeline.run("Who is called Nobody?")
     assert len(check.executed) == CANDIDATE_BUDGET
     assert len(inner.calls) == CANDIDATE_BUDGET - 1
-    assert select(check.executed) == 0  # all empty: the first that ran
+    assert outcome.aql and outcome.sparql == EMPTY  # soft fallback returns the first that ran
+    assert any(w["code"] == "W_NL_SOFT_POSTCONDITION" for w in outcome.warnings)
+
+
+def test_a_chain_skips_hard_execution_errors_and_fails_closed_if_all_error(
+    store, labels, monkeypatch
+) -> None:
+    from arango_sparql.nl2sparql import LLMResponse, NlPipeline, ScriptedLLMClient
+    from arango_sparql.translate.resolver import SchemaResolver
+    from tests.nl2sparql.eval import feedback_retry
+
+    err_sparql = 'PREFIX : <http://ex.org/>\nSELECT ?n WHERE { ?s a :Person ; :name ?n FILTER(?n = "Err") }'
+    orig = feedback_retry.executed_signature
+
+    def fake_sig(s, q, lm):
+        if q == err_sparql:
+            return SIG_ERROR, "simulated runtime error"
+        return orig(s, q, lm)
+
+    monkeypatch.setattr(feedback_retry, "executed_signature", fake_sig)
+    max_repairs, max_exec_retries = chain_budget(replayed=True)
+
+    # Error first, then empty, then errors: soft fallback picks the first empty
+    # candidate and skips the hard-errored ones.
+    check = ExecutionFeedback(store=store, label_map=labels)
+    inner = ScriptedLLMClient(
+        [
+            LLMResponse(
+                content=f"```sparql\n{EMPTY}\n```", prompt_tokens=1, completion_tokens=1, total_tokens=2
+            ),
+            LLMResponse(
+                content=f"```sparql\n{err_sparql}\n```", prompt_tokens=1, completion_tokens=1, total_tokens=2
+            ),
+        ],
+        latency_ms=0,
+    )
+    pipeline = apply_budget(
+        NlPipeline(
+            client=ReplayFirstClient(inner, err_sparql),
+            resolver=SchemaResolver.from_turtle(ONTOLOGY),
+            ontology_ttl=ONTOLOGY,
+            max_repairs=max_repairs,
+            postconditions=[check],
+        ),
+        max_repairs,
+        max_exec_retries,
+    )
+    outcome = pipeline.run("Who is called Nobody?")
+    assert outcome.aql and outcome.sparql == EMPTY
+    assert any(w["code"] == "W_NL_SOFT_POSTCONDITION" for w in outcome.warnings)
+
+    # All candidates error: fails closed with no AQL.
+    check_err = ExecutionFeedback(store=store, label_map=labels)
+    inner_err = ScriptedLLMClient(
+        [
+            LLMResponse(
+                content=f"```sparql\n{err_sparql}\n```", prompt_tokens=1, completion_tokens=1, total_tokens=2
+            ),
+        ],
+        latency_ms=0,
+    )
+    pipeline_err = apply_budget(
+        NlPipeline(
+            client=ReplayFirstClient(inner_err, err_sparql),
+            resolver=SchemaResolver.from_turtle(ONTOLOGY),
+            ontology_ttl=ONTOLOGY,
+            max_repairs=max_repairs,
+            postconditions=[check_err],
+        ),
+        max_repairs,
+        max_exec_retries,
+    )
+    outcome_err = pipeline_err.run("Who errors?")
+    assert not outcome_err.aql
+    assert len(check_err.executed) == CANDIDATE_BUDGET
 
 
 def test_a_chain_gets_its_whole_budget_past_the_product_ceiling(store, labels) -> None:
     """Regression (W1b smoke run): RepairLoop clamps max_repairs at 5, so chains
-    stopped after five real calls instead of the pre-registered twelve."""
+    stopped after five syntax repairs instead of the pre-registered eight."""
     from arango_sparql.nl2sparql import LLMResponse, NlPipeline, ScriptedLLMClient
     from arango_sparql.translate.resolver import SchemaResolver
 
@@ -211,8 +279,8 @@ def test_a_chain_gets_its_whole_budget_past_the_product_ceiling(store, labels) -
         content=f"```sparql\n{ANSWERED}\n```", prompt_tokens=1, completion_tokens=1, total_tokens=2
     )
     inner = ScriptedLLMClient([bad] * 8 + [good], latency_ms=0)
-    max_repairs, cap = chain_budget(replayed=True)
-    check = ExecutionFeedback(store=store, label_map=labels, cap=cap)
+    max_repairs, max_exec_retries = chain_budget(replayed=True)
+    check = ExecutionFeedback(store=store, label_map=labels)
     pipeline = NlPipeline(
         client=ReplayFirstClient(inner, EMPTY),
         resolver=SchemaResolver.from_turtle(ONTOLOGY),
@@ -221,8 +289,9 @@ def test_a_chain_gets_its_whole_budget_past_the_product_ceiling(store, labels) -
         postconditions=[check],
     )
     assert pipeline.repair_loop.max_repairs == 5  # the product ceiling
-    outcome = apply_budget(pipeline, max_repairs).run("Who are the people?")
-    assert pipeline.repair_loop.max_repairs == 12
+    outcome = apply_budget(pipeline, max_repairs, max_exec_retries).run("Who are the people?")
+    assert pipeline.repair_loop.max_repairs == 8
+    assert pipeline.max_execution_retries == CANDIDATE_BUDGET - 1
     assert outcome.aql and outcome.sparql == ANSWERED
     assert len(inner.calls) == 9
 
