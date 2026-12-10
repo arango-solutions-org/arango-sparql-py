@@ -39,8 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from arango_query_core.nl import FewShotIndex, GuardrailVerdict, ValidationResult
-from arango_query_core.nl.grounding import LabelIndex, _local_name
+from arango_query_core.nl import FewShotIndex, GuardrailVerdict, LabelIndex, ValidationResult, local_name
 
 if TYPE_CHECKING:
     # Index types used only in (lazy, __future__) annotations; the adapter never
@@ -222,7 +221,7 @@ class SparqlLanguageAdapter:
 
         targets: list[str] = []
         for predicate in predicates.retrieve(question, k=20):
-            name = _local_name(predicate.iri)
+            name = local_name(predicate.iri)
             if name and name not in targets:
                 targets.append(name)
 

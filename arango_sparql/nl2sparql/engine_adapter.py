@@ -59,8 +59,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, cast
 
-from arango_query_core.nl import FewShotIndex, cached_few_shot_index
-from arango_query_core.nl.grounding import LabelIndex, _local_name
+from arango_query_core.nl import USAGE_KEYS, FewShotIndex, LabelIndex, cached_few_shot_index, local_name
 from arango_query_core.nl.seams import GuardrailVerdict, ValidationResult
 
 if TYPE_CHECKING:
@@ -180,10 +179,7 @@ class EngineProviderBridge:
             )
         )
         return extract_sparql_from_response(response.content), {
-            "prompt_tokens": response.prompt_tokens,
-            "completion_tokens": response.completion_tokens,
-            "total_tokens": response.total_tokens,
-            "cached_tokens": response.cached_tokens,
+            key: getattr(response, key) for key in USAGE_KEYS
         }
 
 
@@ -468,7 +464,7 @@ class SparqlAdapter:
 
         targets: list[str] = []
         for predicate in predicates.retrieve(question, k=20):
-            name = _local_name(predicate.iri)
+            name = local_name(predicate.iri)
             if name and name not in targets:
                 targets.append(name)
 
