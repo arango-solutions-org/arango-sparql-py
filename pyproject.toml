@@ -154,7 +154,10 @@ dev = [
   "PyYAML>=6.0.0",
   # pyoxigraph is the W3C-compliant reference triplestore for
   # cross-validation tests (analog of Neo4j in arango-cypher-py).
-  "pyoxigraph>=0.3.22",
+  # Capped below 0.5.14, which evaluates `duration + dateTime` (duration
+  # first) as an error, so test_date_arithmetic_live's body1 lost its
+  # reference answer (#286). Raise once Oxigraph evaluates that order again.
+  "pyoxigraph>=0.3.22,<0.5.14",
   "arango-sparql-py[analyzer]",
   "typer>=0.9.0",
   # SPARQLWrapper is the exact client PRD §11.1 names as the automated
