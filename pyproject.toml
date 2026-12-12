@@ -83,8 +83,14 @@ analyzer = [
   # exports the same `phys:` annotations, and adds CSI mapping ids and
   # relational details; 0.22 writes full IRIs as JSON-LD ids. No API this
   # package calls changed (signatures checked on 0.22.0).
+  # Ceiling <0.24.0 (2026-12-11, raised together with arango-cypher-py): 0.23
+  # types each property from its sampled values (`type`, `datatype`) instead
+  # of always `string`, refuses a relationship type two relationships share,
+  # finds foreign-key targets behind a name prefix, and adds opt-in allowed
+  # values and relational column-to-property references. analyze_physical_schema
+  # only gains two optional keywords; no other API this package calls changed.
   # tests/test_analyzer_band_parity.py enforces the shared ceiling.
-  "arangodb-schema-analyzer[anthropic,openai]>=0.14.1,<0.23.0",
+  "arangodb-schema-analyzer[anthropic,openai]>=0.14.1,<0.24.0",
 ]
 service = [
   "arango-sparql-py[analyzer]",
