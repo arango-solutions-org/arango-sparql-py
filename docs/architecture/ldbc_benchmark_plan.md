@@ -406,11 +406,14 @@ What it found, beyond §3.1, §3.2 and §3.4:
   (issue #163), so the pinned commit `11db98c` is the last SPARQL reference.
 - **ArangoDB:** the IS6 planner error (§3.3) is fixed in 3.12.12; nothing to
   report.
-- **pyoxigraph:** unbound `dateTime + duration` sums (§3.3), still present in
-  0.5.13 (the current release). oxigraph's `main` no longer reorders `+`
-  (`a941f10`, a refactor, unreleased); the one-line fix for the `0.5` branch,
-  with a regression test, is prepared but not yet proposed upstream. The
-  oracle folds constant sums until a release carries it.
+- **pyoxigraph:** unbound `dateTime + duration` sums (§3.3), present up to
+  0.5.13. 0.5.14 (2026-12-09) no longer reorders `+`, so `dateTime +
+  duration` is right, but `duration + dateTime` is now always unbound (its
+  evaluator has no such case; XPath defines both orders), which failed
+  `tests/integration/test_date_arithmetic_live.py`. The `dev` extra caps
+  pyoxigraph below 0.5.14 until a release evaluates both orders (#286); the
+  one-line fix prepared for the `0.5` branch is not yet proposed upstream.
+  The oracle folds constant sums while the cap holds it on 0.5.13.
 
 ---
 

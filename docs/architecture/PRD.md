@@ -4567,7 +4567,7 @@ See §12.1 — the analyzer pin is a hard dependency. Upgrade order:
 | **Node.js** (UI build only) | 20 LTS, 22 LTS | UI build artefact is what ships |
 | **`arangodb-schema-analyzer`** | Declared in `pyproject.toml` | Band invariant in §12.1 — must stay aligned with `arango-cypher-py` |
 | **`rdflib`** | `>=7.0,<8.0` | |
-| **`pyoxigraph`** | `>=0.3.20,<0.5.0` (test-only) | |
+| **`pyoxigraph`** | `>=0.3.22,<0.5.14` (test-only, `dev` extra) | 0.5.14 leaves `duration + dateTime` unbound (no such case in its evaluator), so it answers nothing where ArangoDB is right; the ceiling rises when a release evaluates it (#286). CI installs with pip, not from `uv.lock`, so the ceiling is what pins it |
 
 When dropping a component version, MAJOR bump applies.
 
