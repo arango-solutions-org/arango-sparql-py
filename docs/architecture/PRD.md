@@ -134,7 +134,7 @@ under *Where detailed* — these one-line summaries are the contract.
 | §3.12 | **Performance SLOs in §9.4 met** — every budget row passes its `tests/perf/` benchmark within ≤ 25 % of the stated p95 | `tests/perf/test_*.py` (CI-blocking on > 25 % regression) | §9.4 |
 | §3.13 | **Threat-model mitigations enforced** — every row of the §8.6 STRIDE matrix has its asserting test under `tests/security/` | `tests/security/test_*.py` (CI-blocking) | §8.6, §13.1 |
 | §3.14 | **Privacy contract enforced** — no-bodies-in-logs property test passes; `ARANGO_SPARQL_LOG_JSON=1` emits the §9.5 envelope; opt-in toggles for tenant labels behave per §17.2 | `tests/security/test_no_body_in_logs.py`, `tests/test_log_envelope.py` | §17 |
-| §3.15 | **Configuration appendix is normative** — adding a new env var without updating Appendix A fails CI | `tests/test_config_appendix.py` (introspects `arango_sparql/_env.py` against the appendix table) | Appendix A |
+| §3.15 | **Configuration appendix is normative** — adding a new env var without updating Appendix A fails CI | `tests/test_config_appendix.py` (scans every environment read in `arango_sparql/` and the BYOC `entrypoint` against the appendix, both ways; Appendix A intro) | Appendix A |
 | §3.16 | **Public release readiness** — repo public, CI green on Python 3.11/3.12/3.13 + ArangoDB 3.11/3.12, MIT LICENSE + CONTRIBUTING + SECURITY + Operational runbook published, repeatable `docker compose up` dev loop, SBOM artefact attached to the v1.0 release tag | GitHub releases page; CI history; `docker compose up && curl /health/ready` | §15, §16 |
 
 ---
@@ -4827,10 +4827,15 @@ Terms are alphabetised; reference the section where each first appears.
 
 ## Appendix A. Configuration reference
 
-**This appendix is normative.** Every configuration knob the service
-honours is listed here. Adding a new env var without updating this
-appendix is a CI failure (enforced by `tests/test_config_appendix.py`,
-shipped in v1.0).
+**This appendix is normative.** Every environment variable the service
+reads is listed here, and a row for a variable nothing reads yet starts
+its description with **Not implemented:** — it documents a planned
+setting, and setting it does nothing. `tests/test_config_appendix.py`
+fails CI in both directions: a variable the `arango_sparql` package or
+the BYOC `entrypoint` reads that no row lists, and a row nothing reads
+that is not marked (or one marked that is now read). Rows under A.9 are
+checked against `ui/`, and under A.10 against `tests/` and the CI
+workflows.
 
 Conventions: env var names are `SCREAMING_SNAKE_CASE`; precedence is
 *explicit env > `.env` file > built-in default*; booleans accept
@@ -4840,15 +4845,24 @@ Conventions: env var names are `SCREAMING_SNAKE_CASE`; precedence is
 
 | Env var | Default | Required? | Description |
 | --- | --- | --- | --- |
-| `ARANGO_SPARQL_PORT` | `8001` | no | API port (Uvicorn bind) |
-| `ARANGO_SPARQL_HOST` | `0.0.0.0` | no | API bind address |
-| `WORKER_COUNT` | `1` | no | Uvicorn workers per replica; raise only when scaling vertically (most operators scale via K8s replicas) |
-| `GRACEFUL_TIMEOUT` | `30` | no | Seconds to drain on SIGTERM |
-| `KEEPALIVE` | `5` | no | HTTP keep-alive seconds |
+| `ARANGO_SPARQL_PORT` | `8001` | no | **Not implemented:** nothing reads this variable yet. The port comes from `PORT` (below). API port (Uvicorn bind) |
+| `ARANGO_SPARQL_HOST` | `0.0.0.0` | no | **Not implemented:** nothing reads this variable yet. The bind address comes from `HOST` (below). API bind address |
+| `WORKER_COUNT` | `1` | no | **Not implemented:** nothing reads this variable yet. Uvicorn workers per replica; raise only when scaling vertically (most operators scale via K8s replicas) |
+| `GRACEFUL_TIMEOUT` | `30` | no | **Not implemented:** nothing reads this variable yet. Seconds to drain on SIGTERM |
+| `KEEPALIVE` | `5` | no | **Not implemented:** nothing reads this variable yet. HTTP keep-alive seconds |
 | `ARANGO_SPARQL_LOG_LEVEL` | `INFO` | no | Level of the `arango_sparql` logger: one of `DEBUG`/`INFO`/`WARNING`/`ERROR` |
 | `ARANGO_SPARQL_LOG_JSON` | `false` | no | `false`: plain `key=value` lines (dev). `true`: one JSON object per line (§9.5); required in production. Accepts `1`/`true`/`yes`. |
 | `ARANGO_SPARQL_LOG_INCLUDE_TENANT` | `true`, or `false` when `ARANGO_SPARQL_PUBLIC_MODE=true` | no | Whether log lines name tenants, databases, graphs and collections (§17.2). A value that is not a boolean counts as `false`. |
-| `BOOTSTRAP_SCHEMA` | `false` | no | If `true`, `/health/startup` waits for first `schema/introspect` to warm |
+| `BOOTSTRAP_SCHEMA` | `false` | no | **Not implemented:** nothing reads this variable yet. If `true`, `/health/startup` waits for first `schema/introspect` to warm |
+| `HOST` | `0.0.0.0` | no | Bind address of `arango-sparql-py serve` |
+| `PORT` | `8000` | no | Port of `arango-sparql-py serve` (the Docker image passes `--port 8000`) and of the BYOC `entrypoint`'s uvicorn |
+| `BACKEND_PORT` | `8000` | no | BYOC `entrypoint`: the port when `PORT` is unset |
+| `ROOT_PATH` | empty | set by the platform | ASGI root path when the service is mounted under a prefix (`/_service/uds/_db/<db>/…`); a platform session opens on the mount's database (§15.8) |
+| `ARANGO_SPARQL_UI_DIR` | empty; the BYOC `entrypoint` sets the bundled `ui/dist` | no | Directory holding the built UI's `index.html`, served beside the API. Empty serves the API only; a path without `index.html` is logged as an error |
+| `ARANGO_SPARQL_SKIP_STARTUP_GUARD` | `false` | no | Skips the import-time check that the analyzer is installed (`SCHEMA_ANALYZER_REQUIRED`, A.5). For tests |
+| `ARANGO_SPARQL_SKIP_INSTALL` | `false` | no | BYOC `entrypoint`: skip installing dependencies at start, for an image that already has them |
+| `UV_BINARY` | empty (found on `PATH`) | no | BYOC `entrypoint`: path to `uv` when `PATH` lacks it |
+| `ARANGO_SPARQL_ALLOW_LOOPBACK` | `false` | no | BYOC `entrypoint`: debug-only bypass of its refusal to start when `ARANGO_URL` points at localhost |
 
 ### A.2 Public-mode posture (multitenancy/security)
 
@@ -4860,19 +4874,25 @@ Conventions: env var names are `SCREAMING_SNAKE_CASE`; precedence is
 | `ARANGO_SPARQL_ALLOW_HEURISTIC` | `true` | no | **Per-request** fallback gate (distinct from the startup gate `SCHEMA_ANALYZER_REQUIRED` in A.5). When `true`, `/schema/introspect` may fall back to the heuristic detector for a single request that the analyzer cannot serve (e.g. transient analyzer error). Forced `false` in `PUBLIC_MODE`. See the four-cell decision table in §6.3.4. |
 | `MAPPING_IMPORT_MAX_BYTES` | `2000000` (≈ 2 MB) | no | OWL-bomb defence (§8.6 T7): byte ceiling on `/mapping/import-owl` request bodies. Exceeding returns 413. |
 | `MAPPING_IMPORT_MAX_TRIPLES` | `200000` | no | OWL-bomb defence (§8.6 T7): post-parse triple-count ceiling. Exceeding returns 422 `E_OWL_TOO_LARGE`. |
+| `ARANGO_SPARQL_EXPOSE_DEFAULTS_PASSWORD` | `false` | no | `/connect/defaults` returns the `.env` password too (a single-user dev convenience). That endpoint is 404 in `PUBLIC_MODE` |
+| `CONTROL_PLANE_URL` | empty | no | When set, the service runs as a project's query tool under a governance control plane (`service/control_plane.py`): the control plane's signed context token is the only credential, a session opens with the deployment's own credential (`ARANGO_URL`, `ARANGO_USER`, `ARANGO_PASSWORD`), routes that run caller-written AQL or change how the service connects are refused, and the boot-time database bootstrap is skipped |
+| `ARANGO_SPARQL_TENANT` | empty | yes when `CONTROL_PLANE_URL` is set | The one tenant the deployment serves under a control plane; a context for another tenant is refused |
+| `ARANGO_SPARQL_SOURCE` | empty | yes when `CONTROL_PLANE_URL` is set | The control plane's id for the ArangoDB deployment the service's credential reaches; a binding on another source is never served |
+| `CONTROL_PLANE_HOME` | `/` | no | Where a user who arrived without a context is sent to open a project |
 
 ### A.3 Sessions, rate limits, and execution caps
 
 | Env var | Default | Required? | Description |
 | --- | --- | --- | --- |
-| `SESSION_TTL_SECONDS` | `3600` | no | Idle TTL before session eviction |
-| `MAX_SESSIONS` | `1024` | no | Per-replica session cap; oldest evicted on overflow |
-| `COMPUTE_RATE_LIMIT_PER_MINUTE` | `300` | no | Per-**session** ceiling on `/translate` + `/execute*` + `/explain` + `/profile` + `/sparql` (§8.3 tier 2) |
-| `COMPUTE_RATE_LIMIT_ANON_PER_MINUTE` | `100` | no | Pre-session ceiling (keyed by `Authorization` → IP → `"anon"`) on the same endpoints (§8.3 tier 1) |
-| `NL_RATE_LIMIT_PER_MINUTE` | `30` | no | Per-**session** ceiling on `/nl-*` (§8.3 tier 2) |
-| `NL_RATE_LIMIT_ANON_PER_MINUTE` | `10` | no | Pre-session ceiling on `/nl-*` (§8.3 tier 1) |
+| `SESSION_TTL_SECONDS` | `1800` | no | Idle TTL before session eviction |
+| `MAX_SESSIONS` | `100` | no | Per-replica session cap; oldest evicted on overflow |
+| `COMPUTE_RATE_LIMIT_PER_MINUTE` | `100` | no | Per-client (keyed by the `Authorization` header, else the client IP; under a control plane by user and project) ceiling on `/translate` + `/execute*` + `/explain` + `/profile` + `/sparql` (§8.3 tier 2) |
+| `COMPUTE_RATE_LIMIT_ANON_PER_MINUTE` | `100` | no | **Not implemented:** nothing reads this variable yet. There is no separate pre-session tier: the per-client limit above also covers a caller with no session, keyed by its IP. Pre-session ceiling (keyed by `Authorization` → IP → `"anon"`) on the same endpoints (§8.3 tier 1) |
+| `NL_RATE_LIMIT_PER_MINUTE` | `10` | no | Per-client (keyed by the `Authorization` header, else the client IP; under a control plane by user and project) ceiling on `/nl-*` (§8.3 tier 2) |
+| `NL_RATE_LIMIT_ANON_PER_MINUTE` | `10` | no | **Not implemented:** nothing reads this variable yet. There is no separate pre-session tier: the per-client limit above also covers a caller with no session, keyed by its IP. Pre-session ceiling on `/nl-*` (§8.3 tier 1) |
 | `SPARQL_PROTOCOL_TIMEOUT_SECONDS` | `30` | no | Hard cap on `/sparql` request handling |
-| `EXECUTE_RESULT_TRUNCATE_ROWS` | `10000` | no | Default execution row cap; emits `W_RESULT_TRUNCATED` |
+| `SPARQL_PROTOCOL_MAX_BODY_BYTES` | `1048576` (1 MiB) | no | Largest `/sparql` POST body; a larger one gets 413 |
+| `EXECUTE_RESULT_TRUNCATE_ROWS` | `10000` | no | **Not implemented:** nothing reads this variable yet. Default execution row cap; emits `W_RESULT_TRUNCATED` |
 
 ### A.4 ArangoDB connection (dev-mode defaults)
 
@@ -4881,15 +4901,20 @@ supplies them per `/connect`).
 
 | Env var | Default | Required? | Description |
 | --- | --- | --- | --- |
+| `ARANGO_URL` | empty | no | Coordinator URL (`https://<host>:8529`). Preferred over `ARANGO_HOST` / `ARANGO_PORT` / `ARANGO_PROTOCOL` by `/connect/defaults` and the CLI; the deployment's own credential under a control plane (A.2); the fallback endpoint of a platform session (below). The BYOC `entrypoint` refuses to start when it points at localhost |
 | `ARANGO_HOST` | `localhost` | no | |
 | `ARANGO_PORT` | `8529` | no | |
+| `ARANGO_PROTOCOL` | `http` | no | With `ARANGO_HOST` and `ARANGO_PORT`, builds the `/connect/defaults` URL when `ARANGO_URL` is unset |
 | `ARANGO_DB` | `_system` | no | Connect-defaults database. When set to a dedicated database (e.g. `sparql-to-aql`), the service **auto-creates it on boot** if missing — see the bootstrap note below. |
 | `ARANGO_USER` | `root` | no | |
 | `ARANGO_PASSWORD` | empty | no | Documented dev-only default; never use in prod |
-| `ARANGO_USE_TLS` | `false` | no | |
-| `ARANGO_CA_BUNDLE_PATH` | empty | no | Path to PEM bundle for ArangoOasis or self-signed clusters |
-| `ARANGO_POOL_SIZE` | `16` | no | python-arango connection pool size per tenant |
+| `ARANGO_PASS` | empty | no | Deprecated alias of `ARANGO_PASSWORD`, read only when that is unset; logs a deprecation warning once. Removed at 1.0 |
+| `ARANGO_USE_TLS` | `false` | no | **Not implemented:** nothing reads this variable yet. |
+| `ARANGO_CA_BUNDLE_PATH` | empty | no | **Not implemented:** nothing reads this variable yet. Path to PEM bundle for ArangoOasis or self-signed clusters |
+| `ARANGO_POOL_SIZE` | `16` | no | **Not implemented:** nothing reads this variable yet. python-arango connection pool size per tenant |
 | `ARANGO_SPARQL_SKIP_DB_BOOTSTRAP` | `false` | no | Opt out of the boot-time `ARANGO_DB` auto-create (below). For operators who provision databases out-of-band. |
+| `ARANGO_AUTH_METHOD` | `jwt` for an `https` URL, else `basic` | no | The CLI's authentication to ArangoDB: `basic` or `jwt` |
+| `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` / `https_proxy` / `http_proxy` / `all_proxy` | empty | no | Standard proxy variables, honoured by the HTTP client. When a connection fails at a proxy, the error's hint names the ones set |
 
 **Platform sessions (BYOC, §15.8).** On the Arango Platform the Workbench
 opens a session from the gateway-forwarded platform JWT — no credentials form.
@@ -4927,28 +4952,32 @@ provisioning.
 | `SCHEMA_ANALYZER_PROVIDER` | empty (no LLM) | no | Opt-in LLM for the schema analyzer: `openai` / `anthropic` / `openrouter`. **Unset by default — the analyzer runs its deterministic baseline, as in `arango-cypher-py`.** Not inherited from `LLM_PROVIDER` or the API keys (those belong to NL). See §6.3.2 |
 | `SCHEMA_ANALYZER_MODEL` | provider default | no | Model for the opt-in analyzer LLM |
 | `SCHEMA_ANALYZER_TIMEOUT_MS` | `180000` | no | The analyzer's **total** budget (physical scan + LLM call); only matters with `SCHEMA_ANALYZER_PROVIDER` set — the LLM call gets what the scan leaves (floored at 1 s by the analyzer) |
-| `SCHEMA_L1_CACHE_MAX_BYTES` | `268435456` (256 MiB) | no | In-process mapping cache cap |
-| `SCHEMA_CACHE_MAX_ENTRIES` | `200` | no | **Not read.** Reserved from an earlier L2 design; the shipped L2 tier holds one document per database (§6.3.3), so there is nothing to cap |
+| `SCHEMA_L1_CACHE_MAX_BYTES` | `268435456` (256 MiB) | no | **Not implemented:** nothing reads this variable yet. In-process mapping cache cap |
+| `SCHEMA_CACHE_MAX_ENTRIES` | `200` | no | **Not implemented:** nothing reads this variable yet. **Not read.** Reserved from an earlier L2 design; the shipped L2 tier holds one document per database (§6.3.3), so there is nothing to cap |
 | `SCHEMA_ANALYZER_REQUIRED` | `true` | no | **Startup** gate (distinct from the per-request fallback gate `ARANGO_SPARQL_ALLOW_HEURISTIC` in A.2). When `true`, the service refuses to boot if `arangodb-schema-analyzer` is not importable. See the four-cell decision table in §6.3.4. |
-| `SCHEMA_ANALYZER_ALLOWED_HOSTS` | empty | no | Subset of `CONNECT_ALLOWED_HOSTS` analyzer may also reach (defaults to the same allowlist) |
-| `SCHEMA_ANALYZER_CACHE_ROOT` | `/var/cache/arango-schema-analyzer` | no | Analyzer-side cache root; mount as PVC in K8s |
+| `SCHEMA_ANALYZER_ALLOWED_HOSTS` | empty | no | **Not implemented:** nothing reads this variable yet. Subset of `CONNECT_ALLOWED_HOSTS` analyzer may also reach (defaults to the same allowlist) |
+| `SCHEMA_ANALYZER_CACHE_ROOT` | `/var/cache/arango-schema-analyzer` | no | **Not implemented:** nothing reads this variable yet. Analyzer-side cache root; mount as PVC in K8s |
 
 ### A.6 NL → SPARQL pipeline
 
 | Env var | Default | Required? | Description |
 | --- | --- | --- | --- |
-| `NL2SPARQL_ENABLED` | `true` | no | Master switch — disables the entire `/nl-*` family when `false` |
+| `NL2SPARQL_ENABLED` | `true` | no | **Not implemented:** nothing reads this variable yet. Master switch — disables the entire `/nl-*` family when `false` |
 | `NL2SPARQL_PROVIDER` | inferred | no | One of `openai`/`anthropic`/`openrouter`. When unset, inferred per §7.6. |
 | `LLM_PROVIDER` | empty | no | Generic provider selector honoured as a fallback when `NL2SPARQL_PROVIDER` is unset (§7.6) |
 | `NL2SPARQL_MODEL` | provider default | no | Model name within the provider (`gpt-4o-mini` for OpenAI, `claude-sonnet-4-5` for Anthropic) |
 | `NL2SPARQL_API_KEY` | empty | no | Provider key override; takes precedence over the standard `*_API_KEY` vars below (§7.6) |
 | `NL2SPARQL_BASE_URL` | provider default | no | Override the provider base URL (vLLM / Ollama / Azure-OpenAI) |
+| `NL2SPARQL_TIMEOUT` | `30` | no | Seconds per LLM call for the OpenAI-compatible clients (`openai`, `openrouter`); an explicit `timeout=` wins |
 | `NL2SPARQL_MAX_REPAIRS` | `2` | no | Repair budget of a `RepairLoop` built without one, clamped to 0–5 (`nl2sparql/repair.py`). The service passes each request's `max_repairs` (default 2, 0–5) instead, so this does not limit `/nl-*` requests (§7.3) |
-| `NL_PROMPT_PREFIX_CACHE_BYTES` | `67108864` (64 MiB) | no | Prefix-cache cap |
-| `LLM_HOURLY_BUDGET_USD` | `5.00` | no | Used by alert `SparqlLLMCostBudget` (§9.7) |
+| `NL_PROMPT_PREFIX_CACHE_BYTES` | `67108864` (64 MiB) | no | **Not implemented:** nothing reads this variable yet. Prefix-cache cap |
+| `LLM_HOURLY_BUDGET_USD` | `5.00` | no | **Not implemented:** nothing reads this variable yet. Used by alert `SparqlLLMCostBudget` (§9.7) |
 | `OPENAI_API_KEY` | empty | yes when provider=openai | Also used to **infer** OpenAI when no provider is set (§7.6) |
 | `ANTHROPIC_API_KEY` | empty | yes when provider=anthropic | Also used to infer Anthropic when no provider is set (§7.6) |
 | `OPENROUTER_API_KEY` | empty | yes when provider=openrouter | |
+| `OPENAI_MODEL` / `ANTHROPIC_MODEL` / `OPENROUTER_MODEL` | empty | no | Read only to label NL log lines with a provider and model when `NL2SPARQL_PROVIDER` / `NL2SPARQL_MODEL` are unset (`service/observability.py`). The client does not read them: it calls `NL2SPARQL_MODEL` or the provider default, so a log line can name a model the call did not use |
+| `ARANGO_SPARQL_FEWSHOT_MODE` | `auto` | no | Few-shot retrieval: `auto` (dense when the `[dense]` extra is installed, else BM25), `dense` (fails without the extra), `bm25` |
+| `ARANGO_SPARQL_EXAMPLES_COLLECTION` | `arango_sparql_examples` | no | Collection of verified examples mined from saved queries, kept in the database they were mined from (`query_mining/store.py`) |
 
 **Key precedence (§7.6).** For the selected provider the key is read from
 `NL2SPARQL_API_KEY` first, then the matching standard variable
@@ -4963,32 +4992,33 @@ execute, schema, rule-based `/nl-samples`) keeps working.
 
 | Env var | Default | Required? | Description |
 | --- | --- | --- | --- |
-| `METRICS_ENABLED` | `true` | no | Toggles the `/metrics` endpoint and the metrics port listener |
-| `METRICS_PORT` | `9090` | no | Separate port for Prometheus scrape (NEVER expose publicly) |
-| `METRICS_NAMESPACE` | `arango_sparql` | no | Metric-name prefix |
-| `METRICS_LABEL_TENANT` | `false` | no | Add `tenant` label to per-request metrics (off by default — see §17.2) |
-| `LOG_INCLUDE_TENANT` | `true` outside `PUBLIC_MODE`; `false` in `PUBLIC_MODE` | no | Whether the JSON log envelope (§9.5) carries the `tenant` field. Privacy-default per §17.2. |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | empty | no | When set, OpenTelemetry tracing is enabled |
-| `OTEL_SERVICE_NAME` | `arango-sparql-py` | no | OTel service-name attribute |
-| `OTEL_TRACES_SAMPLER_ARG` | `0.1` | no | Default 10 % sampling |
-| `OTEL_INCLUDE_TENANT` | `false` | no | Whether OTel spans carry a `tenant` attribute (§17.2). Off by default — sampling means tenant-identifying spans persist for the trace-store retention window. |
-| `DEBUG_LOG_QUERY_BODIES` | `false` | no | Local-dev escape hatch (§17.3): when `true`, the endpoint timing log includes the raw SPARQL/AQL/NL bodies. **Boot fails** if this is set together with `ARANGO_SPARQL_PUBLIC_MODE=true`. |
+| `METRICS_ENABLED` | `true` | no | **Not implemented:** nothing reads this variable yet. Toggles the `/metrics` endpoint and the metrics port listener |
+| `METRICS_PORT` | `9090` | no | **Not implemented:** nothing reads this variable yet. Separate port for Prometheus scrape (NEVER expose publicly) |
+| `METRICS_NAMESPACE` | `arango_sparql` | no | **Not implemented:** nothing reads this variable yet. Metric-name prefix |
+| `METRICS_LABEL_TENANT` | `false` | no | **Not implemented:** nothing reads this variable yet. Add `tenant` label to per-request metrics (off by default — see §17.2) |
+| `LOG_INCLUDE_TENANT` | `true` outside `PUBLIC_MODE`; `false` in `PUBLIC_MODE` | no | **Not implemented:** nothing reads this variable yet. The setting that works is `ARANGO_SPARQL_LOG_INCLUDE_TENANT` (A.1). Whether the JSON log envelope (§9.5) carries the `tenant` field. Privacy-default per §17.2. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | empty | no | **Not implemented:** nothing reads this variable yet. When set, OpenTelemetry tracing is enabled |
+| `OTEL_SERVICE_NAME` | `arango-sparql-py` | no | **Not implemented:** nothing reads this variable yet. OTel service-name attribute |
+| `OTEL_TRACES_SAMPLER_ARG` | `0.1` | no | **Not implemented:** nothing reads this variable yet. Default 10 % sampling |
+| `OTEL_INCLUDE_TENANT` | `false` | no | **Not implemented:** nothing reads this variable yet. Whether OTel spans carry a `tenant` attribute (§17.2). Off by default — sampling means tenant-identifying spans persist for the trace-store retention window. |
+| `DEBUG_LOG_QUERY_BODIES` | `false` | no | **Not implemented:** nothing reads this variable yet. Local-dev escape hatch (§17.3): when `true`, the endpoint timing log includes the raw SPARQL/AQL/NL bodies. **Boot fails** if this is set together with `ARANGO_SPARQL_PUBLIC_MODE=true`. |
 
 ### A.8 CORS & 3rd-party tool integration
 
 | Env var | Default | Required? | Description |
 | --- | --- | --- | --- |
-| `CORS_ALLOWED_ORIGINS` | empty | no | Comma-separated origin allowlist (e.g., `https://yasgui.example.com,https://aoe.example.com`) |
-| `CORS_ALLOWED_HEADERS` | `content-type,accept,authorization` | no | Augment as needed for client-specific headers |
-| `CORS_EXPOSE_HEADERS` | `x-arango-sparql-warnings,x-arango-sparql-version,deprecation` | no | Browser clients (YASGUI, AOE) can read these |
-| `JWT_FORWARD_ENABLED` | `false` | no | Forward upstream JWT to ArangoDB (used by AOE; see §12.2) |
+| `CORS_ALLOWED_ORIGINS` | `*` | no | Comma-separated origin allowlist (e.g., `https://yasgui.example.com,https://aoe.example.com`), or `*`: any origin, without credentials (see `ARANGO_SPARQL_CORS_CREDENTIALS`). Pin a list in production |
+| `ARANGO_SPARQL_CORS_CREDENTIALS` | unset | no | Credentialed CORS. Unset: on for an origin list, off for `*` (with a warning). `true` together with `*` refuses to start; `false` turns it off |
+| `CORS_ALLOWED_HEADERS` | `content-type,accept,authorization` | no | **Not implemented:** nothing reads this variable yet. Augment as needed for client-specific headers |
+| `CORS_EXPOSE_HEADERS` | `x-arango-sparql-warnings,x-arango-sparql-version,deprecation` | no | **Not implemented:** nothing reads this variable yet. Browser clients (YASGUI, AOE) can read these |
+| `JWT_FORWARD_ENABLED` | `false` | no | **Not implemented:** nothing reads this variable yet. Forward upstream JWT to ArangoDB (used by AOE; see §12.2) |
 
 ### A.9 UI build (compile-time, set in CI)
 
 | Env var | Default | Required? | Description |
 | --- | --- | --- | --- |
-| `VITE_BASE_PATH` | `/` | no | UI base path when served from a sub-path |
-| `VITE_API_BASE_URL` | empty | no | Override API origin for cross-origin UI deployments |
+| `VITE_BASE_PATH` | `/` | no | **Not implemented:** nothing reads this variable yet. UI base path when served from a sub-path |
+| `VITE_API_BASE_URL` | empty | no | **Not implemented:** nothing reads this variable yet. Override API origin for cross-origin UI deployments |
 | `SPARQL_API_TARGET` | `http://localhost:8001` | no | Dev-server (`vite.config.ts`) proxy target for every API path. Override when the backend runs on an alternate port (e.g. `http://localhost:8002` when `:8001` is taken by the sibling Cypher service). |
 
 ### A.10 Test-only & internal
