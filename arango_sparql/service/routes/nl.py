@@ -222,6 +222,12 @@ def _outcome_warnings_to_translation_error(outcome: Any) -> tuple[str, str] | No
     return None
 
 
+# Warnings a 422 carries over from the outcome. Only codes whose message the
+# server writes itself: a failure warning's message is translator or LLM text,
+# which reaches the 422 only through ``_sanitize_error`` as ``error``.
+_422_WARNING_CODES = frozenset({"W_NL_REPAIRS_CAPPED"})
+
+
 def _http_422_from_outcome(outcome: Any) -> HTTPException:
     """Build a 422 HTTPException whose body matches ``/translate``'s shape."""
     pair = _outcome_warnings_to_translation_error(outcome)
@@ -237,6 +243,7 @@ def _http_422_from_outcome(outcome: Any) -> HTTPException:
             "cost_usd": outcome.cost_usd,
             "latency_ms": outcome.latency_ms,
             "repaired": outcome.repaired,
+            "warnings": [w for w in outcome.warnings if w.get("code") in _422_WARNING_CODES],
         },
     )
 

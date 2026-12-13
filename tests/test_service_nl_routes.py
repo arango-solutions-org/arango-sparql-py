@@ -277,6 +277,49 @@ def test_nl_translate_repair_succeeds_marks_repaired(client: TestClient, overrid
     assert any(w.get("code") == "W_NL_REPAIRED" for w in body["warnings"])
 
 
+def test_nl_translate_cap_lowers_the_request_budget_and_says_so(
+    client: TestClient, override_llm, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """NL2SPARQL_MAX_REPAIRS_CAP=1: a request asking for 5 repairs gets 1, and a 200 says so."""
+    monkeypatch.setenv("NL2SPARQL_MAX_REPAIRS_CAP", "1")
+    override_llm([_llm(_wrap(BAD_SPARQL)), _llm(_wrap(GOOD_SPARQL))])
+    resp = client.post(
+        "/nl-translate",
+        json={"nl": "people with names", "ontology_ttl": ONTOLOGY_TTL, "max_repairs": 5},
+    )
+    assert resp.status_code == 200, resp.text
+    codes = [w.get("code") for w in resp.json()["warnings"]]
+    assert "W_NL_REPAIRS_CAPPED" in codes
+
+
+def test_nl_translate_cap_is_reported_on_a_422(
+    client: TestClient, override_llm, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A capped request that still fails: 2 LLM calls, and the 422 names the cap."""
+    monkeypatch.setenv("NL2SPARQL_MAX_REPAIRS_CAP", "1")
+    sc = override_llm([_llm(_wrap(BAD_SPARQL))] * 6)
+    resp = client.post(
+        "/nl-translate",
+        json={"nl": "find people", "ontology_ttl": ONTOLOGY_TTL, "max_repairs": 5},
+    )
+    assert resp.status_code == 422
+    detail = resp.json()["detail"]
+    assert detail["llm_calls"] == 2
+    assert len(sc.calls) == 2
+    assert [w["code"] for w in detail["warnings"]] == ["W_NL_REPAIRS_CAPPED"]
+
+
+def test_nl_translate_422_carries_no_failure_text_in_warnings(client: TestClient, override_llm) -> None:
+    """Uncapped 422: the warnings list stays empty; failure text reaches the body only sanitised."""
+    override_llm([_llm(_wrap(BAD_SPARQL))] * 3)
+    resp = client.post(
+        "/nl-translate",
+        json={"nl": "find people", "ontology_ttl": ONTOLOGY_TTL, "max_repairs": 2},
+    )
+    assert resp.status_code == 422
+    assert resp.json()["detail"]["warnings"] == []
+
+
 def test_nl_translate_no_provider_returns_503(client: TestClient) -> None:
     """No LLM provider configured → 503 with the canonical error code."""
     # Mount an override that returns None to exercise the unconfigured path.
