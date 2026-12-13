@@ -1693,7 +1693,7 @@ deliberate differences enumerated below.
 | Output language | SPARQL 1.1 SELECT/ASK (CONSTRUCT/DESCRIBE only when those visitors ship); SPARQL Update is **rejected** at the route layer — `/nl-translate` is read-only |
 | Schema delivery to the LLM | **Conceptual-only summary** — class IRIs (with `rdfs:label`), object properties (with `domain` / `range`), and datatype properties (with `domain` / `xsd:` datatype). Mirrors `arango-cypher-py`'s `_build_schema_summary`. **Never** sends physical mapping details (collection names, `typeField`/`typeValue`, `triplesCollection`, etc.) — those are physics, not vocabulary. Per §17.4 this is a hard privacy boundary, not a convention. |
 | LLM prompt-prefix caching | Schema block placed first in the prompt so OpenAI prefix cache (≥1024 tokens) hits across NL turns; Anthropic prompt is split at `## Examples` for the same reason. `NL2SparqlResult` carries `prompt_tokens` and `cached_tokens` so the UI can surface cache-hit ratio. |
-| Repair loop | Up to `NL_REPAIR_MAX_ATTEMPTS=2` round-trips (see §7.3 for algorithm). Each repair feeds the LLM the previous SPARQL plus the `SparqlError.code` + sanitised message. |
+| Repair loop | Up to `max_repairs` round-trips per request (default 2, at most 5; see §7.3 for the algorithm and the budget). Each repair feeds the LLM the previous SPARQL plus the `SparqlError.code` + sanitised message. |
 | Provider selection | Env-driven. `NL2SPARQL_PROVIDER` takes precedence over the Cypher-style `LLM_PROVIDER` so a single-shell setup that already configured the Cypher service doesn't need duplicate vars. |
 | Cost accounting | Per-call USD estimate via a static pricing table (`cost.py`); the response surfaces `cost_usd` so the UI can render running totals; the metric `arango_sparql_llm_cost_usd_total` (§9.5) is the per-tenant aggregator. |
 | Failure-as-outcome | Pipeline returns `PipelineOutcome` with empty `aql` + `W_NL_TRANSLATION_FAILED` warning rather than throwing. The route layer maps empty-AQL outcomes to a 422 with the same provenance fields as success. |
@@ -1768,7 +1768,7 @@ PipelineOutcome run(question):
     sparql      = llm.complete(prompt).strip_fences()
     attempts.append(sparql)
 
-    for i in range(NL_REPAIR_MAX_ATTEMPTS):
+    for i in range(max_repairs):
         try:
             translate_result = translate(sparql)
             return PipelineOutcome.ok(
@@ -1795,10 +1795,30 @@ PipelineOutcome run(question):
     )
 ```
 
-Properties asserted by `tests/nl2sparql/test_repair_loop.py`:
+Properties:
 
-* The repair loop is **bounded** — it cannot exceed
-  `NL_REPAIR_MAX_ATTEMPTS + 1` total LLM calls.
+* The repair loop is **bounded** — a request makes at most
+  `max_repairs + 1` LLM calls. `/nl-translate`, `/nl-explain` and
+  `/nl-execute` take `max_repairs` from the request body (default 2,
+  validated to 0–5, so a request outside that range is rejected;
+  `service/models.py`). `NlPipeline(max_repairs=…)` defaults to 2 and
+  clamps to `[0, MAX_REPAIRS_CEILING]` = `[0, 5]`
+  (`nl2sparql/repair.py`), and hands the result to arango-query-core's
+  `NLQueryEngine` as `max_retries`. `NL2SPARQL_MAX_REPAIRS` (Appendix A.6)
+  sets the budget only of a `RepairLoop` built without one; the service
+  always passes the request's value, so it never applies to `/nl-*`.
+  Asserted by `tests/nl2sparql/test_pipeline.py`
+  (`test_repair_exhausted_returns_failure_outcome`,
+  `test_max_repairs_zero_disables_loop`, `TestRepairLoopBudget`).
+* **Split budget** — a caller of `NlPipeline` that sets
+  `max_execution_retries` gives postcondition rejections (§7.3.1) a
+  budget of their own: syntax repairs spend `max_repairs`, rejections
+  spend `max_execution_retries`, the loop stops when the failing kind has
+  spent its own, and a request makes at most
+  `1 + max_repairs + max_execution_retries` LLM calls
+  (`NLQueryEngine.generate`). Unset (`None`, the default) keeps the one
+  shared budget above. The service never sets it; the NL eval harness's
+  feedback-retry arm does (`tests/nl2sparql/eval/feedback_retry.py`).
 * The repair prompt **never** includes the original schema in full
   again (token-cost optimisation); only a delta if the schema has
   drifted mid-turn.
@@ -1821,7 +1841,8 @@ wrong rows. No syntactic check catches these and no reviewer necessarily
 sees them in a demo.
 
 A **postcondition** is a caller-supplied invariant enforced through the
-*same* bounded budget as parse and translate. It is a small object exposing
+*same* bounded budget as parse and translate, unless the caller splits it
+(`max_execution_retries`, §7.3). It is a small object exposing
 `code`, `check(query, *, context) -> PostconditionViolation | None`, and
 `prompt_section() -> str`. The mechanism is language-agnostic and lives in
 the shared engine (`arango_query_core.nl.postconditions`; enforced inside
@@ -1839,8 +1860,10 @@ implementation. Semantics:
   violation, not an outage (fail closed).
 * On budget exhaustion the loop **fails closed** — it returns the failure
   (`method="llm_failed"`, reason + stable `code`), never a valid-but-wrong
-  query. The `NL_REPAIR_MAX_ATTEMPTS + 1` LLM-call ceiling is unchanged;
-  postconditions share it, they do not add to it.
+  query. The `max_repairs + 1` LLM-call ceiling is unchanged;
+  postconditions share it, they do not add to it, except where a caller
+  sets `max_execution_retries` (§7.3), which gives them a budget of their
+  own and raises the ceiling to `1 + max_repairs + max_execution_retries`.
 * **Soft postconditions** (`PostconditionViolation.soft`, arango-query-core
   ≥ 0.2.3) are the one exception. A soft violation is retried like any other,
   but on exhaustion the engine returns the **first candidate whose only
@@ -1936,7 +1959,7 @@ NL evaluation lives under `tests/nl2sparql/eval/` and is gated behind
 3. **Metrics reported per run** (`tests/nl2sparql/eval/reports/<ts>.json`):
    * `pass@1` — fraction passing on the first LLM call (no repair).
    * `pass@k` — fraction passing within k attempts (for `k ≤
-     NL_REPAIR_MAX_ATTEMPTS + 1`).
+     max_repairs + 1`).
    * `cost_usd_per_pass` — total LLM USD divided by pass count.
    * `tokens_per_pass` — same with tokens.
    * `repair_rate` — fraction of passes that needed at least one
@@ -2155,7 +2178,7 @@ deferred / accepted (with rationale).
 | T7 | OWL bomb / exponential expansion in `/mapping/import-owl` | **D** | 1 | Hostile RDF/XML or Turtle that explodes during parse (entity expansion, exponential cardinality) | Parse uses `rdflib` with entity-expansion limits enabled; `MAPPING_IMPORT_MAX_BYTES=2_000_000` ceiling; `MAPPING_IMPORT_MAX_TRIPLES=200_000` post-parse cap |
 | T8 | BGP-DoS via cross-product blowup | **D** | 1 | Crafted SPARQL with unbound joins forces large AQL nested loops | `EXECUTE_RESULT_TRUNCATE_ROWS` cap; `SPARQL_PROTOCOL_TIMEOUT_SECONDS` hard timeout; rate limits per §8.3 |
 | T9 | NL prompt-injection escalating to harmful AQL | **E** | 4 | User natural-language input contains "ignore previous… DROP …" steering the LLM | NL pipeline emits **SPARQL** (not AQL); SPARQL is then parsed and translated through the same algebra walker as user-typed SPARQL — there is no path from prompt → AQL bypassing the parser. SPARQL Update is rejected on `/nl-translate` (read-only). |
-| T10 | NL repair-loop blowup | **D** | 4 | Adversarial input keeps failing repair, exhausting LLM budget | `NL_REPAIR_MAX_ATTEMPTS` ceiling (default 2); `LLM_HOURLY_BUDGET_USD` alert (§9.7); per-session NL rate limit (§8.3) |
+| T10 | NL repair-loop blowup | **D** | 4 | Adversarial input keeps failing repair, exhausting LLM budget | Per-request `max_repairs` (default 2, at most 5: no request makes more than 6 LLM calls, §7.3); `LLM_HOURLY_BUDGET_USD` alert (§9.7); per-session NL rate limit (§8.3) |
 | T11 | SSRF via `/connect` to cloud metadata | **E** | 1, 2 | Untrusted client `/connect`-s to `http://169.254.169.254/…` | §8.4 SSRF guard — literal cloud-metadata hosts always rejected; in `PUBLIC_MODE` private IPs also rejected; **no** DNS resolution is performed |
 | T12 | Tenant-isolation bypass | **E** | 1, 2 | Client crafts SPARQL whose translated AQL reaches another tenant's collections | Tenant-scope filter (§6.5) is **emitted by the translator**, not by user input — there is no SPARQL path that suppresses it; integration test `tests/security/test_tenant_isolation.py` asserts cross-tenant reads return zero rows |
 | T13 | SQL/AQL injection via parameter binding | **E** | 1, 2 | User supplies a value that escapes the `@bind` and lands as raw AQL | All bindings flow through `AqlQueryBuilder.bind(...)` which uses python-arango's parameterised execution; collection names are resolved via `SchemaResolver`, never interpolated from user input. Property-based test `tests/security/test_no_aql_injection.py` |
@@ -4335,7 +4358,7 @@ plays:
 | `SparqlSlowTranslate` fires | `arango_sparql_schema_acquisitions_total{outcome="miss"}` rate | Mapping cache invalidation storm (DDL on tenant DB); analyzer slow | Pin analyzer version; warm cache via `/schema/force-reacquire`; investigate analyzer-side index |
 | `SparqlSchemaAcquisitionFailures` fires | `/health/ready` body's `analyzer.status` | Analyzer down; analyzer version mismatch | Roll analyzer; if mismatch, see §12.1 lockstep policy |
 | `/sparql` 5xx for one tenant only | Logs filtered to that tenant | Mapping bundle for that tenant has unsupported physical shape | Inspect `/mapping/export-owl?tenant=…`; raise `W_SCHEMA_*` to user |
-| LLM cost spike | `arango_sparql_llm_cost_usd_total` per (provider, model) | Repair-loop blowup; tenant abuse | Lower `NL_REPAIR_MAX_ATTEMPTS`; per-tenant rate-limit |
+| LLM cost spike | `arango_sparql_llm_cost_usd_total` per (provider, model) | Repair-loop blowup; tenant abuse | Per-tenant rate-limit. The repair budget is per request (`max_repairs`, at most 5, §7.3); no server setting lowers it below what a client asks for |
 | OOM kill | RSS trend per replica | Result truncation disabled and a tenant is shipping huge `CONSTRUCT` payloads | Re-enable `EXECUTE_RESULT_TRUNCATE_ROWS`; raise replica memory |
 | Readiness flapping | `/health/ready` body | ArangoDB pool exhaustion | Raise `ARANGO_POOL_SIZE`; check ArangoDB cluster health |
 | Translate succeeds but execute returns 0 rows | `/explain` response | Mapping selected wrong collection (heuristic fallback); shard-key mismatch | Check `W_SCHEMA_DEFAULT_COLLECTION`; force analyzer-backed mapping |
@@ -4920,7 +4943,7 @@ provisioning.
 | `NL2SPARQL_MODEL` | provider default | no | Model name within the provider (`gpt-4o-mini` for OpenAI, `claude-sonnet-4-5` for Anthropic) |
 | `NL2SPARQL_API_KEY` | empty | no | Provider key override; takes precedence over the standard `*_API_KEY` vars below (§7.6) |
 | `NL2SPARQL_BASE_URL` | provider default | no | Override the provider base URL (vLLM / Ollama / Azure-OpenAI) |
-| `NL_REPAIR_MAX_ATTEMPTS` | `2` | no | Repair-loop ceiling; protects against blowup |
+| `NL2SPARQL_MAX_REPAIRS` | `2` | no | Repair budget of a `RepairLoop` built without one, clamped to 0–5 (`nl2sparql/repair.py`). The service passes each request's `max_repairs` (default 2, 0–5) instead, so this does not limit `/nl-*` requests (§7.3) |
 | `NL_PROMPT_PREFIX_CACHE_BYTES` | `67108864` (64 MiB) | no | Prefix-cache cap |
 | `LLM_HOURLY_BUDGET_USD` | `5.00` | no | Used by alert `SparqlLLMCostBudget` (§9.7) |
 | `OPENAI_API_KEY` | empty | yes when provider=openai | Also used to **infer** OpenAI when no provider is set (§7.6) |
