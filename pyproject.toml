@@ -149,7 +149,9 @@ dev = [
   "pytest>=8.0.0",
   "pytest-cov>=5.0.0",
   "ruff==0.15.22",
-  "mypy>=1.11",
+  # 2.4.1 is the first mypy that parses PEP 695 `type` statements in
+  # numpy >=2.5's stubs while targeting python_version 3.11 (#291).
+  "mypy>=2.4.1",
   "httpx>=0.24.0",
   "PyYAML>=6.0.0",
   # pyoxigraph is the W3C-compliant reference triplestore for
