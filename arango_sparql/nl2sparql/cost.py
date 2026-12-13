@@ -42,6 +42,10 @@ _PRICING_PER_1K_TOKENS: dict[tuple[str, str], tuple[float, float]] = {
     # gpt-5-family (Phase 7 07-04 Task 1 — RESEARCH Pitfall 4):
     ("openai", "gpt-5"): (0.00125, 0.010),
     ("openai", "gpt-5-mini"): (0.00025, 0.002),
+    # gpt-5.1: $1.25 / $10.00 per 1M tokens, the same as gpt-5. Checked
+    # 2026-12-13 on https://developers.openai.com/docs/models/gpt-5.1 and
+    # https://developers.openai.com/api/docs/pricing ("Standard").
+    ("openai", "gpt-5.1"): (0.00125, 0.010),
     ("anthropic", "claude-3-5-sonnet-20241022"): (0.003, 0.015),
     ("anthropic", "claude-3-5-sonnet-latest"): (0.003, 0.015),
     ("anthropic", "claude-3-5-haiku-20241022"): (0.0008, 0.004),
