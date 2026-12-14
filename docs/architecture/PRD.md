@@ -2132,6 +2132,23 @@ from "I'm sending too much under my session". The pre-session ceilings
 are tuned conservatively so an unauthenticated browser cannot exhaust
 the per-replica session table by spamming `/connect`.
 
+**As built** (`service/security.py` `_client_key`, `_check_*_rate_limit`;
+the two-tier design above is not built). One bucket per client in each
+family, `COMPUTE_RATE_LIMIT_PER_MINUTE` (100) and `NL_RATE_LIMIT_PER_MINUTE`
+(10). The client is, in order:
+
+1. under a control plane, the verified context's tenant, project and user
+   (§8.7);
+2. a live session this service issued, from `X-Arango-Session`, else an
+   `Authorization: Bearer` session token (the key holds its SHA-256, never
+   the token);
+3. the client address.
+
+A request whose `Authorization` names no live session counts against its
+address: a client cannot buy a fresh budget by sending a new made-up header
+with each request. A 429 carries no `Retry-After` or `X-RateLimit-Tier`
+header yet. Asserted by `tests/security/test_rate_limit_key.py`.
+
 ### 8.4 SSRF guard on `/connect`
 
 - Always rejects literal cloud-metadata hosts/IPs (AWS, Azure, GCP,
@@ -4894,9 +4911,9 @@ Conventions: env var names are `SCREAMING_SNAKE_CASE`; precedence is
 | --- | --- | --- | --- |
 | `SESSION_TTL_SECONDS` | `1800` | no | Idle TTL before session eviction |
 | `MAX_SESSIONS` | `100` | no | Per-replica session cap; oldest evicted on overflow |
-| `COMPUTE_RATE_LIMIT_PER_MINUTE` | `100` | no | Per-client (keyed by the `Authorization` header, else the client IP; under a control plane by user and project) ceiling on `/translate` + `/execute*` + `/explain` + `/profile` + `/sparql` (§8.3 tier 2) |
+| `COMPUTE_RATE_LIMIT_PER_MINUTE` | `100` | no | Per-client (keyed by the live session, else the client address; under a control plane by user and project; §8.3 as built) ceiling on `/translate` + `/execute*` + `/explain` + `/profile` + `/sparql` (§8.3 tier 2) |
 | `COMPUTE_RATE_LIMIT_ANON_PER_MINUTE` | `100` | no | **Not implemented:** nothing reads this variable yet. There is no separate pre-session tier: the per-client limit above also covers a caller with no session, keyed by its IP. Pre-session ceiling (keyed by `Authorization` → IP → `"anon"`) on the same endpoints (§8.3 tier 1) |
-| `NL_RATE_LIMIT_PER_MINUTE` | `10` | no | Per-client (keyed by the `Authorization` header, else the client IP; under a control plane by user and project) ceiling on `/nl-*` (§8.3 tier 2) |
+| `NL_RATE_LIMIT_PER_MINUTE` | `10` | no | Per-client (keyed by the live session, else the client address; under a control plane by user and project; §8.3 as built) ceiling on `/nl-*` (§8.3 tier 2) |
 | `NL_RATE_LIMIT_ANON_PER_MINUTE` | `10` | no | **Not implemented:** nothing reads this variable yet. There is no separate pre-session tier: the per-client limit above also covers a caller with no session, keyed by its IP. Pre-session ceiling on `/nl-*` (§8.3 tier 1) |
 | `SPARQL_PROTOCOL_TIMEOUT_SECONDS` | `30` | no | Hard cap on `/sparql` request handling |
 | `SPARQL_PROTOCOL_MAX_BODY_BYTES` | `1048576` (1 MiB) | no | Largest `/sparql` POST body; a larger one gets 413 |
