@@ -23,6 +23,7 @@ imports stay one-import deep across the package surface.
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import os
 import re
@@ -495,15 +496,32 @@ _compute_bucket = _TokenBucket(COMPUTE_RATE_LIMIT_PER_MINUTE)
 def _client_key(request: Request) -> str:
     """Per-client rate-limit key.
 
-    Authorization header (a session token in our case) when available,
-    else the remote IP, else the literal string ``"anon"``. Under a control
-    plane, the verified context's user and project: the token is renewed
-    every few minutes, and a renewal must not reset the user's budget.
+    Under a control plane, the verified context's user and project: the token
+    is renewed every few minutes, and a renewal must not reset the user's
+    budget. Otherwise the request's live session (``X-Arango-Session``, else an
+    ``Authorization: Bearer`` session token), hashed; else the remote IP, else
+    ``"anon"``.
+
+    Only a token this service issued, and that has not expired, earns its own
+    bucket. Keying on whatever ``Authorization`` value arrived let a client
+    send a new made-up value with every request and get a fresh budget each
+    time — on ``/nl-translate``, which needs no session, every one of those
+    requests reached the LLM (PRD §8.3, §8.6 T8, T10). Such a request now
+    counts against its address, and the buckets no longer grow by one entry
+    per made-up value. The token is hashed so the buckets hold no credential.
     """
     identity = getattr(request.state, "control_plane_identity", None)
     if isinstance(identity, control_plane.Identity):
         return "control-plane:" + "\x1f".join((identity.tenant, identity.project, identity.principal))
-    return request.headers.get("Authorization") or (request.client.host if request.client else "anon")
+    token = request.headers.get("X-Arango-Session", "")
+    if not token:
+        auth = request.headers.get("Authorization", "")
+        if auth.startswith("Bearer "):
+            token = auth[7:]
+    session = _sessions.get(token) if token else None
+    if session is not None and not session.expired:
+        return "session:" + hashlib.sha256(token.encode("utf-8")).hexdigest()
+    return "address:" + (request.client.host if request.client else "anon")
 
 
 def _resolve_bucket(name: str) -> _TokenBucket:
