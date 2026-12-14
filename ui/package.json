@@ -12,6 +12,8 @@
     "check:i18n": "node scripts/check-i18n.mjs"
   },
   "dependencies": {
+    "@cgv/core": "file:vendor/cgv-core-0.1.0.tgz",
+    "@cgv/react": "file:vendor/cgv-react-0.1.0.tgz",
     "@codemirror/autocomplete": "^6.20.1",
     "@codemirror/commands": "^6.10.3",
     "@codemirror/lang-javascript": "^6.2.5",
