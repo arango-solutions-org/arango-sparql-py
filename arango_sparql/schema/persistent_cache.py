@@ -154,7 +154,8 @@ class ArangoSchemaCache:
         self.collection_name = collection_name
         self.cache_key = cache_key
         # Asked before every write: ``False`` keeps the cache read-only, so nothing is created,
-        # stored or deleted in the database (e.g. a database the service may only read).
+        # stored, re-stamped or deleted in the database (e.g. a database the service may only
+        # read). Every method that writes asks it first: ``set``, ``touch`` and ``invalidate``.
         self._writes = writes or (lambda: True)
 
     def _ensure_collection(self, db: Any) -> Any:
@@ -273,6 +274,8 @@ class ArangoSchemaCache:
         """Record that the stored bundle was just revalidated, without
         rewriting it (the bundle is the bulk of the document)."""
 
+        if not self._writes():
+            return False
         try:
             if not db.has_collection(self.collection_name):
                 return False
