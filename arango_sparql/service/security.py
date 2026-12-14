@@ -27,6 +27,7 @@ import hashlib
 import ipaddress
 import os
 import re
+import socket
 import time
 from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
@@ -789,6 +790,37 @@ def _connect_allowed_hosts() -> frozenset[str]:
     return frozenset(h.strip().lower() for h in raw.split(",") if h.strip())
 
 
+#: A host the OS may read as an IPv4 address: digits, hex digits, ``x`` and dots.
+_NUMERIC_HOST_RE = re.compile(r"^[0-9a-fx.]+$")
+
+
+def _literal_ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """The address *host* names without a DNS lookup, or ``None`` for a host name.
+
+    ``ipaddress`` reads only the dotted form, but the resolver the connection
+    goes through reads every form ``inet_aton`` does: decimal (``2852039166``),
+    hex (``0xA9FEA9FE``), octal (``0251.0376.0251.0376``) and short
+    (``169.254.43518``) all name 169.254.169.254, without DNS. Reading them the
+    same way here is what keeps the guard from being bypassed by a respelling.
+    An IPv4-mapped IPv6 address (``::ffff:169.254.169.254``) reaches the IPv4
+    host, so it is unwrapped.
+    """
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        if not _NUMERIC_HOST_RE.match(host):
+            return None
+        try:
+            # inet_aton parses; it never resolves a name.
+            ip = ipaddress.IPv4Address(socket.inet_aton(host))
+        except OSError:
+            return None
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    return ip
+
+
 def _check_connect_target(url: str) -> None:
     """Raise ``HTTPException(400)`` if ``url`` points at a forbidden target.
 
@@ -810,9 +842,12 @@ def _check_connect_target(url: str) -> None:
     if host in allowlist:
         return
 
-    bare = host.strip("[]")
+    # ``metadata.google.internal.`` is the same name as without the final dot.
+    bare = host.strip("[]").rstrip(".")
+    if not bare:
+        raise HTTPException(status_code=400, detail="Connection URL is missing a host")
 
-    if host in _BLOCK_METADATA_HOSTS:
+    if bare in _BLOCK_METADATA_HOSTS:
         raise HTTPException(
             status_code=400,
             detail=(
@@ -821,9 +856,8 @@ def _check_connect_target(url: str) -> None:
             ),
         )
 
-    try:
-        ip = ipaddress.ip_address(bare)
-    except ValueError:
+    ip = _literal_ip(bare)
+    if ip is None:
         return
 
     if ip in _BLOCK_METADATA_IPS:
