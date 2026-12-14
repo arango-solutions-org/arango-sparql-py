@@ -40,6 +40,8 @@ class TestEstimateLlmCostUsd:
             ("openai", "gpt-4-turbo", 500, 100, 0.5 * 0.010 + 0.1 * 0.030),
             ("openai", "gpt-4.1", 2000, 1000, 2 * 0.0030 + 1 * 0.012),
             ("openai", "gpt-4.1-mini", 5000, 1000, 5 * 0.00040 + 1 * 0.0016),
+            ("openai", "gpt-5", 4000, 1000, 4 * 0.00125 + 1 * 0.010),
+            ("openai", "gpt-5.1", 4000, 1000, 4 * 0.00125 + 1 * 0.010),
             # Anthropic
             ("anthropic", "claude-3-5-sonnet-20241022", 1000, 500, 1 * 0.003 + 0.5 * 0.015),
             ("anthropic", "claude-3-5-haiku-latest", 4000, 1000, 4 * 0.0008 + 1 * 0.004),
