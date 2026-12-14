@@ -165,6 +165,9 @@ dev = [
   # SPARQLWrapper is the exact client PRD §11.1 names as the automated
   # third-party-tool compat target (D-06).
   "SPARQLWrapper>=2.0.0",
+  # Property-based tests in tests/security/ (PRD §8.6 T13: no user value
+  # escapes the bind-var contract; §13.1).
+  "hypothesis>=6.100.0",
 ]
 
 [project.scripts]
@@ -229,6 +232,7 @@ markers = [
   "schema_live: schema detection against seeded live PG/LPG/RPT/hybrid databases (PRD §13.1); also marked integration, so gated on RUN_INTEGRATION=1",
   "perf: performance budget enforcement (see PRD §9.4); CI-blocking on >25% p95 regression for the fast in-process rows",
   "ldbc: LDBC SNB harness (PRD §13.6); live tests also need RUN_INTEGRATION=1 and RUN_LDBC=1",
+  "security: asserts a PRD §8.6 threat-model mitigation (tests/security/; §13.1); runs in the fast suite",
 ]
 
 # Static typing starts where the correctness risk is highest — the
