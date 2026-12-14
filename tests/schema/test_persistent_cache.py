@@ -153,6 +153,30 @@ def test_a_handle_without_the_document_api_is_a_miss() -> None:
     assert _set(store, _ListOnly()) is False  # type: ignore[arg-type]
 
 
+def test_a_read_only_store_writes_nothing_even_where_a_copy_exists() -> None:
+    """``writes`` answering False (a control plane's project database, PRD §8.7 T20)
+    keeps every write out: storing, re-stamping and deleting, even when an earlier
+    copy is already there to re-stamp or delete."""
+    db = FakeDatabase()
+    _set(_store(), db)
+    before = dict(db.collection(L2_COLLECTION_NAME).docs["mapping"])
+    read_only = ArangoSchemaCache(collection_name=L2_COLLECTION_NAME, writes=lambda: False)
+
+    assert _set(read_only, db, when=_T0 + timedelta(hours=1)) is False
+    assert read_only.touch(db, full_fingerprint="counts-2", updated_at=_T0 + timedelta(hours=2)) is False
+    assert read_only.invalidate(db) is False
+
+    assert db.collection(L2_COLLECTION_NAME).docs["mapping"] == before
+    assert read_only.get(db) is not None  # reading is still allowed
+
+
+def test_a_read_only_store_creates_no_collection() -> None:
+    db = FakeDatabase()
+    read_only = ArangoSchemaCache(collection_name=L2_COLLECTION_NAME, writes=lambda: False)
+    assert _set(read_only, db) is False
+    assert not db.has_collection(L2_COLLECTION_NAME)
+
+
 def test_invalidate_deletes_once() -> None:
     db, store = FakeDatabase(), _store()
     _set(store, db)
