@@ -439,6 +439,106 @@ class TestPostconditions:
 
 
 # ---------------------------------------------------------------------------
+# NL2SPARQL_MAX_REPAIRS_CAP: the operator's cap on every caller's budget
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def _no_repair_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    monkeypatch.delenv("NL2SPARQL_MAX_REPAIRS_CAP", raising=False)
+    monkeypatch.delenv("NL2SPARQL_MAX_REPAIRS", raising=False)
+    return monkeypatch
+
+
+class TestRepairCap:
+    def test_unset_the_cap_is_the_ceiling_and_changes_nothing(
+        self, _no_repair_env: pytest.MonkeyPatch
+    ) -> None:
+        loop = RepairLoop(max_repairs=5)
+        assert (loop.cap, loop.max_repairs, loop.capped) == (5, 5, False)
+        assert loop.capped_warning() is None
+
+    @pytest.mark.parametrize(
+        ("cap", "asked", "kept"),
+        [
+            ("2", 5, 2),
+            ("2", 2, 2),
+            ("2", 1, 1),
+            ("0", 3, 0),
+            ("9", 5, 5),
+            ("-1", 3, 0),
+            ("abc", 5, 5),
+            ("", 4, 4),
+        ],
+    )
+    def test_the_cap_bounds_the_budget(
+        self, _no_repair_env: pytest.MonkeyPatch, cap: str, asked: int, kept: int
+    ) -> None:
+        _no_repair_env.setenv("NL2SPARQL_MAX_REPAIRS_CAP", cap)
+        loop = RepairLoop(max_repairs=asked)
+        assert loop.max_repairs == kept
+        assert loop.capped is (asked > kept)
+
+    def test_the_cap_also_bounds_the_env_default(self, _no_repair_env: pytest.MonkeyPatch) -> None:
+        _no_repair_env.setenv("NL2SPARQL_MAX_REPAIRS", "4")
+        _no_repair_env.setenv("NL2SPARQL_MAX_REPAIRS_CAP", "1")
+        loop = RepairLoop()
+        assert (loop.requested_repairs, loop.max_repairs, loop.capped) == (4, 1, True)
+
+    def test_a_cap_that_is_not_an_integer_is_logged(
+        self, _no_repair_env: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _no_repair_env.setenv("NL2SPARQL_MAX_REPAIRS_CAP", "two")
+        with caplog.at_level("WARNING", logger="arango_sparql.nl2sparql.repair"):
+            assert RepairLoop(max_repairs=3).max_repairs == 3
+        assert "NL2SPARQL_MAX_REPAIRS_CAP='two' is not an integer" in caplog.text
+
+    def test_a_lowered_budget_is_logged_and_named_in_the_warning(
+        self, _no_repair_env: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _no_repair_env.setenv("NL2SPARQL_MAX_REPAIRS_CAP", "1")
+        with caplog.at_level("WARNING", logger="arango_sparql.nl2sparql.repair"):
+            loop = RepairLoop(max_repairs=5)
+        assert "lowered from 5 to 1" in caplog.text
+        assert loop.capped_warning() == {
+            "code": "W_NL_REPAIRS_CAPPED",
+            "message": "Asked for max_repairs=5; this server allows at most 1, so 1 were allowed.",
+        }
+
+    def test_a_capped_failing_request_makes_one_repair_and_says_so(
+        self, _no_repair_env: pytest.MonkeyPatch
+    ) -> None:
+        _no_repair_env.setenv("NL2SPARQL_MAX_REPAIRS_CAP", "1")
+        client = ScriptedLLMClient([_llm_response(_wrap(BAD_SPARQL))] * 6, latency_ms=0)
+        pipeline = NlPipeline(client=client, resolver=_resolver(), ontology_ttl=ONTOLOGY, max_repairs=5)
+        outcome = pipeline.run("Find all people")
+        assert outcome.aql == ""
+        # 1 first attempt + 1 repair, not the 6 the request asked for.
+        assert outcome.llm_calls == 2
+        assert len(client.calls) == 2
+        codes = [w.get("code") for w in outcome.warnings]
+        assert "W_NL_REPAIRS_CAPPED" in codes
+        assert "W_NL_TRANSLATION_FAILED" in codes
+
+    def test_a_capped_successful_request_says_so(self, _no_repair_env: pytest.MonkeyPatch) -> None:
+        _no_repair_env.setenv("NL2SPARQL_MAX_REPAIRS_CAP", "1")
+        client = ScriptedLLMClient([_llm_response(_wrap(GOOD_SPARQL))], latency_ms=0)
+        pipeline = NlPipeline(client=client, resolver=_resolver(), ontology_ttl=ONTOLOGY, max_repairs=3)
+        outcome = pipeline.run("Find all people")
+        assert outcome.aql
+        assert [w.get("code") for w in outcome.warnings][:1] == ["W_NL_REPAIRS_CAPPED"]
+
+    def test_a_budget_within_the_cap_carries_no_warning(self, _no_repair_env: pytest.MonkeyPatch) -> None:
+        _no_repair_env.setenv("NL2SPARQL_MAX_REPAIRS_CAP", "3")
+        client = ScriptedLLMClient([_llm_response(_wrap(GOOD_SPARQL))], latency_ms=0)
+        outcome = NlPipeline(client=client, resolver=_resolver(), ontology_ttl=ONTOLOGY, max_repairs=3).run(
+            "Find all people"
+        )
+        assert outcome.aql
+        assert all(w.get("code") != "W_NL_REPAIRS_CAPPED" for w in outcome.warnings)
+
+
+# ---------------------------------------------------------------------------
 # RepairLoop: the budget the pipeline hands the engine, and the deprecated run()
 # ---------------------------------------------------------------------------
 

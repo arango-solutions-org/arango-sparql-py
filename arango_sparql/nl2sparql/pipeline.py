@@ -217,6 +217,11 @@ class NlPipeline:
             postconditions=self.postconditions,
         )
         t0 = time.perf_counter()
+        # A budget the operator's cap lowered is reported on every outcome,
+        # success or failure, so the caller knows it got fewer repairs than it
+        # asked for (PRD §7.3).
+        capped = self.repair_loop.capped_warning()
+        budget_warnings: list[dict[str, Any]] = [capped] if capped else []
 
         try:
             result = engine.generate(nl, schema_context="", max_execution_retries=self.max_execution_retries)
@@ -234,7 +239,7 @@ class NlPipeline:
                 nl=nl,
                 sparql="",
                 records=list(bridge.records),
-                warnings=[],
+                warnings=list(budget_warnings),
                 t0=t0,
                 repaired=False,
                 reason=reason or "LLM transport failure",
@@ -247,7 +252,7 @@ class NlPipeline:
                 nl=nl,
                 sparql=result.query,
                 records=list(bridge.records),
-                warnings=[],
+                warnings=list(budget_warnings),
                 t0=t0,
                 repaired=repaired,
                 reason=result.error or "translation failed",
@@ -270,13 +275,13 @@ class NlPipeline:
                 nl=nl,
                 sparql=result.query,
                 records=list(bridge.records),
-                warnings=[],
+                warnings=list(budget_warnings),
                 t0=t0,
                 repaired=repaired,
                 reason=str(exc),
             )
 
-        warnings: list[dict[str, Any]] = []
+        warnings: list[dict[str, Any]] = list(budget_warnings)
         if repaired:
             warnings.append(
                 {

@@ -5,8 +5,9 @@ The generate → validate → repair loop itself runs in the shared engine
 pieces of it that are SPARQL's own:
 
 * :class:`RepairLoop` — the repair budget. :class:`NlPipeline` reads
-  ``RepairLoop.max_repairs`` (clamped to ``[0, MAX_REPAIRS_CEILING]``) and
-  hands it to the engine as ``max_retries``.
+  ``RepairLoop.max_repairs`` (clamped to ``[0, NL2SPARQL_MAX_REPAIRS_CAP]``,
+  itself at most ``MAX_REPAIRS_CEILING``) and hands it to the engine as
+  ``max_retries``.
 * :func:`format_repair_context` — the ``[CODE] message`` hint the engine
   sends back to the model after the translator refuses a candidate.
 
@@ -51,6 +52,32 @@ def _env_default_max_repairs() -> int:
     return min(value, MAX_REPAIRS_CEILING)
 
 
+def _env_repair_cap() -> int:
+    """Read the operator's cap on repairs, ``NL2SPARQL_MAX_REPAIRS_CAP``.
+
+    The request models accept ``max_repairs`` up to ``MAX_REPAIRS_CEILING``
+    (5), so without a cap a client chooses up to 6 LLM calls per request.
+    The cap lets an operator lower that bound for every caller (PRD §7.3,
+    §8.6 T10). Unset means ``MAX_REPAIRS_CEILING``, so the default changes
+    nothing. Read at call time, like ``NL2SPARQL_MAX_REPAIRS``. A value that
+    is not an integer logs a warning and leaves the ceiling in force — the
+    same posture as ``NL2SPARQL_MAX_REPAIRS``, never a crashed request.
+    """
+    raw = os.getenv("NL2SPARQL_MAX_REPAIRS_CAP")
+    if raw is None or not raw.strip():
+        return MAX_REPAIRS_CEILING
+    try:
+        value = int(raw)
+    except ValueError:
+        logger.warning(
+            "NL2SPARQL_MAX_REPAIRS_CAP=%r is not an integer; using the ceiling %d",
+            raw,
+            MAX_REPAIRS_CEILING,
+        )
+        return MAX_REPAIRS_CEILING
+    return max(0, min(value, MAX_REPAIRS_CEILING))
+
+
 DEFAULT_MAX_REPAIRS = 2
 MAX_REPAIRS_CEILING = 5
 
@@ -79,16 +106,45 @@ _GeneratorFn = Callable[[str], str]
 
 
 class RepairLoop:
-    """The NL pipeline's repair budget: ``max_repairs``, clamped to ``[0, MAX_REPAIRS_CEILING]``.
+    """The NL pipeline's repair budget: ``max_repairs``, clamped to ``[0, cap]``.
 
-    With no ``max_repairs``, the budget is read from ``NL2SPARQL_MAX_REPAIRS``.
+    ``cap`` is ``NL2SPARQL_MAX_REPAIRS_CAP`` (default and maximum
+    ``MAX_REPAIRS_CEILING``). With no ``max_repairs``, the budget is read
+    from ``NL2SPARQL_MAX_REPAIRS``. ``requested_repairs`` keeps what the
+    caller asked for, so a budget the cap lowered can be reported
+    (``capped``) instead of applied silently.
     :meth:`run` is the pre-engine loop, kept only until its removal.
     """
 
     def __init__(self, *, max_repairs: int | None = None) -> None:
         if max_repairs is None:
             max_repairs = _env_default_max_repairs()
-        self.max_repairs = max(0, min(max_repairs, MAX_REPAIRS_CEILING))
+        self.requested_repairs = max(0, max_repairs)
+        self.cap = _env_repair_cap()
+        self.max_repairs = min(self.requested_repairs, self.cap)
+        if self.capped:
+            logger.warning(
+                "NL repair budget lowered from %d to %d by the server cap",
+                self.requested_repairs,
+                self.max_repairs,
+            )
+
+    @property
+    def capped(self) -> bool:
+        """True when the cap lowered the budget the caller asked for."""
+        return self.requested_repairs > self.max_repairs
+
+    def capped_warning(self) -> dict[str, str] | None:
+        """The ``W_NL_REPAIRS_CAPPED`` response warning, or None when not capped."""
+        if not self.capped:
+            return None
+        return {
+            "code": "W_NL_REPAIRS_CAPPED",
+            "message": (
+                f"Asked for max_repairs={self.requested_repairs}; this server allows at most "
+                f"{self.cap}, so {self.max_repairs} were allowed."
+            ),
+        }
 
     def run(
         self,
