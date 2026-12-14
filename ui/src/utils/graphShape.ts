@@ -51,6 +51,9 @@ export interface ShapedGraph {
   labels: Map<string, string>;
   /** A node's class, from an `a :Class` pattern. */
   classes: Map<string, string>;
+  /** Every class a node is given, as IRIs, in the order the rows give them. `classes` keeps
+   * one local name per node for the label; the conceptual canvas needs all of them. */
+  classIris: Map<string, string[]>;
 }
 
 const RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
@@ -110,6 +113,7 @@ export function shapeGraph(rows: Array<Record<string, unknown>>, patterns: Patte
   const subjects = new Set(patterns.map((p) => varOf(p.subject)).filter((v): v is string => v !== null));
   const nodes = new Set<string>();
   const classes = new Map<string, string>();
+  const classIris = new Map<string, string[]>();
   const props = new Map<string, Array<{ p: string; value: unknown }>>();
   const triples: ShapeTriple[] = [];
   const seen = new Set<string>();
@@ -142,7 +146,11 @@ export function shapeGraph(rows: Array<Record<string, unknown>>, patterns: Patte
       nodes.add(s);
       if (pat.kind === "type" || (pat.kind === undefined && predicate === RDF_TYPE)) {
         const cls = valueOf(pat.object, row);
-        if (typeof cls === "string" && isIri(cls)) classes.set(s, localName(cls));
+        if (typeof cls === "string" && isIri(cls)) {
+          classes.set(s, localName(cls));
+          const given = classIris.get(s) ?? [];
+          if (!given.includes(cls)) classIris.set(s, [...given, cls]);
+        }
         continue;
       }
       if ("literal" in pat.object) continue; // a literal constant is a filter, not a fact to draw
@@ -165,5 +173,5 @@ export function shapeGraph(rows: Array<Record<string, unknown>>, patterns: Patte
     const pick = named ?? list.find((x) => typeof x.value === "string");
     if (pick && bound(pick.value)) labels.set(n, String(pick.value));
   }
-  return { triples, nodes, labels, classes };
+  return { triples, nodes, labels, classes, classIris };
 }

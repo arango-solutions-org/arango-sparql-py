@@ -1285,6 +1285,7 @@ function Workbench() {
               explainPlan={state.explainPlan}
               profileData={state.profileData}
               loadGraph={loadGraph}
+              ontologyTtl={state.ontologyTtl}
             />
           </div>
         </div>
