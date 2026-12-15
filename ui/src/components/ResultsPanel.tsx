@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import { CATEGORICAL } from "../theme/graphPalette";
 import type { Action, ResultTab } from "../api/store";
 import CytoscapeGraph from "./CytoscapeGraph";
+import ConceptualGraph from "./ConceptualGraph";
 import type { SparqlExecuteResponse } from "../api/client";
+import { owlSchemaFromTurtle, type OwlSchemaView } from "../api/owlFromTurtle";
+import { t } from "../i18n";
 import { graphFromRun } from "../utils/graphShape";
 import type { CyNode } from "./CytoscapeGraph";
 
@@ -25,6 +28,8 @@ interface Props {
   /** Runs the last query again for the graph view: every variable, and the query's
    * patterns. Absent (raw AQL, nothing run yet): the graph draws the rows as they are. */
   loadGraph?: () => Promise<SparqlExecuteResponse>;
+  /** The ontology in force, as Turtle. The conceptual graph view styles entities from it. */
+  ontologyTtl?: string;
 }
 
 const ALWAYS_TABS: { id: ResultTab; label: string }[] = [
@@ -204,14 +209,28 @@ function NodeInspector({
   );
 }
 
+type GraphRenderer = "cytoscape" | "conceptual";
+
 function GraphView({
   data,
   loadGraph,
+  ontologyTtl,
 }: {
   data: unknown[];
   loadGraph?: () => Promise<SparqlExecuteResponse>;
+  ontologyTtl?: string;
 }) {
   const [selected, setSelected] = useState<CyNode | null>(null);
+  const [renderer, setRenderer] = useState<GraphRenderer>("cytoscape");
+  // Turtle the mapping editor is in the middle of may not parse: the conceptual view then
+  // has no ontology, and says so, rather than keeping a stale one.
+  const schema = useMemo<OwlSchemaView | null>(() => {
+    try {
+      return owlSchemaFromTurtle(ontologyTtl);
+    } catch {
+      return null;
+    }
+  }, [ontologyTtl]);
   // Pass `bindings` directly. CytoscapeGraph's deriveGraph() handles
   // both s/p/o triple shapes and generic projection shapes, plus the
   // collapse / expand toggle for literals.
@@ -272,6 +291,33 @@ function GraphView({
             : `${bindings.length} binding${bindings.length === 1 ? "" : "s"}`}
           {loading ? " · drawing the entities…" : ""}
         </span>
+        <div role="group" aria-label={t("graph.renderer")} className="flex rounded border border-gray-700 overflow-hidden">
+          {(["cytoscape", "conceptual"] as const).map((choice) => {
+            const unavailable = choice === "conceptual" && !drawn;
+            return (
+              <button
+                key={choice}
+                type="button"
+                aria-pressed={renderer === choice}
+                disabled={unavailable}
+                title={
+                  choice === "conceptual"
+                    ? t(unavailable ? "graph.renderer.conceptualUnavailable" : "graph.renderer.conceptualTitle")
+                    : undefined
+                }
+                onClick={() => {
+                  setRenderer(choice);
+                  setSelected(null);
+                }}
+                className={`px-2 py-0.5 text-[10px] transition-colors disabled:opacity-40 ${
+                  renderer === choice ? "bg-gray-700 text-gray-100" : "text-gray-400 hover:text-gray-200"
+                }`}
+              >
+                {t(`graph.renderer.${choice}`)}
+              </button>
+            );
+          })}
+        </div>
         {selected && (
           <button
             onClick={() => setSelected(null)}
@@ -283,12 +329,21 @@ function GraphView({
       </div>
       <div className="flex-1 min-h-0 flex">
         <div className={selected ? "flex-1 min-w-0" : "w-full"}>
-          <CytoscapeGraph
-            bindings={drawn ? (drawn.rows as Array<Record<string, never>>) : bindings}
-            shape={drawn?.shape}
-            onNodeClick={setSelected}
-            onBackgroundClick={() => setSelected(null)}
-          />
+          {renderer === "conceptual" && drawn ? (
+            <ConceptualGraph
+              shape={drawn.shape}
+              schema={schema}
+              onNodeClick={setSelected}
+              onBackgroundClick={() => setSelected(null)}
+            />
+          ) : (
+            <CytoscapeGraph
+              bindings={drawn ? (drawn.rows as Array<Record<string, never>>) : bindings}
+              shape={drawn?.shape}
+              onNodeClick={setSelected}
+              onBackgroundClick={() => setSelected(null)}
+            />
+          )}
         </div>
         {selected && (
           <NodeInspector node={selected} onClose={() => setSelected(null)} />
@@ -563,6 +618,7 @@ export default function ResultsPanel({
   explainPlan,
   profileData,
   loadGraph,
+  ontologyTtl,
 }: Props) {
   const handleExportJson = useCallback(() => {
     if (!results) return;
@@ -648,7 +704,7 @@ export default function ResultsPanel({
         ) : activeTab === "json" ? (
           <JsonView data={results} />
         ) : activeTab === "graph" ? (
-          <GraphView data={results} loadGraph={loadGraph} />
+          <GraphView data={results} loadGraph={loadGraph} ontologyTtl={ontologyTtl} />
         ) : (
           <div className="flex items-center justify-center h-full">
             <p className="text-gray-600 text-sm">No data for this view yet.</p>

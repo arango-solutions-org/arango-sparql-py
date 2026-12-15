@@ -74,7 +74,7 @@ with `bind_vars = {"@c1_Person": "Person", "@c2_Project": "Project"}`.
 | NL → SPARQL           | LLM-backed pipeline (`arango_sparql.nl2sparql`) with cost accounting + repair loop |
 | Reference triplestore | [`pyoxigraph`](https://pyoxigraph.readthedocs.io/), embedded, W3C-compliant — used as cross-validation gold |
 | Test harnesses        | `pytest` + W3C SPARQL 1.1 DAWG runner (`tests/w3c/`) + cross-validation suite |
-| Frontend              | Vite + React + TypeScript, CodeMirror SPARQL mode, Cytoscape.js graph view |
+| Frontend              | Vite + React + TypeScript, CodeMirror SPARQL mode, Cytoscape.js graph view and an ontology-styled conceptual canvas |
 
 ## Quickstart
 

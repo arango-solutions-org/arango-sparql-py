@@ -72,6 +72,18 @@ export const messages = {
   "controlPlane.noDatabase": "This project has no database this tool can query: {problem}",
   "controlPlane.composerPlaceholder":
     "Ask a question about your data\u2026 (sent to this deployment's language model)",
+
+  "graph.renderer": "Graph renderer",
+  "graph.renderer.cytoscape": "Cytoscape",
+  "graph.renderer.conceptual": "Conceptual",
+  "graph.renderer.conceptualTitle":
+    "Colour and shape every entity from its place in the ontology's class tree",
+  "graph.renderer.conceptualUnavailable":
+    "The conceptual view needs the entities behind the rows, which this result does not give",
+  "conceptual.loading": "Resolving the graph\u2026",
+  "conceptual.failed": "The conceptual view could not be drawn: {message}",
+  "conceptual.noOntology":
+    "No ontology is loaded, so every entity is drawn as an unknown class.",
 } as const;
 
 export type MessageKey = keyof typeof messages;

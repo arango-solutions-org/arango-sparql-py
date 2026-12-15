@@ -2589,7 +2589,8 @@ toolchain):
 | `@codemirror/autocomplete` | `^6.20.1` | Schema-aware completion |
 | `@codemirror/search`, `@codemirror/lint` | latest 6.x | Find-replace, future linting hook |
 | `@lezer/common`, `@lezer/highlight`, `@lezer/lr` | latest 1.x | Stream parsers + highlight tags |
-| `cytoscape` | `^3.33.2` | Graph rendering in `CytoscapeGraph` |
+| `cytoscape` | `^3.33.2` | Default graph rendering in `CytoscapeGraph`, and the schema graph |
+| `@cgv/core`, `@cgv/react` | vendored `ui/vendor/*.tgz` | Conceptual result canvas. Packed from [conceptual-graph-visualizer](https://github.com/arango-solutions-org/conceptual-graph-visualizer); not published to a registry |
 
 A custom `StreamLanguage` is used per language (no `@codemirror/lang-sql`
 generic mode) because both Cypher and SPARQL deviate substantially from
@@ -2730,11 +2731,24 @@ conditional tabs (**Explain** when `explainPlan` is present,
   `GROUP BY`, `VALUES`, an expression in the projection, a subquery),
   and a raw AQL run, fall back to drawing the rows: nodes/edges
   extracted from `_id` / `_from` / `_to` in result rows. Node inspector side panel
-  on click; **literal-collapse toggle** (SPARQL-specific addition):
-  when SELECT bindings include both IRI nodes and literal nodes, the
-  toggle hides literal nodes and re-anchors them as labels on the
-  parent IRI node. Literal-rich SELECT result sets are otherwise
-  unreadable in graph form.
+  on click; **literal-collapse toggle** (SPARQL-specific addition, on
+  the Cytoscape renderer): when SELECT bindings include both IRI nodes
+  and literal nodes, the toggle hides literal nodes and re-anchors them
+  as labels on the parent IRI node. Literal-rich SELECT result sets are
+  otherwise unreadable in graph form. The tab offers two renderers,
+  **Cytoscape** (the default) and **Conceptual**
+  (`ui/src/components/ConceptualGraph.tsx`). Cytoscape colours a node by
+  its class name or namespace. Conceptual draws the same shaped result
+  with `@cgv/react`: `ui/src/utils/conceptualGraph.ts` turns the result
+  and the ontology in force (`ontologyTtl`) into the canvas's types and
+  writes no styles of its own. Every class gets a colour and a shape
+  from its place in the class tree, so a subclass looks related to its
+  parent; an entity of several classes is drawn as its most specific
+  one; an entity whose class the ontology lacks is drawn grey and
+  counted in the legend, with the class it claimed. The switch stays
+  disabled until the graph run has the entities behind the rows. Node
+  ids are the store's document ids (or `_uri`, when the document has
+  one). The packages are the vendored tarballs in `ui/vendor`.
 - **Explain view**: recursive `PlanNode` tree (type, cost, rows,
   indexes, filters); fallback to raw JSON; optimizer-rules and
   collections sections when present.
@@ -4180,7 +4194,7 @@ test enforcement, security-testing rows) gate the public release tag.
 - PREFIX manager panel (SPARQL-specific affordance)
 - Mapping panel with OWL roundtrip (`/mapping/import-owl`,
   `/mapping/export-owl`)
-- Results panel with literal-collapse toggle on the graph tab
+- Results panel with a literal-collapse toggle on the graph tab, and a Cytoscape | Conceptual switch (Conceptual styles the same result from the ontology)
 - Connection bar with platform login (no dialog on BYOC), auto-defaults, schema introspection,
   optional tenant selector
 - `localStorage` workbench (`"sparql-workbench"`) with 50-entry history
@@ -4796,9 +4810,10 @@ Terms are alphabetised; reference the section where each first appears.
 | **ArangoRDF PGT** | The Property Graph Translation that AOE uses to store OWL ontologies in ArangoDB (one collection per OWL class, one edge collection per object property). Different from this project's RPT physical model — but a `MappingBundle` describing an AOE-stored ontology will use `style "COLLECTION"` / `"DEDICATED_COLLECTION"`, which is exactly what our resolver already understands. |
 | **axe-core** | [Open-source accessibility-testing engine](https://github.com/dequelabs/axe-core) by Deque Systems. Drives the §10.10 a11y assertions in `tests/playwright/a11y_*.spec.ts`. |
 | **CodeMirror 6** | Editor framework used in the workbench; pinned at `^6.0.2` with the same family of `@codemirror/*` packages as the sister project. |
+| **`ConceptualGraph`** | UI component (`ui/src/components/ConceptualGraph.tsx`) that draws the result graph from the ontology: colour and shape come from each class's place in the class tree. The second renderer on the Graph tab; Cytoscape stays the default. Vendored from [conceptual-graph-visualizer](https://github.com/arango-solutions-org/conceptual-graph-visualizer). |
 | **CORS** | Cross-Origin Resource Sharing — the browser security mechanism that gates which origins may call the service from JS. v1.0 exposes `CORS_ALLOWED_ORIGINS`, `CORS_ALLOWED_HEADERS`, `CORS_EXPOSE_HEADERS` (Appendix A.8). |
 | **CycloneDX** | An [OWASP standard](https://cyclonedx.org/) for Software Bill of Materials documents. v1.0 emits a CycloneDX-format SBOM per release tag (§17.6). |
-| **`CytoscapeGraph`** | UI component (`ui/src/components/CytoscapeGraph.tsx`) that renders SELECT result rows as an interactive graph; SPARQL build adds a literal-collapse toggle for literal-rich result sets. |
+| **`CytoscapeGraph`** | UI component (`ui/src/components/CytoscapeGraph.tsx`) that renders SELECT result rows as an interactive graph; the default renderer on the Graph tab. SPARQL build adds a literal-collapse toggle for literal-rich result sets. |
 | **DAWG** | Data Access Working Group — the W3C group whose SPARQL 1.1 evaluation test suite is the conformance ground-truth |
 | **`fingerprint_physical_shape`** | Cheap structural fingerprint (collections + index digests) — invalidates the mapping cache when topology changes |
 | **`fingerprint_physical_counts`** | Shape fingerprint extended with per-collection `count()` — distinguishes "same schema, different volume" from "schema unchanged" |

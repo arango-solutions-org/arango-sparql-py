@@ -1,5 +1,5 @@
 ---
-description: Frontend rules — Vite + React + TS + CodeMirror SPARQL + Cytoscape RDF visualization
+description: Frontend rules — Vite + React + TS + CodeMirror SPARQL + Cytoscape and conceptual graph visualization
 globs:
   - "ui/**/*.{ts,tsx,css,html}"
   - "ui/package.json"
@@ -14,14 +14,21 @@ globs:
   for syntax highlighting. Mirror the structure of
   `references/arango-cypher-py/ui/src/components/CypherEditor.tsx` in a
   new `SparqlEditor.tsx`.
-- Graph viz: **Cytoscape.js**, mirror
+- Graph viz, two renderers on the result Graph tab. **Cytoscape.js** is
+  the default and mirrors
   `references/arango-cypher-py/ui/src/components/CytoscapeGraph.tsx`.
+  **Conceptual** (`ConceptualGraph.tsx`) draws the same result from the
+  ontology with `@cgv/react`. Those packages are vendored tarballs in
+  `ui/vendor`, packed from
+  `arango-solutions-org/conceptual-graph-visualizer`. The schema graph
+  stays Cytoscape (`CytoscapeSchemaGraph`).
 - Tailwind v4 via `@tailwindcss/vite` (same as Cypher UI).
 
 ## Component map (1:1 with Cypher UI where it carries over)
 - `SparqlEditor.tsx` ← `CypherEditor.tsx`
 - `AqlEditor.tsx` ← keep as-is, it's language-agnostic.
-- `CytoscapeGraph.tsx` — extended for RDF (see below).
+- `CytoscapeGraph.tsx` — extended for RDF (see below). Default result renderer.
+- `ConceptualGraph.tsx` — the same result, styled from the ontology. Second choice on the Graph tab.
 - `SchemaGraph.tsx` / `CytoscapeSchemaGraph.tsx` — render OWL classes
   + properties from the ontology endpoint.
 - `MappingPanel.tsx`, `ParameterPanel.tsx`, `ResultsPanel.tsx`,
