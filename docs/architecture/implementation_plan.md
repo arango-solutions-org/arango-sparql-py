@@ -134,9 +134,17 @@ coverage for the new pure logic and a green `cd ui && npm run build`.
   green). Chips: **View SPARQL** / **View AQL** (open the L1 inspector
   focused on a pane) and **Graph** (switch the results tab). Explain /
   Profile chips landed later in WP-UI-EXPLAIN.
-- **Lazy-mount:** already satisfied — `ResultsPanel` mounts
-  `CytoscapeGraph` only when the Graph tab is active (`GraphView`), and
-  Table/JSON render conditionally. No eager mount of heavy tabs.
+- **Lazy-mount:** already satisfied — `ResultsPanel` mounts the active
+  graph renderer only when the Graph tab is active (`GraphView`):
+  `CytoscapeGraph` by default, or `ConceptualGraph` when the tab's
+  Cytoscape | Conceptual switch is set to Conceptual. Table/JSON render
+  conditionally. No eager mount of heavy tabs.
+- **Conceptual renderer:** the Graph tab's second choice.
+  `ConceptualGraph` draws the shaped result from the ontology
+  (`ui/src/utils/conceptualGraph.ts`) with the vendored `@cgv/core` and
+  `@cgv/react` tarballs (`ui/vendor`). Cytoscape stays the default. The
+  switch stays disabled until the graph run has the entities behind the
+  rows.
 
 ### Phase 4 — multi-turn transcript ✅ Done
 
