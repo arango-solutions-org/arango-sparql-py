@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveVisualState, validateSpec } from "@cgv/core";
+import { mintConceptualEdgeId, mintConceptualId, resolveVisualState, validateSpec } from "@cgv/core";
 import { owlSchemaFromTurtle } from "../api/owlFromTurtle";
 import { conceptualOntology, conceptualView, derivedSpec } from "./conceptualGraph";
 import { shapeGraph, type Pattern } from "./graphShape";
@@ -137,10 +137,136 @@ describe("the derived spec, resolved by the conceptual core", () => {
     expect(state.nodes["things/2"].resolvedClass).toBe(L + "Member");
   });
 
+  it("with an ontology that declares no key, keeps the store id", () => {
+    expect(conceptualView(shape, ontology).nodes.map((n) => n.id).sort()).toEqual([
+      "books/10",
+      "books/17",
+      "loans/1000",
+      "loans/1003",
+      "members/100",
+    ]);
+  });
+
   it("without an ontology, draws every classed entity as unknown rather than guessing", () => {
     const none = conceptualOntology({ classes: [], properties: [] });
     const state = resolveVisualState(derivedSpec(none), view, none);
     expect(state.legend.classes).toEqual([]);
     expect(state.legend.unknownClass.count).toBe(view.nodes.length);
+  });
+});
+
+describe("conceptual identity", () => {
+  const keyed = conceptualOntology(owlSchemaFromTurtle(`
+    @prefix : <${L}> .
+    @prefix owl: <http://www.w3.org/2002/07/owl#> .
+    @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+    :Item a owl:Class ; owl:hasKey ( :title ) .
+    :Book a owl:Class ; rdfs:subClassOf :Item .
+    :RareBook a owl:Class ; rdfs:subClassOf :Book .
+    :Member a owl:Class ; owl:hasKey ( :name ) .
+    :Loan a owl:Class .
+    :borrowedBy a owl:ObjectProperty ; rdfs:domain :Loan ; rdfs:range :Member .
+    :ofBook a owl:ObjectProperty ; rdfs:domain :Loan ; rdfs:range :Book .
+    :name a owl:DatatypeProperty ; rdfs:domain :Member .
+    :title a owl:DatatypeProperty ; rdfs:domain :Book .
+  `));
+  const identified = conceptualView(shape, keyed);
+  const ada = mintConceptualId(L + "Member", [L + "name"], { [L + "name"]: "Ada Lovelace" });
+  const leftHand = mintConceptualId(L + "Item", [L + "title"], { [L + "title"]: "The Left Hand of Darkness" });
+
+  it("mints a canonical id from the root class and the declared key, and leaves a keyless entity on its store id", () => {
+    expect(ada.identityKind).toBe("canonical");
+    const member = identified.nodes.find((n) => n.label === "Ada Lovelace")!;
+    expect(member).toMatchObject({ id: ada.id, identityKind: "canonical", classes: [L + "Member"] });
+    const book = identified.nodes.find((n) => n.label === "The Left Hand of Darkness")!;
+    expect(book).toMatchObject({ id: leftHand.id, identityKind: "canonical" });
+    // The rare book carries two titles, so the key does not identify one entity.
+    expect(identified.nodes.find((n) => n.id === "books/17")).toMatchObject({ classes: [L + "Book", L + "RareBook"] });
+    expect(identified.nodes.map((n) => n.id)).toContain("loans/1000");
+    expect(identified.nodes.map((n) => n.id)).toContain("loans/1003");
+  });
+
+  it("points edges at the minted entities", () => {
+    expect(identified.edges).toContainEqual({
+      id: mintConceptualEdgeId(L + "borrowedBy", "loans/1000", ada.id),
+      source: "loans/1000",
+      target: ada.id,
+      property: L + "borrowedBy",
+      label: "borrowedBy",
+    });
+    expect(identified.edges).toContainEqual({
+      id: mintConceptualEdgeId(L + "ofBook", "loans/1000", leftHand.id),
+      source: "loans/1000",
+      target: leftHand.id,
+      property: L + "ofBook",
+      label: "ofBook",
+    });
+  });
+
+  it("merges two store documents that share a declared key", () => {
+    const doubled = shapeGraph(
+      [
+        ...ROWS,
+        { loan: "loans/7", member: "members/200", book: "books/10", memberName: "Ada Lovelace", bookTitle: "The Left Hand of Darkness", bookClass: L + "Book" },
+      ],
+      PATTERNS,
+    );
+    const merged = conceptualView(doubled, keyed);
+    expect(merged.nodes.filter((n) => n.classes?.includes(L + "Member"))).toHaveLength(1);
+    expect(merged.nodes.filter((n) => n.id === leftHand.id)).toHaveLength(1);
+    const toAda = merged.edges.filter((e) => e.property === L + "borrowedBy" && e.target === ada.id);
+    expect(toAda.map((e) => e.source).sort()).toEqual(["loans/1000", "loans/1003", "loans/7"]);
+  });
+
+  it("mints under the root class when the key is declared on a subclass", () => {
+    const onBook = conceptualOntology(owlSchemaFromTurtle(`
+      @prefix : <${L}> .
+      @prefix owl: <http://www.w3.org/2002/07/owl#> .
+      @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+      :Item a owl:Class .
+      :Book a owl:Class ; rdfs:subClassOf :Item ; owl:hasKey ( :title ) .
+      :RareBook a owl:Class ; rdfs:subClassOf :Book .
+      :title a owl:DatatypeProperty .
+    `));
+    const rare = shapeGraph(
+      [{ book: "books/17", bookTitle: "Either/Or", bookClass: L + "RareBook" }],
+      [
+        { subject: v("book"), predicate: iri(TYPE), object: v("bookClass"), kind: "type" },
+        { subject: v("book"), predicate: iri(L + "title"), object: v("bookTitle"), kind: "property" },
+      ],
+    );
+    const node = conceptualView(rare, onBook).nodes[0];
+    const expected = mintConceptualId(L + "Item", [L + "title"], { [L + "title"]: "Either/Or" });
+    expect(node).toMatchObject({ id: expected.id, identityKind: "canonical", classes: [L + "RareBook"] });
+  });
+
+  it("uses the root class's key when a subclass declares a different one", () => {
+    const both = conceptualOntology(owlSchemaFromTurtle(`
+      @prefix : <${L}> .
+      @prefix owl: <http://www.w3.org/2002/07/owl#> .
+      @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+      :Item a owl:Class ; owl:hasKey ( :title ) .
+      :Book a owl:Class ; rdfs:subClassOf :Item ; owl:hasKey ( :note ) .
+      :title a owl:DatatypeProperty .
+      :note a owl:DatatypeProperty .
+    `));
+    const book = shapeGraph(
+      [{ book: "books/10", bookTitle: "The Left Hand of Darkness", note: "shelf A", bookClass: L + "Book" }],
+      [
+        { subject: v("book"), predicate: iri(TYPE), object: v("bookClass"), kind: "type" },
+        { subject: v("book"), predicate: iri(L + "title"), object: v("bookTitle"), kind: "property" },
+        { subject: v("book"), predicate: iri(L + "note"), object: v("note"), kind: "property" },
+      ],
+    );
+    const node = conceptualView(book, both).nodes[0];
+    expect(node.id).toBe(leftHand.id);
+  });
+
+  it("keeps the store id when the declared key is absent from the rows", () => {
+    const unnamed = shapeGraph(
+      [{ member: "members/100", cls: L + "Member" }],
+      [{ subject: v("member"), predicate: iri(TYPE), object: v("cls"), kind: "type" }],
+    );
+    expect(conceptualView(unnamed, keyed).nodes[0].id).toBe("members/100");
   });
 });

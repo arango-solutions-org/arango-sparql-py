@@ -65,6 +65,31 @@ describe("owlSchemaFromTurtle", () => {
     );
   });
 
+  it("reads owl:hasKey as the property IRIs of the list, in declared order", () => {
+    const ttl = `
+    @prefix owl: <http://www.w3.org/2002/07/owl#> .
+    @prefix ex: <http://example.org/> .
+    ex:Person a owl:Class ; owl:hasKey ( ex:name ) .
+    ex:Account a owl:Class ; owl:hasKey ( ex:region ex:accountNo ) .
+    ex:name a owl:DatatypeProperty .
+    ex:region a owl:DatatypeProperty .
+    ex:accountNo a owl:DatatypeProperty .
+    `;
+    const byName = Object.fromEntries(owlSchemaFromTurtle(ttl).classes.map((c) => [c.localName, c]));
+    expect(byName.Person.keyFields).toEqual(["http://example.org/name"]);
+    expect(byName.Account.keyFields).toEqual(["http://example.org/region", "http://example.org/accountNo"]);
+  });
+
+  it("keeps one hasKey list when a class declares two, the lexicographically smallest", () => {
+    const ttl = `
+    @prefix owl: <http://www.w3.org/2002/07/owl#> .
+    @prefix ex: <http://example.org/> .
+    ex:Account a owl:Class ; owl:hasKey ( ex:region ex:accountNo ) ; owl:hasKey ( ex:id ) .
+    `;
+    const account = owlSchemaFromTurtle(ttl).classes.find((c) => c.localName === "Account");
+    expect(account?.keyFields).toEqual(["http://example.org/id"]);
+  });
+
   it("emits a property typed twice exactly once, object kind winning", () => {
     const ttl = `
 @prefix owl: <http://www.w3.org/2002/07/owl#> .

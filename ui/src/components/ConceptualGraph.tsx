@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import wasmUrl from "@cgv/core/cgv_core.wasm?url";
-import { GraphCanvas, GraphLegend, loadCore, useConceptualGraph } from "@cgv/react";
+import { GraphCanvas, GraphLegend, loadCore, useConceptualGraph, useCoreReady } from "@cgv/react";
 import type { OwlSchemaView } from "../api/owlFromTurtle";
 import { t } from "../i18n";
 import { useTheme } from "../theme/theme";
@@ -41,7 +41,13 @@ export default function ConceptualGraph({ shape, schema, onNodeClick, onBackgrou
   }, []);
 
   const ontology = useMemo(() => conceptualOntology(schema ?? NO_SCHEMA), [schema]);
-  const view = useMemo(() => conceptualView(shape), [shape]);
+  // Minting asks the core for the id, so it waits until the module has loaded. Before that the
+  // view keeps store ids, and nothing is drawn yet: the hook below waits on the same load.
+  const coreReady = useCoreReady();
+  const view = useMemo(
+    () => conceptualView(shape, coreReady ? ontology : undefined),
+    [shape, ontology, coreReady],
+  );
   const spec = useMemo(() => derivedSpec(ontology), [ontology]);
   const { graph, loading, error } = useConceptualGraph({ view, ontology, spec, theme });
   // The selection is kept with the graph it was made in, so a new result starts with none.
@@ -56,7 +62,16 @@ export default function ConceptualGraph({ shape, schema, onNodeClick, onBackgrou
     // The node's resolved colour, for the inspector's swatch: column position -> string table.
     const at = graph.order.nodeOrder.findIndex((inputIndex) => view.nodes[inputIndex]?.id === id);
     const color = at >= 0 ? graph.columns.strings[graph.columns.nodes.color[at]] : undefined;
-    onNodeClick({ id, label: node.label, color, data: { classes: node.classes ?? [], ...node.attributes } });
+    onNodeClick({
+      id,
+      label: node.label,
+      color,
+      data: {
+        classes: node.classes ?? [],
+        ...(node.identityKind ? { identity: node.identityKind } : {}),
+        ...node.attributes,
+      },
+    });
   };
 
   const failure = loadError ?? error?.message ?? null;
