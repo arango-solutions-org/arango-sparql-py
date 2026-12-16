@@ -13,7 +13,7 @@
 // caller (`SampleQueries.tsx`) degrades gracefully to the built-in static
 // samples, so the missing route is a swallowed 404 rather than a failure.
 
-import type { MinedExample } from "../utils/minedExamples";
+import type { CatalogPrompt, MinedExample } from "../utils/minedExamples";
 import type { GraphShape } from "../utils/graphShape";
 import {
   contextHeaders,
@@ -290,7 +290,7 @@ export interface GraphInfo {
 export async function getMinedExamples(
   token: string,
   limit: number = 50,
-): Promise<{ examples: MinedExample[] }> {
+): Promise<{ examples: MinedExample[]; prompts?: CatalogPrompt[] }> {
   return request(`/examples?limit=${limit}`, { headers: authHeaders(token) });
 }
 

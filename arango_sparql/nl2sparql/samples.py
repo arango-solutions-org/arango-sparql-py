@@ -151,18 +151,44 @@ def _parse_llm_lines(content: str, count: int) -> list[str]:
     return _dedupe_cap(candidates, count)
 
 
-def _llm_suggest(turtle: str, client: LLMClient, count: int) -> list[str]:
-    """Ask the LLM for example questions grounded in the Turtle ontology.
+def conceptual_brief(view: dict[str, list[dict[str, Any]]]) -> str:
+    """Class and relationship names for the suggestion prompt.
+
+    The raw ontology carries ``phys:`` storage annotations (mapping style,
+    collection names). Handing that text to the model makes it ask about
+    storage — "what is the mapping style of this collection" — which is
+    not a question about the data. Names only.
+    """
+    lines = ["Classes:"]
+    for cls in view.get("classes") or []:
+        name = str(cls.get("localName") or "").strip()
+        if name:
+            lines.append(f"- {name}")
+    lines.append("Relationships:")
+    for prop in view.get("properties") or []:
+        if prop.get("kind") != "object":
+            continue
+        verb = str(prop.get("localName") or "").strip()
+        if not verb:
+            continue
+        domain = ", ".join(_iri_local(str(d)) for d in (prop.get("domain") or []) if d)
+        rng = ", ".join(_iri_local(str(d)) for d in (prop.get("range") or []) if d)
+        where = f" ({domain} -> {rng})" if domain or rng else ""
+        lines.append(f"- {verb}{where}")
+    return "\n".join(lines)
+
+
+def _llm_suggest(brief: str, client: LLMClient, count: int) -> list[str]:
+    """Ask the LLM for example questions about the classes and relationships.
 
     Returns ``[]`` on any transport / parsing failure so the caller can
     fall back to the rule-based generator.
     """
     user = (
-        "Ontology (Turtle):\n```turtle\n"
-        f"{turtle}\n"
-        "```\n\n"
+        "The graph contains these classes and relationships:\n\n"
+        f"{brief}\n\n"
         f"Generate {count} example natural-language questions a user might "
-        "ask of this graph. Return only the questions, one per line."
+        "ask of this data. Return only the questions, one per line."
     )
     messages = [
         {"role": "system", "content": _SUGGEST_SYSTEM},
@@ -201,7 +227,7 @@ def suggest_nl_queries(
         return []
 
     if use_llm and client is not None:
-        llm_out = _llm_suggest(ontology_ttl, client, count)
+        llm_out = _llm_suggest(conceptual_brief(view), client, count)
         if llm_out:
             return llm_out
 

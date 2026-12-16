@@ -57,13 +57,77 @@ def test_lists_the_sessions_examples_scoped_to_its_graph(client: TestClient) -> 
     headers = _open_session(FakeDb({DEFAULT_COLLECTION: []}, handler=handler), graph="IAM_DEMO")
     resp = client.get("/examples?limit=20", headers=headers)
     assert resp.status_code == 200, resp.text
-    assert resp.json() == {"examples": [EXAMPLE]}
+    assert resp.json() == {"examples": [EXAMPLE], "prompts": []}
     assert seen == [{"@c": DEFAULT_COLLECTION, "scope": "IAM_DEMO", "limit": 20}]
 
 
 def test_a_database_never_mined_has_none(client: TestClient) -> None:
     headers = _open_session(FakeDb({}))
-    assert client.get("/examples", headers=headers).json() == {"examples": []}
+    assert client.get("/examples", headers=headers).json() == {"examples": [], "prompts": []}
+
+
+def test_prompts_offer_saved_query_words_and_not_the_query(client: TestClient) -> None:
+    db = FakeDb(
+        {
+            "_queries": [
+                {
+                    "_key": "q6",
+                    "name": "Blast radius: reachable EC2s",
+                    "description": "EC2 instances reachable from arn:aws:iam::1:role/secret-role",
+                    "queryText": "FOR r IN aws_iam_role FILTER r.external_id == @roleArn RETURN r",
+                    "bindVariables": {"roleArn": "arn:aws:iam::1:role/secret-role"},
+                    "graphId": "IAM_DEMO",
+                },
+                {
+                    "_key": "builtin",
+                    "name": "Fetch edges of type @@edgeType (default)",
+                    "description": "",
+                    "queryText": "RETURN 1",
+                    "bindVariables": {},
+                    "graphId": "IAM_DEMO",
+                },
+            ]
+        }
+    )
+    headers = _open_session(db)
+    body = client.get("/examples", headers=headers).json()
+    assert body["examples"] == []
+    assert body["prompts"] == [{"text": "Blast radius: reachable EC2s", "graph": "IAM_DEMO"}]
+    rendered = str(body)
+    assert "secret-role" not in rendered
+    assert "external_id" not in rendered
+    assert "roleArn" not in rendered
+
+
+def test_prompts_include_other_graphs_when_the_session_is_scoped(client: TestClient) -> None:
+    db = FakeDb(
+        {
+            "_queries": [
+                {
+                    "_key": "q6",
+                    "name": "Blast radius: reachable EC2s",
+                    "description": "",
+                    "queryText": "RETURN 1",
+                    "bindVariables": {},
+                    "graphId": "IAM_DEMO",
+                },
+                {
+                    "_key": "docs",
+                    "name": "Security document types",
+                    "description": "",
+                    "queryText": "FOR d IN docs RETURN d",
+                    "bindVariables": {},
+                    "graphId": "CorpusGraph",
+                },
+            ]
+        }
+    )
+    headers = _open_session(db, graph="IAM_DEMO")
+    prompts = client.get("/examples", headers=headers).json()["prompts"]
+    assert {p["text"] for p in prompts} == {
+        "Blast radius: reachable EC2s",
+        "Security document types",
+    }
 
 
 def test_requires_a_session(client: TestClient) -> None:
