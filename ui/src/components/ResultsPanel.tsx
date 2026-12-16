@@ -5,8 +5,9 @@ import CytoscapeGraph from "./CytoscapeGraph";
 import ConceptualGraph from "./ConceptualGraph";
 import type { SparqlExecuteResponse } from "../api/client";
 import { owlSchemaFromTurtle, type OwlSchemaView } from "../api/owlFromTurtle";
+import { CLASS_SUMMARY_AT, UNTYPED_CLASS } from "../utils/conceptualGraph";
 import { t } from "../i18n";
-import { graphFromRun } from "../utils/graphShape";
+import { graphFromRun, localName } from "../utils/graphShape";
 import type { CyNode } from "./CytoscapeGraph";
 
 // SPARQL results panel. Mirrors `references/arango-cypher-py/ui/src/
@@ -211,6 +212,14 @@ function NodeInspector({
 
 type GraphRenderer = "cytoscape" | "conceptual";
 
+/** A class-summary node: its id is the class, and it carries how many entities that class has. */
+function isClassNode(node: CyNode): boolean {
+  if (typeof node.data.count !== "number") return false;
+  if (node.id === UNTYPED_CLASS) return true;
+  const classes = node.data.classes;
+  return Array.isArray(classes) && classes[0] === node.id;
+}
+
 function GraphView({
   data,
   loadGraph,
@@ -222,6 +231,9 @@ function GraphView({
 }) {
   const [selected, setSelected] = useState<CyNode | null>(null);
   const [renderer, setRenderer] = useState<GraphRenderer>("cytoscape");
+  const [level, setLevel] = useState<"entities" | "classes">("entities");
+  // Classes the summary has been opened into. Empty is the class picture.
+  const [opened, setOpened] = useState<string[]>([]);
   // Turtle the mapping editor is in the middle of may not parse: the conceptual view then
   // has no ontology, and says so, rather than keeping a stale one.
   const schema = useMemo<OwlSchemaView | null>(() => {
@@ -267,6 +279,13 @@ function GraphView({
     () => (current?.resp ? graphFromRun(bindings, current.resp) : null),
     [current, bindings],
   );
+  const entityCount = drawn?.shape.nodes.size ?? 0;
+  // A large answer is drawn as classes until the result itself changes. A small one stays
+  // on the entities, which is what the library query shows.
+  useEffect(() => {
+    setOpened([]);
+    setLevel(entityCount > CLASS_SUMMARY_AT ? "classes" : "entities");
+  }, [entityCount]);
   const loading = loadGraph !== undefined && current === null;
 
   if (bindings.length === 0) {
@@ -318,6 +337,56 @@ function GraphView({
             );
           })}
         </div>
+        {renderer === "conceptual" && drawn && (
+          <div role="group" aria-label={t("graph.level")} className="flex rounded border border-gray-700 overflow-hidden">
+            {(["entities", "classes"] as const).map((choice) => (
+              <button
+                key={choice}
+                type="button"
+                aria-pressed={level === choice}
+                title={choice === "classes" ? t("graph.level.classesTitle") : undefined}
+                onClick={() => {
+                  setLevel(choice);
+                  setSelected(null);
+                  if (choice === "classes") setOpened([]);
+                }}
+                className={`px-2 py-0.5 text-[10px] transition-colors ${
+                  level === choice ? "bg-gray-700 text-gray-100" : "text-gray-400 hover:text-gray-200"
+                }`}
+              >
+                {t(`graph.level.${choice}`)}
+              </button>
+            ))}
+          </div>
+        )}
+        {renderer === "conceptual" && level === "classes" && selected && isClassNode(selected) && !opened.includes(selected.id) && (
+          <button
+            type="button"
+            title={t("graph.drillTitle")}
+            onClick={() => {
+              const id = selected.id;
+              setOpened((ids) => (ids.includes(id) ? ids : [...ids, id]));
+              setSelected(null);
+            }}
+            className="px-2 py-0.5 text-[10px] rounded border border-gray-700 text-gray-300 hover:text-gray-100 transition-colors"
+          >
+            {t("graph.drill")}
+          </button>
+        )}
+        {renderer === "conceptual" && level === "classes" && opened.map((id) => {
+          const name = id === UNTYPED_CLASS ? "Untyped" : localName(id);
+          return (
+            <button
+              key={id}
+              type="button"
+              title={t("graph.collapseTitle", { name })}
+              onClick={() => setOpened((ids) => ids.filter((kept) => kept !== id))}
+              className="px-2 py-0.5 text-[10px] rounded border border-gray-700 text-gray-300 hover:text-gray-100 transition-colors"
+            >
+              {name} ×
+            </button>
+          );
+        })}
         {selected && (
           <button
             onClick={() => setSelected(null)}
@@ -333,6 +402,8 @@ function GraphView({
             <ConceptualGraph
               shape={drawn.shape}
               schema={schema}
+              summary={level === "classes"}
+              opened={opened}
               onNodeClick={setSelected}
               onBackgroundClick={() => setSelected(null)}
             />

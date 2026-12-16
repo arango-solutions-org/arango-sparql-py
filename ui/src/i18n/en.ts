@@ -80,6 +80,13 @@ export const messages = {
     "Colour and shape every entity from its place in the ontology's class tree",
   "graph.renderer.conceptualUnavailable":
     "The conceptual view needs the entities behind the rows, which this result does not give",
+  "graph.level": "What the conceptual graph draws",
+  "graph.level.entities": "Entities",
+  "graph.level.classes": "Classes",
+  "graph.level.classesTitle": "One node per class, with how many entities it has",
+  "graph.drill": "Show entities",
+  "graph.drillTitle": "Replace this class with its entities",
+  "graph.collapseTitle": "Draw {name} as one class again",
   "conceptual.loading": "Resolving the graph\u2026",
   "conceptual.failed": "The conceptual view could not be drawn: {message}",
   "conceptual.noOntology":
