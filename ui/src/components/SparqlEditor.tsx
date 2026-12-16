@@ -239,5 +239,5 @@ export default function SparqlEditor({
     view.dispatch({ effects: setHighlightEffect.of(highlightLines ?? []) });
   }, [highlightLines]);
 
-  return <div ref={containerRef} className="h-full" />;
+  return <div ref={containerRef} className="h-full overflow-hidden" />;
 }
