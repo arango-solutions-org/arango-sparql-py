@@ -57,7 +57,13 @@ import {
 } from "./utils/pipeline";
 import { resultAffordances, type AffordanceId } from "./utils/affordances";
 import { questionFor, type AskedQuestion } from "./utils/askedQuestion";
-import { examplesForGraph, mergeSuggestions, type MinedExample } from "./utils/minedExamples";
+import {
+  examplesForGraph,
+  mergeSuggestions,
+  promptsForGraph,
+  type CatalogPrompt,
+  type MinedExample,
+} from "./utils/minedExamples";
 
 // App.tsx implements the chat-first "Query Workbench Shell" (PRD §10.0),
 // mirroring `references/arango-cypher-py/ui/src/App.tsx`:
@@ -168,7 +174,11 @@ function Workbench() {
   // client, so a graph switch never races the server-side graph binding.
   // Tagged with the connection they were loaded for, so a reconnect or a
   // database switch shows none until its own arrive (no stale examples).
-  const [mined, setMined] = useState<{ key: string; examples: MinedExample[] } | null>(null);
+  const [mined, setMined] = useState<{
+    key: string;
+    examples: MinedExample[];
+    prompts: CatalogPrompt[];
+  } | null>(null);
   const [graphs, setGraphs] = useState<GraphInfo[]>([]);
   const [graphScope, setGraphScope] = useState<string | null>(null);
   const [graphBusy, setGraphBusy] = useState(false);
@@ -256,11 +266,13 @@ function Workbench() {
     let cancelled = false;
     getMinedExamples(token)
       .then((resp) => {
-        if (!cancelled) setMined({ key: minedKey, examples: resp.examples ?? [] });
+        if (!cancelled) {
+          setMined({ key: minedKey, examples: resp.examples ?? [], prompts: resp.prompts ?? [] });
+        }
       })
       .catch((err) => {
         console.warn("Loading mined examples failed:", err);
-        if (!cancelled) setMined({ key: minedKey, examples: [] });
+        if (!cancelled) setMined({ key: minedKey, examples: [], prompts: [] });
       });
     return () => {
       cancelled = true;
@@ -268,6 +280,10 @@ function Workbench() {
   }, [minedKey, state.connection.token]);
   const minedExamples = useMemo(
     () => (mined !== null && mined.key === minedKey ? mined.examples : []),
+    [mined, minedKey],
+  );
+  const catalogPrompts = useMemo(
+    () => (mined !== null && mined.key === minedKey ? mined.prompts : []),
     [mined, minedKey],
   );
 
@@ -936,13 +952,17 @@ function Workbench() {
   ]);
 
   // Ask-bar suggestions: recent questions first, then the database's verified
-  // (mined) examples for the selected graph, then schema-derived examples
-  // (POST /nl-samples), de-duplicated case-insensitively.
+  // (mined) examples for the selected graph, then the saved queries mining
+  // has not verified, then schema-derived examples (POST /nl-samples).
   const scopedExamples = useMemo(
     () => examplesForGraph(minedExamples, graphScope),
     [minedExamples, graphScope],
   );
-  const nlSuggestions = mergeSuggestions(state.nlHistory, scopedExamples, nlSamples);
+  const scopedPrompts = useMemo(
+    () => promptsForGraph(catalogPrompts, graphScope),
+    [catalogPrompts, graphScope],
+  );
+  const nlSuggestions = mergeSuggestions(state.nlHistory, scopedExamples, nlSamples, 10, scopedPrompts);
 
   const sparqlPane = (
     <div className="flex flex-col h-full min-h-0">

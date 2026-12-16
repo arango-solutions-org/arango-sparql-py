@@ -25,12 +25,21 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
 from .._privacy import tenant_name
 
 logger = logging.getLogger(__name__)
+
+#: How many saved-query prompts Ask will take from one database. The workbench
+#: caps the merged dropdown; this only bounds the payload.
+MAX_PROMPTS = 24
+
+#: Resource names that must not ride along in a suggestion. The description
+#: is shown as a question; a stored ARN is not.
+_ARN_RE = re.compile(r"arn:[A-Za-z0-9:/=+_.@-]+")
 
 SAVED_QUERIES = "_queries"
 CANVAS_ACTIONS = "_canvasActions"
@@ -171,6 +180,56 @@ def harvest_saved_queries(db: Any, *, graph: str | None = None) -> HarvestReport
         len(report.skipped),
     )
     return report
+
+
+def _prompt_text(query: SavedQuery) -> str | None:
+    """The words Ask should offer for one saved query, or nothing.
+
+    The saved query's name, which is the words a person gave it ("Blast
+    radius: reachable EC2s"). Built-in visualizer queries and editor
+    placeholders say nothing about the domain. An ARN in the name is
+    dropped; what remains has to be a title, not a bare identifier.
+    The description and the query text stay on the server.
+    """
+    if query.builtin:
+        return None
+    name = query.name.strip()
+    if not name or name.lower().startswith("untitled"):
+        return None
+    text = _ARN_RE.sub("", name)
+    text = re.sub(r"\s+", " ", text).strip(" ,;:-")
+    if len(text) < 4:
+        return None
+    return text
+
+
+def suggestion_prompts(
+    queries: list[SavedQuery],
+    *,
+    covered: set[tuple[str, str]],
+) -> list[dict[str, str | None]]:
+    """Ask prompts for saved queries mining has not verified.
+
+    Each item is ``{"text", "graph"}``. ``graph`` is the visualizer graph
+    id, or ``None`` for an editor save. The text is the query's name.
+    The description, the query text and its bind values stay on the server.
+    """
+    seen: set[str] = set()
+    out: list[dict[str, str | None]] = []
+    for query in sorted(queries, key=lambda q: q.name.lower()):
+        if (query.source, query.key) in covered:
+            continue
+        text = _prompt_text(query)
+        if text is None:
+            continue
+        key = text.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"text": text, "graph": query.graph})
+        if len(out) >= MAX_PROMPTS:
+            break
+    return out
 
 
 def plan_writes(db: Any, aql: str, bind_vars: dict[str, Any]) -> list[str]:

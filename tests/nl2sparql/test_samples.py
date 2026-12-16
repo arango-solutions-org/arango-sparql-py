@@ -86,6 +86,31 @@ def test_classes_without_object_properties_still_yield_questions() -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_llm_prompt_names_classes_and_omits_storage() -> None:
+    ttl = """
+    @prefix : <http://ex.org/> .
+    @prefix owl: <http://www.w3.org/2002/07/owl#> .
+    @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+    @prefix phys: <http://ex.org/phys#> .
+
+    :Person a owl:Class ;
+        phys:mappingStyle "COLLECTION" ;
+        phys:collectionName "persons" .
+    :worksFor a owl:ObjectProperty ;
+        rdfs:domain :Person ;
+        rdfs:range :Person .
+    """.strip()
+    client = ScriptedLLMClient([_resp("Who knows whom?")], latency_ms=0)
+    out = suggest_nl_queries(ttl, use_llm=True, client=client)
+    assert out == ["Who knows whom?"]
+    sent = " ".join(message["content"] for message in client.calls[0])
+    assert "mappingStyle" not in sent
+    assert "collectionName" not in sent
+    assert "persons" not in sent
+    assert "Person" in sent
+    assert "worksFor" in sent
+
+
 def test_llm_path_used_when_client_and_use_llm_true() -> None:
     client = ScriptedLLMClient([_resp("Who works where?\nList all organizations")], latency_ms=0)
     out = suggest_nl_queries(ONTOLOGY_TTL, use_llm=True, client=client)
