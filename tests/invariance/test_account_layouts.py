@@ -154,10 +154,14 @@ def layouts():
 def test_the_projected_business_keys_match(layouts) -> None:
     lpg = _projected(_rows(layouts["lpg"], "lpg", SPARQL))
     pg = _projected(_rows(layouts["pg"], "pg", SPARQL))
-    assert lpg == pg == [
-        ("A-100", "Household", "Ada Lovelace"),
-        ("A-200", "Rainy day", "Ada Lovelace"),
-    ]
+    assert (
+        lpg
+        == pg
+        == [
+            ("A-100", "Household", "Ada Lovelace"),
+            ("A-200", "Rainy day", "Ada Lovelace"),
+        ]
+    )
 
 
 def test_the_store_ids_differ_and_the_widened_keys_do_not(layouts) -> None:
