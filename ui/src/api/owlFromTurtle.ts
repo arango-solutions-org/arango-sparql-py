@@ -21,6 +21,10 @@ const OWL_OBJECT_PROPERTY = "http://www.w3.org/2002/07/owl#ObjectProperty";
 const OWL_DATATYPE_PROPERTY = "http://www.w3.org/2002/07/owl#DatatypeProperty";
 const OWL_ANNOTATION_PROPERTY =
   "http://www.w3.org/2002/07/owl#AnnotationProperty";
+const OWL_HAS_KEY = "http://www.w3.org/2002/07/owl#hasKey";
+const RDF_FIRST = "http://www.w3.org/1999/02/22-rdf-syntax-ns#first";
+const RDF_REST = "http://www.w3.org/1999/02/22-rdf-syntax-ns#rest";
+const RDF_NIL = "http://www.w3.org/1999/02/22-rdf-syntax-ns#nil";
 
 // Property-kind precedence, mirroring the backend: a resource typed as more
 // than one is emitted once, under the first matching kind.
@@ -72,6 +76,10 @@ export function owlSchemaFromTurtle(turtle: string | null | undefined): OwlSchem
   const domains = new Map<string, Set<string>>();
   const ranges = new Map<string, Set<string>>();
   const comments = new Map<string, string>();
+  // `owl:hasKey` points at an RDF list of property IRIs. The list nodes are blank.
+  const listFirst = new Map<string, string>();
+  const listRest = new Map<string, string>();
+  const hasKeyHeads = new Map<string, string[]>();
 
   const addTo = (
     map: Map<string, Set<string>>,
@@ -84,10 +92,19 @@ export function owlSchemaFromTurtle(turtle: string | null | undefined): OwlSchem
   };
 
   for (const q of quads) {
-    if (q.subject.termType !== "NamedNode") continue;
+    if (q.subject.termType !== "NamedNode" && q.subject.termType !== "BlankNode") continue;
     const subj = q.subject.value;
     const pred = q.predicate.value;
     const obj = q.object;
+
+    // The nodes of an `owl:hasKey` list are blank. Nothing else is read off a blank subject.
+    if (q.subject.termType === "BlankNode") {
+      if (pred === RDF_FIRST && obj.termType === "NamedNode") listFirst.set(subj, obj.value);
+      else if (pred === RDF_REST && (obj.termType === "BlankNode" || obj.termType === "NamedNode")) {
+        listRest.set(subj, obj.value);
+      }
+      continue;
+    }
 
     if (pred === RDF_TYPE && obj.termType === "NamedNode") {
       addTo(types, subj, obj.value);
@@ -99,8 +116,41 @@ export function owlSchemaFromTurtle(turtle: string | null | undefined): OwlSchem
       addTo(ranges, subj, obj.value);
     } else if (pred === RDFS_COMMENT && obj.termType === "Literal") {
       if (obj.value && !comments.has(subj)) comments.set(subj, obj.value);
+    } else if (pred === RDF_FIRST && obj.termType === "NamedNode") {
+      listFirst.set(subj, obj.value);
+    } else if (pred === RDF_REST && (obj.termType === "BlankNode" || obj.termType === "NamedNode")) {
+      listRest.set(subj, obj.value);
+    } else if (pred === OWL_HAS_KEY && obj.termType === "BlankNode") {
+      const heads = hasKeyHeads.get(subj) ?? [];
+      heads.push(obj.value);
+      hasKeyHeads.set(subj, heads);
     }
   }
+
+  // One key list per class. Several `owl:hasKey` axioms: the lexicographically smallest
+  // list, so the id does not depend on which axiom the parser emitted first.
+  const keyFieldsOf = (classIri: string): string[] | undefined => {
+    const lists = (hasKeyHeads.get(classIri) ?? [])
+      .map(readKeyList)
+      .filter((list): list is string[] => list !== null && list.length > 0)
+      .sort((a, b) => a.join("\n").localeCompare(b.join("\n")));
+    return lists[0];
+  };
+  const readKeyList = (head: string): string[] | null => {
+    const fields: string[] = [];
+    const seen = new Set<string>();
+    let cur = head;
+    while (cur !== RDF_NIL) {
+      if (seen.has(cur)) return null;
+      seen.add(cur);
+      const item = listFirst.get(cur);
+      const next = listRest.get(cur);
+      if (!item || !next) return null;
+      fields.push(item);
+      cur = next;
+    }
+    return fields;
+  };
 
   const sortedIris = (map: Map<string, Set<string>>, key: string): string[] =>
     Array.from(map.get(key) ?? []).sort();
@@ -121,6 +171,8 @@ export function owlSchemaFromTurtle(turtle: string | null | undefined): OwlSchem
     };
     const comment = comments.get(iri);
     if (comment) cls.comment = comment;
+    const keyFields = keyFieldsOf(iri);
+    if (keyFields) cls.keyFields = keyFields;
     classes.push(cls);
   }
 

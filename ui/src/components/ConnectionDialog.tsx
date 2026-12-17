@@ -341,6 +341,7 @@ export default function ConnectionDialog({
     // bail instead of firing against the new DB with the dead token.
     if (connection.platform) {
       const oldToken = connection.token;
+      dispatch({ type: "SET_ONTOLOGY_TTL", ontologyTtl: "" });
       await doPlatformConnect(newDb);
       if (oldToken) {
         try {
@@ -371,6 +372,7 @@ export default function ConnectionDialog({
     // dispatches CONNECT_START, which nulls the token so the database-keyed
     // effects bail instead of firing against the new DB with the dead token.
     const oldToken = connection.token;
+    dispatch({ type: "SET_ONTOLOGY_TTL", ontologyTtl: "" });
     await doConnect(f);
     if (oldToken) {
       try {

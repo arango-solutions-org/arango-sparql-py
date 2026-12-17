@@ -394,6 +394,8 @@ export interface OwlClass {
   localName: string;
   superClasses: string[];
   comment?: string;
+  /** Property IRIs of an `owl:hasKey` list, in declared order. The conceptual id is minted from these. */
+  keyFields?: string[];
 }
 
 export interface OwlProperty {

@@ -72,12 +72,13 @@ export default function QueryInspector(props: QueryInspectorProps) {
   useEffect(() => localStorage.setItem(LS.height, String(height)), [height]);
   useEffect(() => localStorage.setItem(LS.split, String(ratio)), [ratio]);
 
-  // Drawer height drag (handle on the top edge) + split drag (the
-  // divider between the two panes).
+  // Drawer height drag (the handle is the bottom edge) and the split
+  // between the two panes.
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
       if (!heightDrag.current) return;
-      const dy = heightDrag.current.startY - e.clientY;
+      // The handle is the bottom edge, so dragging down grows the inspector.
+      const dy = e.clientY - heightDrag.current.startY;
       setHeight(clamp(heightDrag.current.startH + dy, MIN_HEIGHT, MAX_HEIGHT));
     };
     const onUp = () => {
@@ -129,17 +130,6 @@ export default function QueryInspector(props: QueryInspectorProps) {
       className="flex flex-col border-t border-gray-800 bg-gray-950 shrink-0"
       style={{ height }}
     >
-      {/* Top resize handle */}
-      <div
-        className="h-1.5 cursor-row-resize hover:bg-indigo-500/30 active:bg-indigo-500/40 transition-colors"
-        onMouseDown={(e) => {
-          e.preventDefault();
-          heightDrag.current = { startY: e.clientY, startH: height };
-          document.body.style.cursor = "row-resize";
-          document.body.style.userSelect = "none";
-        }}
-      />
-
       {/* Action toolbar */}
       <div className="flex items-center gap-2 px-3 py-1.5 bg-gray-900/50 border-b border-gray-800">
         <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-400 mr-1">
@@ -229,14 +219,26 @@ export default function QueryInspector(props: QueryInspectorProps) {
 
         {bothOpen && (
           <div
-            className="w-1.5 shrink-0 cursor-col-resize bg-gray-800 hover:bg-indigo-500/30 active:bg-indigo-500/40 transition-colors"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize SPARQL and AQL"
+            title="Drag to resize"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+              e.preventDefault();
+              setRatio((r) => clamp(r + (e.key === "ArrowRight" ? 0.04 : -0.04), MIN_RATIO, MAX_RATIO));
+            }}
+            className="group relative w-2 shrink-0 cursor-col-resize bg-gray-800 hover:bg-indigo-500/40 focus:outline-none focus:bg-indigo-500/40"
             onMouseDown={(e) => {
               e.preventDefault();
               splitDrag.current = true;
               document.body.style.cursor = "col-resize";
               document.body.style.userSelect = "none";
             }}
-          />
+          >
+            <span className="pointer-events-none absolute left-1/2 top-1/2 h-8 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-gray-500 group-hover:bg-indigo-300" />
+          </div>
         )}
 
         {aqlOpen && (
@@ -244,6 +246,29 @@ export default function QueryInspector(props: QueryInspectorProps) {
             {props.aqlPane}
           </div>
         )}
+      </div>
+
+      {/* The edge between the inspector and the results. */}
+      <div
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Resize inspector"
+        title="Drag to resize"
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+          e.preventDefault();
+          setHeight((h) => clamp(h + (e.key === "ArrowDown" ? 24 : -24), MIN_HEIGHT, MAX_HEIGHT));
+        }}
+        className="group relative h-2 shrink-0 cursor-row-resize border-t border-gray-700 hover:bg-indigo-500/30 focus:outline-none focus:bg-indigo-500/40"
+        onMouseDown={(e) => {
+          e.preventDefault();
+          heightDrag.current = { startY: e.clientY, startH: height };
+          document.body.style.cursor = "row-resize";
+          document.body.style.userSelect = "none";
+        }}
+      >
+        <span className="pointer-events-none absolute left-1/2 top-1/2 h-1 w-10 -translate-x-1/2 -translate-y-1/2 rounded-full bg-gray-500 group-hover:bg-indigo-300" />
       </div>
     </div>
   );
