@@ -290,7 +290,8 @@ function canonicalIdentity(node: GraphNode, ontology: OntologyModel): { id: stri
     attributes[key] = value;
   }
   const minted = mintConceptualId(chosen.root, chosen.keys, attributes);
-  return minted.identityKind === "canonical" ? minted : null;
+  if (minted.identityKind !== "canonical") return null;
+  return { id: minted.id, identityKind: "canonical" };
 }
 
 function combineValues(left: unknown, right: unknown): unknown {
