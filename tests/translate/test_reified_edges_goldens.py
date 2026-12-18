@@ -87,7 +87,7 @@ def test_an_exit_with_a_known_object_walks_its_relationship_backwards() -> None:
     # knows edges INBOUND (edge and source in one step), instead of reading
     # every person forwards and comparing each friend.
     assert _aql("SELECT ?p ?f WHERE { VALUES ?f { :bob } ?p :knows ?k . ?k :hasPerson ?f }") == (
-        "WITH @@c3_Comment, @@c1_Person, @@c4_Post\n"
+        "WITH @@c1_Person\n"
         "FOR row1 IN @_p1_values\n"
         "FOR doc2 IN @@c1_Person\n"
         "FILTER (row1.f != null && (doc2._uri == row1.f || (doc2._uri == null && doc2._id == row1.f)))\n"

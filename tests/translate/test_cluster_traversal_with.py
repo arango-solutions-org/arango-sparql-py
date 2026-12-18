@@ -1,12 +1,16 @@
-"""A query that walks an edge names, in one leading ``WITH``, every vertex
-collection the walk may reach.
+"""A query that walks an edge names, in one leading ``WITH``, the vertex
+collections the walk may reach, and no others.
 
 An ArangoDB cluster refuses a traversal whose reachable vertex collections
 the query does not declare (ERR 1521, "collection not known to traversal"); a
 single server accepts the same AQL, so the gap showed only on a cluster. A
 ``WITH`` is legal only as the first clause of the whole query (ERR 1501
 inside a subquery, #231), so a walk inside an OPTIONAL hands its collections
-to the root query rather than writing its own.
+to the root query rather than writing its own, and an ASK writes it before
+its ``RETURN LENGTH(...)`` wrapper. Every collection a ``WITH`` names must
+exist (ERR 1203), so a walk names only the end it walks to, as the mapping's
+``rdfs:domain`` / ``rdfs:range`` place it, and every mapped collection only
+when that end is left open.
 """
 
 from __future__ import annotations
@@ -41,9 +45,9 @@ def _with_names(result) -> set[str]:
     return {result.bind_vars[ref.strip()[1:]] for ref in first[len("WITH ") :].split(",")}
 
 
-def test_a_walk_names_every_vertex_collection_first() -> None:
-    # The far end (Company) is never scanned: only the WITH tells a cluster
-    # the walk may reach it.
+def test_a_walk_to_an_open_end_names_every_vertex_collection_first() -> None:
+    # worksAt declares no range. The far end (Company) is never scanned: only
+    # the WITH tells a cluster the walk may reach it.
     result = _translate("SELECT ?p ?c WHERE { ?p a :Person ; :worksAt ?c }")
     assert _with_names(result) == {"Person", "Company"}
     assert "OUTBOUND" in result.aql
@@ -103,3 +107,50 @@ def test_the_resolver_lists_the_mapped_document_collections() -> None:
 def test_an_invalid_vertex_collection_name_is_refused(bad) -> None:
     with pytest.raises(ValueError, match="invalid vertex collection name"):
         AqlQueryBuilder().declare_traversal_vertices(["Person", bad])
+
+
+_DECLARED = """
+@prefix : <http://ex.org/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix phys: <https://arango.solutions/phys#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+:Person a owl:Class ; phys:collectionName "Person" .
+:Post a owl:Class ; phys:collectionName "Post" .
+:Comment a owl:Class ; phys:collectionName "Comment" .
+:Company a owl:Class ; phys:collectionName "Company" .
+:likes a owl:ObjectProperty ; phys:edgeCollectionName "likes" ; rdfs:domain :Person ;
+    rdfs:range :Post , :Comment .
+"""
+
+
+def _declared(sparql: str):
+    return translate("PREFIX : <http://ex.org/>\n" + sparql, resolver=SchemaResolver.from_turtle(_DECLARED))
+
+
+def test_a_walk_names_only_the_end_it_walks_to() -> None:
+    # Company is mapped but no walk reaches it; a WITH naming it fails with
+    # ERR 1203 wherever it was never created.
+    assert _with_names(_declared("SELECT ?p ?m WHERE { ?p a :Person ; :likes ?m }")) == {"Comment", "Post"}
+    assert _with_names(_declared("SELECT ?p WHERE { ?m a :Post . ?p :likes ?m }")) == {"Person"}
+
+
+def test_the_resolver_maps_each_edge_collection_to_its_ends() -> None:
+    reach = SchemaResolver.from_turtle(_DECLARED).traversal_reach()
+    assert reach == {"likes": (("Person",), ("Comment", "Post"))}
+    assert SchemaResolver.from_turtle(_TTL).traversal_reach()["worksAt"] == (None, None)
+
+
+def test_an_ask_writes_its_with_before_the_wrapper() -> None:
+    # Inside RETURN LENGTH(...) a WITH is a syntax error (ERR 1501).
+    result = _declared("ASK { :alice :likes ?m }")
+    assert _with_names(result) == {"Comment", "Post"}
+    assert result.aql.split("\n", 1)[1].startswith("RETURN LENGTH(")
+    assert result.aql.count("WITH ") == 1
+
+
+def test_a_shard_family_ask_names_its_family_before_the_wrapper() -> None:
+    # #231 lists ASK { :p2 :name ?n } among the ERR 1501 shapes.
+    result = translate("PREFIX : <http://ex.org/>\nASK { ?s a :Person ; :name ?n }", resolver=_SHARDED)
+    assert _with_names(result) == {"Person_us", "Person_eu"}
+    assert result.aql.split("\n", 1)[1].startswith("RETURN LENGTH(")

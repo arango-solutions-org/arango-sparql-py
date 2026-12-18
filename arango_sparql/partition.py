@@ -149,7 +149,7 @@ def translate_partition(
     key_vars = [k.lstrip("?") for k in canonical_keys]
     builder = AqlQueryBuilder()
     # A traversal on a cluster must name what it may reach (ERR 1521).
-    builder.declare_traversal_vertices(resolver.vertex_collections())
+    builder.declare_traversal_vertices(resolver.vertex_collections(), resolver.traversal_reach())
     with resolver.collecting_warnings() as resolver_warnings:  # this translation's only (#157)
         visitor = AlgebraVisitor(
             builder=builder,

@@ -119,7 +119,7 @@ def translate(
     term_plan = check_term_joins(parsed.algebra, resolver.ontology)
     builder = AqlQueryBuilder(seed_params=params or {})
     # A traversal on a cluster must name what it may reach (ERR 1521).
-    builder.declare_traversal_vertices(resolver.vertex_collections())
+    builder.declare_traversal_vertices(resolver.vertex_collections(), resolver.traversal_reach())
     # This translation's advisories only, even on a resolver reused across
     # translations (#157).
     with resolver.collecting_warnings() as resolver_warnings:
