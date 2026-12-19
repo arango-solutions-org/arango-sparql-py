@@ -30,6 +30,7 @@ def _aql(body: str) -> str:
 
 def test_the_node_binds_the_edge_and_the_exit_its_far_vertex() -> None:
     assert _aql("SELECT ?f ?d WHERE { :alice :knows ?k . ?k :hasPerson ?f ; :creationDate ?d }") == (
+        "WITH @@c3_Comment, @@c1_Person, @@c4_Post\n"
         "FOR doc1 IN @@c1_Person\n"
         "FILTER (doc1._uri == @_p1_uri || (doc1._uri == null && doc1._id == @_p1_uri))\n"
         "FOR v2, e3 IN OUTBOUND doc1 @@c2_knows\n"
@@ -42,6 +43,7 @@ def test_the_node_binds_the_edge_and_the_exit_its_far_vertex() -> None:
 def test_an_exit_range_keeps_only_vertices_of_that_class() -> None:
     # likes reaches a Post or a Comment; hasPost keeps the Posts.
     assert _aql("SELECT ?m WHERE { ?p :likes ?lk . ?lk :hasPost ?m }") == (
+        "WITH @@c3_Comment, @@c1_Person, @@c4_Post\n"
         "FOR doc1 IN @@c1_Person\n"
         "FOR v2, e3 IN OUTBOUND doc1 @@c2_likes\n"
         "FILTER IS_SAME_COLLECTION(@_p1_coll, v2)\n"
@@ -85,6 +87,7 @@ def test_an_exit_with_a_known_object_walks_its_relationship_backwards() -> None:
     # knows edges INBOUND (edge and source in one step), instead of reading
     # every person forwards and comparing each friend.
     assert _aql("SELECT ?p ?f WHERE { VALUES ?f { :bob } ?p :knows ?k . ?k :hasPerson ?f }") == (
+        "WITH @@c1_Person\n"
         "FOR row1 IN @_p1_values\n"
         "FOR doc2 IN @@c1_Person\n"
         "FILTER (row1.f != null && (doc2._uri == row1.f || (doc2._uri == null && doc2._id == row1.f)))\n"

@@ -65,6 +65,15 @@ _PHYS_NAMESPACES = (
 )
 _LOCAL_NAME_RE = re.compile(r"[#/]([^#/]+)$")
 
+#: An edge collection's ``(domain, range)`` document collections; ``None``
+#: for an end the mapping leaves open (:meth:`SchemaResolver.traversal_reach`).
+EdgeReach = tuple[tuple[str, ...] | None, tuple[str, ...] | None]
+
+
+def _merge_end(a: tuple[str, ...] | None, b: tuple[str, ...] | None) -> tuple[str, ...] | None:
+    return None if a is None or b is None else tuple(sorted({*a, *b}))
+
+
 #: ``phys:mappingStyle`` values a class may carry (PRD §6.1). ``LABELS`` is
 #: arango-schema-analyzer's label-array style and ``MULTI_LABEL`` / ``UNION``
 #: are arango-query-core's supertype styles; any other value is refused
@@ -450,6 +459,8 @@ class SchemaResolver(AdvisoryLog):
     """Cached result of :meth:`structural_fields`."""
     _store_sources: tuple[tuple[str, ...], tuple[ResolvedClass, ...]] | None = field(default=None)
     """Cached class survey behind :meth:`store_sources`."""
+    _traversal_reach: dict[str, EdgeReach] | None = field(default=None)
+    """Cached result of :meth:`traversal_reach`."""
     _nested_properties: tuple[str, ...] | None = field(default=None)
     """Lazily-built IRIs of datatype properties stored in a nested object."""
     _multi_valued_attributes: tuple[str, ...] | None = field(default=None)
@@ -1245,6 +1256,74 @@ class SchemaResolver(AdvisoryLog):
         if not self.strict_subject_resolution and (collections or not tables):
             return tuple(sorted({*collections, self.default_collection})), tables
         return collections, tables
+
+    def vertex_collections(self) -> tuple[str, ...]:
+        """Every document collection a class of the mapping is placed in (a
+        sharded class's whole family), for the leading ``WITH`` a traversal
+        needs on a cluster (ERR 1521). Unlike :meth:`store_sources`, it leaves
+        out the default collection, which a cluster refuses in ``WITH`` when
+        it does not exist (ERR 1203). Uses the same cached class survey."""
+        if self._store_sources is None:
+            self._store_sources = self._class_sources()
+        return self._store_sources[0]
+
+    def traversal_reach(self) -> dict[str, EdgeReach]:
+        """Per edge collection, the document collections its edges' ends are
+        stored in: ``(domain, range)``, each the union over every object
+        property stored in that edge collection, or ``None`` when one of
+        those properties does not declare that end or names a class with no
+        document collection of its own.
+
+        A walk names in its leading ``WITH`` only the collections it may
+        reach (the range going ``OUTBOUND``, the domain going ``INBOUND``),
+        so a class the mapping declares but never stored is not named: any
+        collection in ``WITH`` must exist (ERR 1203). ``None`` sends the walk
+        back to :meth:`vertex_collections`. Resolved quietly, as
+        :meth:`store_sources` surveys the classes.
+        """
+        if self._traversal_reach is None:
+            with self._quietly():
+                self._traversal_reach = self._edge_reach()
+        return self._traversal_reach
+
+    def _edge_reach(self) -> dict[str, EdgeReach]:
+        reach: dict[str, EdgeReach] = {}
+        for prop_iri in sorted(self.ontology.subjects(RDF.type, OWL.ObjectProperty), key=str):
+            if not isinstance(prop_iri, URIRef):
+                continue
+            try:
+                prop = self.resolve_property(prop_iri)
+            except SchemaResolutionError:
+                continue
+            if not prop.edge_collection:
+                continue
+            ends = (
+                self._end_collections(self.class_list(prop_iri, RDFS.domain)),
+                self._end_collections(self.class_list(prop_iri, RDFS.range)),
+            )
+            seen = reach.get(prop.edge_collection)
+            if seen is not None:
+                ends = (_merge_end(seen[0], ends[0]), _merge_end(seen[1], ends[1]))
+            reach[prop.edge_collection] = ends
+        return reach
+
+    def _end_collections(self, class_iris: tuple[str, ...]) -> tuple[str, ...] | None:
+        if not class_iris:
+            return None
+        out: set[str] = set()
+        for iri in class_iris:
+            if not self.declares_class(iri) or self.is_reified_entry(iri):
+                return None
+            try:
+                resolved = self.resolve_class(iri)
+                members = self.supertype_members(iri) if resolved.style == "UNION" else (resolved,)
+            except SchemaResolutionError:
+                return None
+            for member in members:
+                if member.style == "RPT" or not member.collection:
+                    return None
+                out.update(member.shard_family or (member.collection,))
+        return tuple(sorted(out))
 
     def described_sources(self) -> tuple[tuple[str, ...], tuple[ResolvedClass, ...]]:
         """Deprecated alias of :meth:`store_sources` (shipped in 0.8.1 for
