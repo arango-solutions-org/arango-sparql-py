@@ -34,6 +34,8 @@ from tests.helpers.fake_arango import FakeDb
 from tests.helpers.log_capture import captured_service_logs, emit_access_line
 from tests.test_service_nl_routes import ONTOLOGY_TTL, _llm, _wrap
 
+pytestmark = pytest.mark.security
+
 #: Planted content. Each is distinctive enough that finding it in a log line can
 #: only mean the content itself was logged.
 QUERY_MARKER = "qmk7Hq2Zp"  # SPARQL literals and AQL text

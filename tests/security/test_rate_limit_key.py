@@ -25,6 +25,8 @@ from arango_sparql.service.security import _Session
 from tests.helpers.fake_arango import FakeDb
 from tests.test_service_nl_routes import GOOD_SPARQL, ONTOLOGY_TTL, _llm, _wrap
 
+pytestmark = pytest.mark.security
+
 _VALIDATE = {"sparql": "ASK { ?s ?p ?o }"}
 _ALICE = "rate-key-session-alice"
 _BOB = "rate-key-session-bob"
