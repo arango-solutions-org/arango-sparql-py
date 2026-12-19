@@ -2158,6 +2158,13 @@ header yet. Asserted by `tests/security/test_rate_limit_key.py`.
   host strings).
 - Deliberately does **not** perform DNS resolution (DNS rebinding /
   blocking-IO probe risk).
+- Recognises every spelling of an address that reaches it without DNS: the
+  resolver reads decimal (`2852039166`), hex (`0xA9FEA9FE`), octal and short
+  (`169.254.43518`) IPv4 forms, so the guard reads them the same way
+  (`inet_aton`, which parses and never resolves); an IPv4-mapped IPv6 address
+  (`[::ffff:169.254.169.254]`) is checked as its IPv4 address; a final dot
+  (`metadata.google.internal.`) is dropped before matching. Asserted by
+  `tests/security/test_ssrf_guard.py`.
 
 ### 8.5 Error redaction
 
@@ -2204,7 +2211,7 @@ deferred / accepted (with rationale).
 | T8 | BGP-DoS via cross-product blowup | **D** | 1 | Crafted SPARQL with unbound joins forces large AQL nested loops | `EXECUTE_RESULT_TRUNCATE_ROWS` cap; `SPARQL_PROTOCOL_TIMEOUT_SECONDS` hard timeout; rate limits per §8.3 |
 | T9 | NL prompt-injection escalating to harmful AQL | **E** | 4 | User natural-language input contains "ignore previous… DROP …" steering the LLM | NL pipeline emits **SPARQL** (not AQL); SPARQL is then parsed and translated through the same algebra walker as user-typed SPARQL — there is no path from prompt → AQL bypassing the parser. SPARQL Update is rejected on `/nl-translate` (read-only). |
 | T10 | NL repair-loop blowup | **D** | 4 | Adversarial input keeps failing repair, exhausting LLM budget | Per-request `max_repairs` (default 2, at most 5: no request makes more than 6 LLM calls, §7.3), lowered for every request by the operator's `NL2SPARQL_MAX_REPAIRS_CAP` (Appendix A.6); `LLM_HOURLY_BUDGET_USD` alert (§9.7); per-session NL rate limit (§8.3) |
-| T11 | SSRF via `/connect` to cloud metadata | **E** | 1, 2 | Untrusted client `/connect`-s to `http://169.254.169.254/…` | §8.4 SSRF guard — literal cloud-metadata hosts always rejected; in `PUBLIC_MODE` private IPs also rejected; **no** DNS resolution is performed |
+| T11 | SSRF via `/connect` to cloud metadata | **E** | 1, 2 | Untrusted client `/connect`-s to `http://169.254.169.254/…` | §8.4 SSRF guard — literal cloud-metadata hosts always rejected, in any spelling the resolver reads without DNS; in `PUBLIC_MODE` private IPs also rejected; **no** DNS resolution is performed (`tests/security/test_ssrf_guard.py`) |
 | T12 | Tenant-isolation bypass | **E** | 1, 2 | Client crafts SPARQL whose translated AQL reaches another tenant's collections | Tenant-scope filter (§6.5) is **emitted by the translator**, not by user input — there is no SPARQL path that suppresses it; integration test `tests/security/test_tenant_isolation.py` asserts cross-tenant reads return zero rows |
 | T13 | SQL/AQL injection via parameter binding | **E** | 1, 2 | User supplies a value that escapes the `@bind` and lands as raw AQL | All bindings flow through `AqlQueryBuilder.bind(...)` which uses python-arango's parameterised execution; collection names are resolved via `SchemaResolver`, never interpolated from user input. Property-based test `tests/security/test_no_aql_injection.py` |
 | T14 | Metrics exposure leaking PII | **I** | 5 | Tenant labels in Prometheus reveal tenant existence to anyone scraping | `METRICS_LABEL_TENANT=false` by default (§9.5); metrics port (`:9090`) is in-cluster only; `arango_sparql_build_info` is the only label-rich gauge |
