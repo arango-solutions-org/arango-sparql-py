@@ -25,6 +25,8 @@ from fastapi.testclient import TestClient
 import arango_sparql.service as svc
 from arango_sparql.service import app, security
 
+pytestmark = pytest.mark.security
+
 
 class _RecordingClient:
     """``ArangoClient(hosts=…)``: records the host, then fails the login, so a
