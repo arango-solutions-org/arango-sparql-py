@@ -28,13 +28,17 @@ if __name__ == "__main__":
     # loggers through the service's handler (stdout, the configured format;
     # PRD §9.5). uvicorn's default config would put its own formatter back;
     # with none it only sets the levels.
+    #
+    # No ``forwarded_allow_ips``: uvicorn reads ``FORWARDED_ALLOW_IPS``
+    # (default ``127.0.0.1``), so ``X-Forwarded-For`` is believed only from a
+    # proxy the operator names. Trusting every peer let any client choose the
+    # address its rate limit counts against (PRD §8.3).
     uvicorn.run(
         "arango_sparql.service:app",
         host=host,
         port=port,
         reload=False,
         proxy_headers=True,
-        forwarded_allow_ips="*",
         log_config=None,
         log_level="info",
     )

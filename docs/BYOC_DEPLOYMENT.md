@@ -129,6 +129,13 @@ Beyond the `ARANGO_*` connection vars above: `ARANGO_SPARQL_PUBLIC_MODE`,
 and `ARANGO_SPARQL_UI_DIR` (set automatically by `entrypoint` to the bundled
 `ui/dist`; the service serves the SPA only when this points at a real bundle).
 
+**Behind the gateway, set `FORWARDED_ALLOW_IPS`** to the gateway's address or
+CIDR (comma-separated for several). uvicorn believes `X-Forwarded-For` only
+from the peers it names (default `127.0.0.1`). Unset, every request without a
+session counts against the gateway's address, so those callers share one rate
+limit (PRD §8.3). Don't set it to `*`: then any client can choose the address
+it is counted against.
+
 **Logging.** The packager bakes `ARANGO_SPARQL_LOG_JSON=1` into every bundle,
 so a deployed service writes one JSON object per log line (PRD §9.5 requires
 JSON in production). The service itself defaults to `key=value` lines for
