@@ -8,13 +8,24 @@ startup (``app.py``), so every launcher (``main.py``, ``arango-sparql-py serve``
 the BYOC ``entrypoint``) gets it, and a test client that never starts the app
 does not.
 
-This module holds the request-level metrics, which :class:`MetricsMiddleware`
-records for every HTTP request:
+:class:`MetricsMiddleware` records every HTTP request:
 
 * ``<ns>_requests_total{route, status_code[, tenant]}``
 * ``<ns>_request_duration_seconds{route, status_code}`` (histogram)
-* ``<ns>_active_sessions`` (gauge, read at scrape time)
-* ``<ns>_build_info{version, git_sha, python_version}`` (always 1)
+* ``<ns>_errors_total{code, route}``: every response with status 400 or more,
+  by the stable ``code`` its JSON body carries (``detail.code``, or ``code``
+  in the SPARQL Protocol's flat body); ``HTTP_<status>`` when it has none.
+  Only error bodies are read, and at most :data:`MAX_ERROR_BODY_BYTES` of one.
+
+and the NL routes record each LLM call (``routes/nl.py``):
+
+* ``<ns>_llm_calls_total{provider, model, outcome}``: ``ok`` for a first
+  call, ``repair`` for a repair call, ``fail`` for one that raised
+* ``<ns>_llm_cost_usd_total{provider, model}``: the estimated cost; an
+  unpriced model adds 0 (``nl2sparql/cost.py``)
+
+besides ``<ns>_active_sessions`` (gauge, read at scrape time) and
+``<ns>_build_info{version, git_sha, python_version}`` (always 1).
 
 ``route`` is the matched route template (``/mapping/{name}``), never the raw
 path, so a client cannot mint a series per URL: a request no route matched is
@@ -26,6 +37,7 @@ values are labelled; the rest count as ``other``. No metric carries a session.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import platform
@@ -56,6 +68,13 @@ OTHER_TENANT = "other"
 #: The label value for a request no route matched, and for the bundled UI.
 UNMATCHED_ROUTE = "unmatched"
 UI_ROUTE = "ui"
+
+#: The most bytes of one error response read for its ``code``. Error bodies are
+#: small; a larger one is counted as ``HTTP_<status>``.
+MAX_ERROR_BODY_BYTES = 64 * 1024
+#: A stable error code. Anything else a body calls a code counts as ``other``.
+_ERROR_CODE = re.compile(r"^E_[A-Z0-9_]{1,64}$")
+OTHER_CODE = "other"
 
 _PROMETHEUS_NAME = re.compile(r"^[a-zA-Z_:][a-zA-Z0-9_:]*$")
 _TRUE = ("1", "true", "yes", "on")
@@ -166,6 +185,27 @@ class ServiceMetrics:
         )
         # Nothing in a deployed image records its commit yet (PRD §9.5).
         self.build_info.labels(__version__, "unknown", platform.python_version()).set(1)
+        self.errors = Counter(
+            "errors_total",
+            "Error responses (status 400 or more), by error code and route template.",
+            ["code", "route"],
+            namespace=namespace,
+            registry=self.registry,
+        )
+        self.llm_calls = Counter(
+            "llm_calls_total",
+            "LLM calls made for NL routes, by provider, model and outcome (ok, repair, fail).",
+            ["provider", "model", "outcome"],
+            namespace=namespace,
+            registry=self.registry,
+        )
+        self.llm_cost = Counter(
+            "llm_cost_usd_total",
+            "Estimated LLM spend in US dollars; an unpriced model adds 0.",
+            ["provider", "model"],
+            namespace=namespace,
+            registry=self.registry,
+        )
 
     def tenant_value(self, tenant: str | None) -> str:
         """The ``tenant`` label for *tenant*: ``""`` for none, ``other`` past the ceiling."""
@@ -186,6 +226,21 @@ class ServiceMetrics:
         else:
             self.requests.labels(route, status).inc()
         self.duration.labels(route, status).observe(seconds)
+
+    def observe_error(self, *, route: str, code: str) -> None:
+        self.errors.labels(code, route).inc()
+
+    def observe_llm_call(
+        self, *, provider: str | None, model: str | None, outcome: str, cost_usd: float
+    ) -> None:
+        """One LLM call. *provider* and *model* come from server configuration, never a request."""
+        provider, model = provider or "unknown", model or "unknown"
+        self.llm_calls.labels(provider, model, outcome).inc()
+        if cost_usd > 0:
+            self.llm_cost.labels(provider, model).inc(cost_usd)
+        else:
+            # Keep the series present, so a rate over it reads 0 rather than nothing.
+            self.llm_cost.labels(provider, model)
 
 
 def _count_sessions() -> int:
@@ -240,22 +295,56 @@ class MetricsMiddleware:
         metrics = self.metrics or METRICS
         status = 500
         started = time.perf_counter()
+        error_body: bytearray | None = None
 
         async def _send(message: dict[str, Any]) -> None:
-            nonlocal status
+            nonlocal status, error_body
             if message["type"] == "http.response.start":
                 status = int(message["status"])
+                if status >= 400 and _is_json(message.get("headers", [])):
+                    error_body = bytearray()
+            elif message["type"] == "http.response.body" and error_body is not None:
+                chunk = message.get("body", b"")
+                if len(error_body) + len(chunk) <= MAX_ERROR_BODY_BYTES:
+                    error_body.extend(chunk)
+                else:
+                    error_body = None
             await send(message)
 
         try:
             await self.app(scope, receive, _send)
         finally:
+            route = route_label(scope)
             metrics.observe(
-                route=route_label(scope),
+                route=route,
                 status_code=status,
                 seconds=time.perf_counter() - started,
                 tenant=_tenant(scope) if metrics.tenant_label else None,
             )
+            if status >= 400:
+                metrics.observe_error(route=route, code=error_code(status, error_body))
+
+
+def _is_json(headers: list[tuple[bytes, bytes]]) -> bool:
+    return any(name.lower() == b"content-type" and b"json" in value.lower() for name, value in headers)
+
+
+def error_code(status: int, body: bytes | bytearray | None) -> str:
+    """The stable code an error *body* carries, ``HTTP_<status>`` when none, ``other`` when malformed."""
+    fallback = f"HTTP_{status}"
+    if not body:
+        return fallback
+    try:
+        payload = json.loads(bytes(body))
+    except (ValueError, UnicodeDecodeError):
+        return fallback
+    if not isinstance(payload, dict):
+        return fallback
+    detail = payload.get("detail")
+    code = detail.get("code") if isinstance(detail, dict) else payload.get("code")
+    if code is None:
+        return fallback
+    return code if isinstance(code, str) and _ERROR_CODE.match(code) else OTHER_CODE
 
 
 def _tenant(scope: dict[str, Any]) -> str | None:

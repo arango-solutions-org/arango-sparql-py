@@ -588,3 +588,97 @@ def test_nl_execute_answers_504_when_arango_kills_the_query(
     )
     assert resp.status_code == 504, resp.text
     assert resp.json()["detail"]["code"] == "E_TIMEOUT"
+
+
+# ---------------------------------------------------------------------------
+# LLM metrics (PRD §9.5: llm_calls_total, llm_cost_usd_total)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def fresh_metrics(monkeypatch: pytest.MonkeyPatch):
+    from arango_sparql.service import metrics
+
+    fresh = metrics.ServiceMetrics(namespace="arango_sparql", tenant_label=False)
+    monkeypatch.setattr(metrics, "METRICS", fresh)
+    return fresh
+
+
+def _llm_calls(m: Any, outcome: str) -> float | None:
+    return m.registry.get_sample_value(
+        "arango_sparql_llm_calls_total", {"provider": "openai", "model": "gpt-4o-mini", "outcome": outcome}
+    )
+
+
+def _llm_cost(m: Any) -> float | None:
+    return m.registry.get_sample_value(
+        "arango_sparql_llm_cost_usd_total", {"provider": "openai", "model": "gpt-4o-mini"}
+    )
+
+
+def test_nl_translate_counts_its_llm_call_and_cost(client: TestClient, override_llm, fresh_metrics) -> None:
+    override_llm([_llm(_wrap(GOOD_SPARQL))])
+    resp = client.post("/nl-translate", json={"nl": "find people with names", "ontology_ttl": ONTOLOGY_TTL})
+    assert resp.status_code == 200, resp.text
+    assert _llm_calls(fresh_metrics, "ok") == 1.0
+    # gpt-4o-mini: 100 prompt tokens at $0.00015/1k + 50 completion tokens at $0.0006/1k.
+    assert _llm_cost(fresh_metrics) == pytest.approx(0.000045)
+
+
+def test_a_repair_call_counts_as_repair(client: TestClient, override_llm, fresh_metrics) -> None:
+    override_llm([_llm(_wrap(BAD_SPARQL)), _llm(_wrap(GOOD_SPARQL))])
+    resp = client.post(
+        "/nl-translate", json={"nl": "find people with names", "ontology_ttl": ONTOLOGY_TTL, "max_repairs": 1}
+    )
+    assert resp.status_code == 200, resp.text
+    assert _llm_calls(fresh_metrics, "ok") == 1.0
+    assert _llm_calls(fresh_metrics, "repair") == 1.0
+    assert _llm_cost(fresh_metrics) == pytest.approx(2 * 0.000045)
+
+
+def test_a_failed_translation_still_counts_its_calls(client: TestClient, override_llm, fresh_metrics) -> None:
+    override_llm([_llm(_wrap(BAD_SPARQL)), _llm(_wrap(BAD_SPARQL))])
+    resp = client.post(
+        "/nl-translate", json={"nl": "find people with names", "ontology_ttl": ONTOLOGY_TTL, "max_repairs": 1}
+    )
+    assert resp.status_code == 422, resp.text
+    assert _llm_calls(fresh_metrics, "ok") == 1.0
+    assert _llm_calls(fresh_metrics, "repair") == 1.0
+
+
+def test_an_llm_call_that_raises_counts_as_fail(client: TestClient, override_llm, fresh_metrics) -> None:
+    override_llm([RuntimeError("provider unavailable")])
+    resp = client.post(
+        "/nl-translate", json={"nl": "find people with names", "ontology_ttl": ONTOLOGY_TTL, "max_repairs": 0}
+    )
+    assert resp.status_code >= 400, resp.text
+    assert _llm_calls(fresh_metrics, "fail") == 1.0
+
+
+def test_nl_execute_counts_its_llm_cost_even_when_the_aql_times_out(
+    client: TestClient,
+    override_llm,
+    fake_client_factory: type[_FakeArangoClient],
+    fresh_metrics,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.test_service_sparql_routes import _make_aql_execute_error
+
+    killed = _make_aql_execute_error(1500, 410, "AQL: query killed (while executing)")
+
+    def _killed(
+        self: _FakeAql, aql: str, bind_vars: dict[str, Any] | None = None, **kwargs: Any
+    ) -> _FakeCursor:
+        raise killed
+
+    monkeypatch.setattr(_FakeAql, "execute", _killed)
+    override_llm([_llm(_wrap(GOOD_SPARQL))])
+    token = _connect_session(client)
+    resp = client.post(
+        "/nl-execute",
+        json={"nl": "find people with names", "ontology_ttl": ONTOLOGY_TTL},
+        headers={"X-Arango-Session": token},
+    )
+    assert resp.status_code == 504, resp.text
+    assert _llm_calls(fresh_metrics, "ok") == 1.0
+    assert _llm_cost(fresh_metrics) == pytest.approx(0.000045)

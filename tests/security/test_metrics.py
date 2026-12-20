@@ -103,7 +103,15 @@ def test_metrics_namespace(monkeypatch: pytest.MonkeyPatch, raw: str, expected: 
 
 def test_the_namespace_prefixes_every_metric() -> None:
     names = {family.name for family in ServiceMetrics(namespace="svc", tenant_label=False).registry.collect()}
-    assert names == {"svc_requests", "svc_request_duration_seconds", "svc_active_sessions", "svc_build_info"}
+    assert names == {
+        "svc_requests",
+        "svc_request_duration_seconds",
+        "svc_active_sessions",
+        "svc_build_info",
+        "svc_errors",
+        "svc_llm_calls",
+        "svc_llm_cost_usd",
+    }
 
 
 # ---------------------------------------------------------------------------
