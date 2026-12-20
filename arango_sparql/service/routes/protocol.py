@@ -82,6 +82,7 @@ from ...translate.parser import parse_sparql
 from ...translate.resolver import SchemaResolver
 from .. import control_plane
 from ..app import _PUBLIC_MODE, app
+from ..execution import execute_capped, materialise, query_timeout_seconds
 from ..models import _MAX_RESULT_DOCS
 from ..observability import log_endpoint_timing
 from ..protocol.negotiate import (
@@ -142,23 +143,6 @@ def _max_body_bytes() -> int:
         return max(1, int(raw))
     except ValueError:
         return _DEFAULT_MAX_BODY_BYTES
-
-
-# Hard query-runtime cap (server-side). The python-arango driver
-# accepts ``max_runtime`` on ``aql.execute``; ArangoDB returns the
-# query-killed error code 1500 if it fires.
-_DEFAULT_QUERY_TIMEOUT_S = 30.0
-
-
-def _query_timeout_seconds() -> float:
-    raw = os.getenv("SPARQL_PROTOCOL_TIMEOUT_SECONDS", "")
-    if not raw.strip():
-        return _DEFAULT_QUERY_TIMEOUT_S
-    try:
-        v = float(raw)
-        return v if v > 0 else _DEFAULT_QUERY_TIMEOUT_S
-    except ValueError:
-        return _DEFAULT_QUERY_TIMEOUT_S
 
 
 # ---------------------------------------------------------------------------
@@ -665,28 +649,6 @@ def _add_observability_headers(
         response.headers["Warning"] = f'299 - "W_RESULT_TRUNCATED row cap {_MAX_RESULT_DOCS} reached"'
 
 
-def _materialise(cursor: Any, cap: int) -> tuple[list[Any], bool]:
-    """Drain *cursor* up to *cap* rows; return ``(rows, truncated)``.
-
-    Same semantics as the existing ``/execute`` path's helper but
-    inlined here so the protocol module doesn't have to import a
-    private symbol from ``routes.sparql``. Stays defensive against
-    older python-arango versions whose cursor iteration semantics
-    differ slightly (``CursorEmptyError`` on a probe past the cap).
-    """
-
-    from itertools import islice
-
-    rows: list[Any] = list(islice(cursor, cap))
-    try:
-        next(iter(cursor))
-        return rows, True
-    except StopIteration:
-        return rows, False
-    except Exception:
-        return rows, False
-
-
 # ---------------------------------------------------------------------------
 # Core execution — shared between GET and POST
 # ---------------------------------------------------------------------------
@@ -832,23 +794,18 @@ def _execute_protocol_query(request: Request, query: str) -> Response:
     except SparqlError as exc:
         return _translation_refusal(exc, t0=t0, form=form, method=request.method)
 
-    # 6) Execute. ``max_runtime`` is a python-arango feature —
-    # older drivers ignore the kwarg, which is fine: the cap is
-    # advisory, not strictly required for correctness.
-    timeout = _query_timeout_seconds()
+    # 6) Execute with ArangoDB's ``max_runtime`` set (execution.py, PRD §8.6 T8).
+    timeout = query_timeout_seconds()
     try:
         with _translate_errors("AQL execution failed"):
-            cursor = _execute_with_timeout(
-                session.db,
-                transpiled.aql,
-                transpiled.bind_vars,
-                timeout,
+            cursor = execute_capped(
+                session.db, transpiled.aql, transpiled.bind_vars, route="/sparql", timeout_s=timeout
             )
-            bindings, truncated = _materialise(cursor, _MAX_RESULT_DOCS)
+            bindings, truncated = materialise(cursor, _MAX_RESULT_DOCS)
     except HTTPException as exc:
-        # ``_translate_errors`` raises HTTPException(500). For
-        # query-killed (timeout), we raise our own 504 from
-        # ``_execute_with_timeout``; pass it through unchanged.
+        # ``_translate_errors`` raises HTTPException(500). A query killed for
+        # its runtime comes from ``execute_capped`` as a 504; reshape it into
+        # the protocol's flat error body.
         if exc.status_code == 504:
             _log_sparql(t0, status="timeout", method=request.method)
             return _error_response(
@@ -941,43 +898,6 @@ def _coerce_ask_value(rows: list[Any]) -> bool:
     # Any other shape is truthiness-coerced — defensive against
     # future visitor changes that wrap the boolean differently.
     return bool(head)
-
-
-def _execute_with_timeout(db: Any, aql: str, bind_vars: dict[str, Any], timeout_s: float) -> Any:
-    """Execute *aql* with a server-side ``max_runtime`` cap. Maps
-    the ArangoDB query-killed error (code 1500) to an
-    ``HTTPException(504, E_TIMEOUT)`` so the route layer can shape
-    the response uniformly.
-    """
-
-    try:
-        return db.aql.execute(
-            aql,
-            bind_vars=bind_vars,
-            max_runtime=timeout_s,
-        )
-    except TypeError:
-        # Older python-arango doesn't know ``max_runtime``. Fall
-        # back to an unbounded execute — better to allow a slow
-        # query than to refuse the request entirely.
-        return db.aql.execute(aql, bind_vars=bind_vars)
-    except Exception as exc:
-        # python-arango exposes the server error code on
-        # ``AQLQueryExecuteError.error_code`` (older drivers) or
-        # ``error_code`` attribute. 1500 = "query killed".
-        code = getattr(exc, "error_code", None) or getattr(exc, "code", None)
-        if code == 1500 or "query killed" in str(exc).lower():
-            raise HTTPException(
-                status_code=504,
-                detail={
-                    "error": (
-                        f"Query exceeded max runtime ({timeout_s}s). "
-                        "Refine the query or raise SPARQL_PROTOCOL_TIMEOUT_SECONDS."
-                    ),
-                    "code": "E_TIMEOUT",
-                },
-            ) from exc
-        raise
 
 
 # ---------------------------------------------------------------------------

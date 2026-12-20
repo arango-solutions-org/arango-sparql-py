@@ -272,3 +272,48 @@ def test_execute_aql_pass_through(_seeded_collection: list[dict]) -> None:
     payload = resp.json()
     assert len(payload["results"]) == len(_seeded_collection)
     assert payload["truncated"] is False
+
+
+def test_execute_aql_answers_504_when_arango_kills_a_slow_query(
+    _seeded_collection: list[dict], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A real ArangoDB kills the query at ``max_runtime``; the route answers 504 (PRD §8.6 T8)."""
+    from fastapi.testclient import TestClient
+
+    from arango_sparql.service import app
+
+    monkeypatch.setenv("SPARQL_PROTOCOL_TIMEOUT_SECONDS", "0.5")
+    client = TestClient(app)
+    token = _connect_session(client)
+
+    started = time.monotonic()
+    resp = client.post(
+        "/execute-aql",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"aql": "RETURN SLEEP(5)", "bind_vars": {}},
+    )
+    assert resp.status_code == 504, resp.text
+    assert resp.json()["detail"]["code"] == "E_TIMEOUT"
+    assert time.monotonic() - started < 4.5, "ArangoDB stopped the query, not the sleep running out"
+
+
+def test_execute_aql_truncates_and_frees_a_large_result(
+    _seeded_collection: list[dict], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past the row cap the route answers the capped rows and the truncation warning."""
+    from fastapi.testclient import TestClient
+
+    from arango_sparql.service import app
+
+    monkeypatch.setattr("arango_sparql.service.routes.sparql._MAX_RESULT_DOCS", 1500)
+    client = TestClient(app)
+    token = _connect_session(client)
+    resp = client.post(
+        "/execute-aql",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"aql": "FOR i IN 1..5000 RETURN i", "bind_vars": {}},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["results"] == list(range(1, 1501))
+    assert body["truncated"] is True

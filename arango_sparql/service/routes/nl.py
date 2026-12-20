@@ -18,13 +18,13 @@ from __future__ import annotations
 
 import logging as _log
 import time
-from itertools import islice
 from typing import Any
 
 from fastapi import Depends, HTTPException, Request
 
 from ...errors import SparqlError
 from ..app import app
+from ..execution import execute_capped, materialise
 from ..mapping import _resolver_from_request
 from ..models import (
     _MAX_RESULT_DOCS,
@@ -175,27 +175,6 @@ def _resolver_or_422(req: Any, *, analyzer_bundle: Any | None = None) -> Any:
                 "code": "E_SCHEMA_RESOLVE",
             },
         ) from exc
-
-
-def _materialise_cursor(cursor: Any, cap: int) -> tuple[list[Any], bool]:
-    """Drain a python-arango cursor up to ``cap`` rows.
-
-    Lifted from :mod:`..routes.sparql` rather than imported because that
-    cluster is the canonical owner of the helper and we don't want a
-    cross-cluster import to grow over time. Behaviour is identical:
-    ``(rows, truncated)`` where ``truncated=True`` means there were
-    more rows after the cap.
-    """
-    rows: list[Any] = list(islice(cursor, cap))
-    truncated = False
-    try:
-        next(iter(cursor))
-        truncated = True
-    except StopIteration:
-        truncated = False
-    except Exception:
-        truncated = False
-    return rows, truncated
 
 
 def _outcome_warnings_to_translation_error(outcome: Any) -> tuple[str, str] | None:
@@ -418,8 +397,8 @@ def nl_execute_endpoint(
 
     with _translate_errors("AQL execution failed"):
         t_exec = time.perf_counter()
-        cursor = session.db.aql.execute(outcome.aql, bind_vars=outcome.bind_vars)
-        bindings, truncated = _materialise_cursor(cursor, _MAX_RESULT_DOCS)
+        cursor = execute_capped(session.db, outcome.aql, outcome.bind_vars, route="/nl-execute")
+        bindings, truncated = materialise(cursor, _MAX_RESULT_DOCS)
         exec_ms = int((time.perf_counter() - t_exec) * 1000)
 
     record_question(request, session, query=outcome.sparql, question=req.nl)

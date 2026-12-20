@@ -422,11 +422,17 @@ spec-compliant clients can fail loudly:
 
 **Query timeouts and result caps**: the row cap is governed by the
 `EXECUTE_RESULT_TRUNCATE_ROWS` env var (Appendix A.3); the in-process
-constant `_MAX_RESULT_DOCS` (in `arango_sparql.service.routes`) is bound
+constant `_MAX_RESULT_DOCS` (in `arango_sparql.service.models`) is bound
 from it at startup. On overflow the response surfaces a
 `W_RESULT_TRUNCATED` warning header (same code the RPC routes use). Hard
 timeout default 30 s, overridable via `SPARQL_PROTOCOL_TIMEOUT_SECONDS`
-(Appendix A.3).
+(Appendix A.3), passed to ArangoDB as the query's `max_runtime`. Both caps
+apply to every route that runs a caller's query (`/sparql`, `/execute`,
+`/execute-aql`, `/profile`, `/nl-execute`) through one module,
+`arango_sparql/service/execution.py`; the RPC routes answer a killed query
+with `504` and `detail = {error, code: "E_TIMEOUT", timeout_s}`. Neither
+cap can be switched off: a value that is not a positive number logs a
+warning and the default applies.
 
 **Session binding**: `GET /sparql` accepts `?session=<token>` (or the
 existing `X-Arango-Session` / `Authorization: Bearer …` headers); `POST` uses
@@ -2213,7 +2219,7 @@ deferred / accepted (with rationale).
 | T5 | Audit / repudiation gap | **R** | 1 | User denies running query; no log trail | Per-request structured log with `endpoint`, `elapsed_ms`, `status`, `session_id` (12-hex SHA-256 prefix, §17.2) and `tenant` (when tenant logging is on, §17.2). **Process:** operators MUST persist these to comply with their own audit policy | `tests/test_log_envelope.py::test_json_mode_writes_one_json_object_per_line_with_the_envelope`, `tests/test_log_envelope.py::test_hash_session_token_is_the_first_12_hex_of_sha256`, `tests/test_log_envelope.py::test_tenant_identifiers_follow_the_switch` |
 | T6 | Schema disclosure via error leakage | **I** | 1 | Translator exception text echoes column / collection names | `_sanitize_error` redacts URLs, IPv4 addresses with or without a port, `key=value` credentials and `Authorization` values in every client-facing error, and request-validation 422s redact the input they echo. A host name with a port but no scheme, and an IPv6 address outside a URL, are not redacted. **Not built:** generic `E_TRANSLATE_*` messages in `PUBLIC_MODE`; the client gets the sanitised message, and the log records only the code and class | `tests/security/test_error_redaction.py` |
 | T7 | OWL bomb / exponential expansion in `/mapping/import-owl` | **D** | 1 | Hostile RDF/XML or Turtle that explodes during parse (entity expansion, exponential cardinality) | RDF/XML with a `DOCTYPE` or `ENTITY` declaration is refused before parsing (`translate/owl.py`), so no entity is expanded; Turtle and JSON-LD have no entities. `MAPPING_IMPORT_MAX_BYTES` (2,000,000; 413) caps the body and `MAPPING_IMPORT_MAX_TRIPLES` (200,000; 422) the parsed graph | `tests/translate/test_owl.py::test_billion_laughs_rdfxml_raises_owl_parse_error`, `tests/test_service_mapping_routes.py::test_import_rdfxml_owl_bomb_returns_422`, `tests/test_service_mapping_routes.py::test_byte_ceiling_returns_413`, `tests/test_service_mapping_routes.py::test_triple_cap_returns_422` |
-| T8 | BGP-DoS via cross-product blowup | **D** | 1 | Crafted SPARQL with unbound joins forces large AQL nested loops | A response materialises at most 10,000 rows (`_MAX_RESULT_DOCS`, with a truncation warning), but the AQL runs to completion; `SPARQL_PROTOCOL_TIMEOUT_SECONDS` stops a `/sparql` query (504); rate limits per §8.3. **Not built:** `EXECUTE_RESULT_TRUNCATE_ROWS`; a timeout on `/execute`, `/profile`, `/execute-aql` and `/nl-execute` | `tests/test_service_sparql_routes.py::test_execute_truncates_at_max_result_docs`, `tests/sparql_protocol/test_errors.py::test_truncated_result_emits_warning_header`, `tests/sparql_protocol/test_errors.py::test_query_timeout_returns_504_e_timeout`, `tests/security/test_rate_limit_key.py` |
+| T8 | BGP-DoS via cross-product blowup | **D** | 1 | Crafted SPARQL with unbound joins forces large AQL nested loops | Every query route (`/sparql`, `/execute`, `/execute-aql`, `/profile`, `/nl-execute`) runs its AQL through `arango_sparql/service/execution.py`: ArangoDB kills the query after `SPARQL_PROTOCOL_TIMEOUT_SECONDS` (default 30, sent as `max_runtime`; a killed query is a 504 `E_TIMEOUT`), and a response materialises at most `EXECUTE_RESULT_TRUNCATE_ROWS` rows (default 10,000, with `W_RESULT_TRUNCATED`; the rest of the cursor is closed). Neither cap can be switched off; rate limits per §8.3 | `tests/security/test_query_caps.py`, `tests/test_service_sparql_routes.py::test_query_routes_answer_504_when_arango_kills_the_query`, `tests/test_service_sparql_routes.py::test_query_routes_cap_the_rows_they_return`, `tests/test_service_nl_routes.py::test_nl_execute_answers_504_when_arango_kills_the_query`, `tests/sparql_protocol/test_errors.py::test_query_timeout_returns_504_e_timeout`, `tests/sparql_protocol/test_errors.py::test_truncated_result_emits_warning_header`, `tests/integration/test_execute_endpoint.py::test_execute_aql_answers_504_when_arango_kills_a_slow_query`, `tests/security/test_rate_limit_key.py` |
 | T9 | NL prompt-injection escalating to harmful AQL | **E** | 4 | User natural-language input contains "ignore previous… DROP …" steering the LLM | The NL pipeline asks for **SPARQL** (not AQL), and the answer is parsed and translated through the same algebra walker as user-typed SPARQL: there is no path from prompt to AQL around the parser. An answer that is a SPARQL Update, a `SERVICE` call or AQL fails translation (422) and never runs | `tests/security/test_nl_safety.py` |
 | T10 | NL repair-loop blowup | **D** | 4 | Adversarial input keeps failing repair, exhausting LLM budget | Per-request `max_repairs` (default 2, at most 5: no request makes more than 6 LLM calls, §7.3), lowered for every request by the operator's `NL2SPARQL_MAX_REPAIRS_CAP` (Appendix A.6); per-client NL rate limit (§8.3). **Not built:** the `LLM_HOURLY_BUDGET_USD` alert (§9.7) | `tests/nl2sparql/test_pipeline.py::TestRepairCap`, `tests/nl2sparql/test_pipeline.py::TestRepairLoopBudget`, `tests/test_service_nl_routes.py::test_nl_translate_cap_is_reported_on_a_422`, `tests/security/test_rate_limit_key.py::test_made_up_headers_cannot_buy_llm_calls_on_nl_translate` |
 | T11 | SSRF via `/connect` to cloud metadata | **E** | 1, 2 | Untrusted client `/connect`-s to `http://169.254.169.254/…` | §8.4 SSRF guard: literal cloud-metadata hosts always rejected, in any spelling the resolver reads without DNS; in `PUBLIC_MODE` private IPs also rejected; **no** DNS resolution is performed | `tests/security/test_ssrf_guard.py` |
@@ -3335,6 +3341,7 @@ elsewhere name them in that row's **Asserted by** cell.
 | `test_error_redaction.py` | T6 — `_sanitize_error` patterns, nested and request-validation redaction, a `/connect` failure |
 | `test_session_tokens.py` | T1 — 256-bit tokens new per connection; expiry refuses, drops and prunes; use extends a session |
 | `test_nl_safety.py` | T9, T16 — an LLM answer that is an Update, a `SERVICE` call or AQL is refused and never runs |
+| `test_query_caps.py` | T8 — the runtime limit and row cap every query route uses: settings cannot switch them off, a killed query is a 504, a truncated cursor is closed |
 | `test_rate_limit_key.py` | T8, T10 — the rate limits count a live session or the address, not any `Authorization` value |
 | `test_no_body_in_logs.py` | T1, T15, §17.3 — no query content, credential or (in public mode) tenant reaches a log line |
 | `test_threat_model_table.py` | §8.6 itself — every row cites tests that exist, or is marked **Process:** / **Not built:**; this table matches the directory |
@@ -4410,7 +4417,7 @@ plays:
 | `SparqlSchemaAcquisitionFailures` fires | `/health/ready` body's `analyzer.status` | Analyzer down; analyzer version mismatch | Roll analyzer; if mismatch, see §12.1 lockstep policy |
 | `/sparql` 5xx for one tenant only | Logs filtered to that tenant | Mapping bundle for that tenant has unsupported physical shape | Inspect `/mapping/export-owl?tenant=…`; raise `W_SCHEMA_*` to user |
 | LLM cost spike | `arango_sparql_llm_cost_usd_total` per (provider, model) | Repair-loop blowup; tenant abuse | Per-tenant rate-limit. The repair budget is per request (`max_repairs`, at most 5, §7.3); set `NL2SPARQL_MAX_REPAIRS_CAP` to lower it for every request (responses then carry `W_NL_REPAIRS_CAPPED`) |
-| OOM kill | RSS trend per replica | Result truncation disabled and a tenant is shipping huge `CONSTRUCT` payloads | Re-enable `EXECUTE_RESULT_TRUNCATE_ROWS`; raise replica memory |
+| OOM kill | RSS trend per replica | `EXECUTE_RESULT_TRUNCATE_ROWS` raised far above its default and a tenant is shipping huge `CONSTRUCT` payloads | Lower `EXECUTE_RESULT_TRUNCATE_ROWS` (it cannot be switched off); raise replica memory |
 | Readiness flapping | `/health/ready` body | ArangoDB pool exhaustion | Raise `ARANGO_POOL_SIZE`; check ArangoDB cluster health |
 | Translate succeeds but execute returns 0 rows | `/explain` response | Mapping selected wrong collection (heuristic fallback); shard-key mismatch | Check `W_SCHEMA_DEFAULT_COLLECTION`; force analyzer-backed mapping |
 
@@ -4942,9 +4949,9 @@ Conventions: env var names are `SCREAMING_SNAKE_CASE`; precedence is
 | `COMPUTE_RATE_LIMIT_ANON_PER_MINUTE` | `100` | no | **Not implemented:** nothing reads this variable yet. There is no separate pre-session tier: the per-client limit above also covers a caller with no session, keyed by its IP. Pre-session ceiling (keyed by `Authorization` → IP → `"anon"`) on the same endpoints (§8.3 tier 1) |
 | `NL_RATE_LIMIT_PER_MINUTE` | `10` | no | Per-client (keyed by the live session, else the client address; under a control plane by user and project; §8.3 as built) ceiling on `/nl-*` (§8.3 tier 2) |
 | `NL_RATE_LIMIT_ANON_PER_MINUTE` | `10` | no | **Not implemented:** nothing reads this variable yet. There is no separate pre-session tier: the per-client limit above also covers a caller with no session, keyed by its IP. Pre-session ceiling on `/nl-*` (§8.3 tier 1) |
-| `SPARQL_PROTOCOL_TIMEOUT_SECONDS` | `30` | no | Hard cap on `/sparql` request handling |
+| `SPARQL_PROTOCOL_TIMEOUT_SECONDS` | `30` | no | ArangoDB `max_runtime`, in seconds, for every route that runs a caller's query (`/sparql`, `/execute`, `/execute-aql`, `/profile`, `/nl-execute`); a killed query answers 504 `E_TIMEOUT`. A value that is not a positive number logs a warning and 30 applies (§5.2, §8.6 T8) |
 | `SPARQL_PROTOCOL_MAX_BODY_BYTES` | `1048576` (1 MiB) | no | Largest `/sparql` POST body; a larger one gets 413 |
-| `EXECUTE_RESULT_TRUNCATE_ROWS` | `10000` | no | **Not implemented:** nothing reads this variable yet. Default execution row cap; emits `W_RESULT_TRUNCATED` |
+| `EXECUTE_RESULT_TRUNCATE_ROWS` | `10000` | no | Most rows any query route materialises, read once at startup; past it the response carries `W_RESULT_TRUNCATED` and the cursor is closed. A value that is not a positive integer logs a warning and 10000 applies (§5.2, §8.6 T8) |
 
 ### A.4 ArangoDB connection (dev-mode defaults)
 

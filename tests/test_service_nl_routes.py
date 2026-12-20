@@ -153,10 +153,14 @@ class _FakeAql:
         self._db = db
         self.last_aql: str | None = None
         self.last_bind_vars: dict[str, Any] | None = None
+        self.last_max_runtime: float | None = None
 
-    def execute(self, aql: str, bind_vars: dict[str, Any] | None = None) -> _FakeCursor:
+    def execute(
+        self, aql: str, bind_vars: dict[str, Any] | None = None, *, max_runtime: float | None = None
+    ) -> _FakeCursor:
         self.last_aql = aql
         self.last_bind_vars = dict(bind_vars or {})
+        self.last_max_runtime = max_runtime
         return _FakeCursor(self._db.rows)
 
 
@@ -534,3 +538,53 @@ def test_openapi_includes_all_nl_routes(client: TestClient) -> None:
     assert "/nl-explain" in paths
     assert "/nl-execute" in paths
     assert "/nl-samples" in paths
+
+
+# ---------------------------------------------------------------------------
+# Runtime limit on /nl-execute (PRD §8.6 T8)
+# ---------------------------------------------------------------------------
+
+
+def test_nl_execute_gives_arango_the_runtime_limit(
+    client: TestClient,
+    override_llm,
+    fake_client_factory: type[_FakeArangoClient],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SPARQL_PROTOCOL_TIMEOUT_SECONDS", "7")
+    override_llm([_llm(_wrap(GOOD_SPARQL))])
+    token = _connect_session(client)
+    resp = client.post(
+        "/nl-execute",
+        json={"nl": "find people with names", "ontology_ttl": ONTOLOGY_TTL},
+        headers={"X-Arango-Session": token},
+    )
+    assert resp.status_code == 200, resp.text
+    assert fake_client_factory.instances[-1]._dbs["_system"].aql.last_max_runtime == 7.0
+
+
+def test_nl_execute_answers_504_when_arango_kills_the_query(
+    client: TestClient,
+    override_llm,
+    fake_client_factory: type[_FakeArangoClient],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.test_service_sparql_routes import _make_aql_execute_error
+
+    killed = _make_aql_execute_error(1500, 410, "AQL: query killed (while executing)")
+
+    def _killed(
+        self: _FakeAql, aql: str, bind_vars: dict[str, Any] | None = None, **kwargs: Any
+    ) -> _FakeCursor:
+        raise killed
+
+    monkeypatch.setattr(_FakeAql, "execute", _killed)
+    override_llm([_llm(_wrap(GOOD_SPARQL))])
+    token = _connect_session(client)
+    resp = client.post(
+        "/nl-execute",
+        json={"nl": "find people with names", "ontology_ttl": ONTOLOGY_TTL},
+        headers={"X-Arango-Session": token},
+    )
+    assert resp.status_code == 504, resp.text
+    assert resp.json()["detail"]["code"] == "E_TIMEOUT"

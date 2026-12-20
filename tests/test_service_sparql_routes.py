@@ -149,6 +149,8 @@ class _FakeAql:
         # Most-recent ``profile`` kw on ``.execute()`` — assert in tests
         # that ``/profile`` forwards ``profile=2`` to the driver.
         self.last_profile: Any = None
+        # Most-recent ``max_runtime`` kw: every query route sets it (PRD §8.6 T8).
+        self.last_max_runtime: float | None = None
         # Most-recent call to ``.explain()`` — used by ``/explain``
         # tests to verify the route forwarded the AQL + bind vars.
         self.last_explain_aql: str | None = None
@@ -160,10 +162,12 @@ class _FakeAql:
         bind_vars: dict[str, Any] | None = None,
         *,
         profile: Any = None,
+        max_runtime: float | None = None,
     ) -> _FakeCursor:
         self.last_aql = aql
         self.last_bind_vars = dict(bind_vars or {})
         self.last_profile = profile
+        self.last_max_runtime = max_runtime
         # python-arango only attaches a profile blob to the cursor when
         # the caller asked for one; mirror that so tests can verify the
         # route handles the "no profile" branch as well.
@@ -1578,3 +1582,87 @@ def test_execute_aql_truncation_warning_text_is_pinned(
             "code": "W_RESULT_TRUNCATED",
         }
     ]
+
+
+# ---------------------------------------------------------------------------
+# Runtime limit on every query route (PRD §8.6 T8)
+# ---------------------------------------------------------------------------
+
+#: The SPARQL routes that run a caller's query, with a body each accepts.
+_QUERY_ROUTES = {
+    "/execute": {"sparql": SELECT_QUERY, "ontology_ttl": ONTOLOGY_TTL},
+    "/profile": {"sparql": SELECT_QUERY, "ontology_ttl": ONTOLOGY_TTL},
+    "/execute-aql": {"aql": "FOR d IN Person RETURN d", "bind_vars": {}},
+}
+
+
+@pytest.mark.parametrize("route", sorted(_QUERY_ROUTES))
+def test_query_routes_give_arango_the_runtime_limit(
+    client: TestClient,
+    fake_client_factory: type[_FakeArangoClient],
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+) -> None:
+    """Each route passes ``SPARQL_PROTOCOL_TIMEOUT_SECONDS`` as ``max_runtime``."""
+    monkeypatch.setenv("SPARQL_PROTOCOL_TIMEOUT_SECONDS", "7")
+    token = _connect_session(client)
+    resp = client.post(route, json=_QUERY_ROUTES[route], headers={"X-Arango-Session": token})
+    assert resp.status_code == 200, resp.text
+    fake_db = fake_client_factory.instances[-1]._dbs["_system"]
+    assert fake_db.aql.last_max_runtime == 7.0
+
+
+@pytest.mark.parametrize("route", sorted(_QUERY_ROUTES))
+def test_query_routes_default_to_a_30_second_limit(
+    client: TestClient,
+    fake_client_factory: type[_FakeArangoClient],
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+) -> None:
+    monkeypatch.delenv("SPARQL_PROTOCOL_TIMEOUT_SECONDS", raising=False)
+    token = _connect_session(client)
+    resp = client.post(route, json=_QUERY_ROUTES[route], headers={"X-Arango-Session": token})
+    assert resp.status_code == 200, resp.text
+    assert fake_client_factory.instances[-1]._dbs["_system"].aql.last_max_runtime == 30.0
+
+
+@pytest.mark.parametrize("route", sorted(_QUERY_ROUTES))
+def test_query_routes_answer_504_when_arango_kills_the_query(
+    client: TestClient,
+    fake_client_factory: type[_FakeArangoClient],
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+) -> None:
+    """A query ArangoDB kills for its runtime (ERR 1500) is a 504 ``E_TIMEOUT``, not a 400."""
+    monkeypatch.setenv("SPARQL_PROTOCOL_TIMEOUT_SECONDS", "2.5")
+    _patch_aql_execute_raises(
+        monkeypatch,
+        fake_client_factory,
+        _make_aql_execute_error(1500, 410, "AQL: query killed (while executing)"),
+    )
+    token = _connect_session(client)
+    resp = client.post(route, json=_QUERY_ROUTES[route], headers={"X-Arango-Session": token})
+    assert resp.status_code == 504, resp.text
+    detail = resp.json()["detail"]
+    assert detail["code"] == "E_TIMEOUT"
+    assert detail["timeout_s"] == 2.5
+    assert "2.5s" in detail["error"]
+
+
+@pytest.mark.parametrize("route", sorted(_QUERY_ROUTES))
+def test_query_routes_cap_the_rows_they_return(
+    client: TestClient,
+    fake_client_factory: type[_FakeArangoClient],
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+) -> None:
+    monkeypatch.setattr("arango_sparql.service.routes.sparql._MAX_RESULT_DOCS", 2)
+    _seed_fake_db_rows(monkeypatch, fake_client_factory, [{"s": f"u/{i}", "n": f"row{i}"} for i in range(5)])
+    token = _connect_session(client)
+    resp = client.post(route, json=_QUERY_ROUTES[route], headers={"X-Arango-Session": token})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    rows = body["results"] if route == "/execute-aql" else body["bindings"]
+    assert len(rows) == 2
+    assert body["truncated"] is True
+    assert [w["code"] for w in body["warnings"]].count("W_RESULT_TRUNCATED") == 1

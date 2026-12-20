@@ -13,7 +13,6 @@ import logging as _log
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from itertools import islice
 from typing import Any
 
 from fastapi import Depends, HTTPException, Request
@@ -23,6 +22,7 @@ from ...errors import SparqlError
 from ...translate.graph_shape import query_patterns, widen_projection
 from ...translate.parser import parse_sparql
 from ..app import app
+from ..execution import execute_capped, materialise
 from ..mapping import _resolver_from_request
 from ..models import (
     _MAX_RESULT_DOCS,
@@ -52,32 +52,6 @@ from ..security import (
 from ..tenant import resolve_tenant_id
 
 logger = _log.getLogger("arango_sparql.service.routes.sparql")
-
-
-def _materialise_cursor(cursor: Any, cap: int) -> tuple[list[Any], bool]:
-    """Drain a python-arango cursor up to ``cap`` rows.
-
-    Returns ``(rows, truncated)`` — ``truncated`` is ``True`` iff the
-    cursor still had more rows after the cap was reached. We avoid
-    ``list(cursor)`` so a runaway query can't OOM the worker; the
-    ``islice`` walks one row at a time and the trailing ``next``
-    probe surfaces the truncation flag without buffering more rows.
-    """
-    rows: list[Any] = list(islice(cursor, cap))
-    truncated = False
-    try:
-        next(iter(cursor))
-        truncated = True
-    except StopIteration:
-        truncated = False
-    except Exception:
-        # ``next`` on an exhausted python-arango cursor can surface as
-        # a CursorEmptyError depending on driver version. Treat any
-        # post-cap probe failure as "no more rows" rather than masking
-        # a real error — the original ``list(islice(...))`` would have
-        # raised first if the cursor itself was broken.
-        truncated = False
-    return rows, truncated
 
 
 def _truncation_warning() -> dict[str, str]:
@@ -279,8 +253,8 @@ def execute_endpoint(
 
     with _translate_errors("AQL execution failed"):
         t_exec = time.perf_counter()
-        cursor = session.db.aql.execute(transpiled.aql, bind_vars=transpiled.bind_vars)
-        bindings, truncated = _materialise_cursor(cursor, _MAX_RESULT_DOCS)
+        cursor = execute_capped(session.db, transpiled.aql, transpiled.bind_vars, route="/execute")
+        bindings, truncated = materialise(cursor, _MAX_RESULT_DOCS)
         exec_ms = round((time.perf_counter() - t_exec) * 1000, 1)
 
     elapsed_ms = round(translate_ms + exec_ms, 1)
@@ -338,8 +312,8 @@ def execute_aql_endpoint(
     """
     with _translate_errors("AQL execution failed"):
         t_exec = time.perf_counter()
-        cursor = session.db.aql.execute(req.aql, bind_vars=req.bind_vars)
-        results, truncated = _materialise_cursor(cursor, _MAX_RESULT_DOCS)
+        cursor = execute_capped(session.db, req.aql, req.bind_vars, route="/execute-aql")
+        results, truncated = materialise(cursor, _MAX_RESULT_DOCS)
         exec_ms = round((time.perf_counter() - t_exec) * 1000, 1)
 
     warnings: list[dict[str, Any]] = [_truncation_warning()] if truncated else []
@@ -454,12 +428,8 @@ def profile_endpoint(
 
     with _translate_errors("AQL profiled execution failed"):
         t_exec = time.perf_counter()
-        cursor = session.db.aql.execute(
-            transpiled.aql,
-            bind_vars=transpiled.bind_vars,
-            profile=2,
-        )
-        bindings, truncated = _materialise_cursor(cursor, _MAX_RESULT_DOCS)
+        cursor = execute_capped(session.db, transpiled.aql, transpiled.bind_vars, route="/profile", profile=2)
+        bindings, truncated = materialise(cursor, _MAX_RESULT_DOCS)
         # python-arango exposes the profile blob via ``cursor.profile()``
         # on recent drivers and via a ``profile`` attribute on older
         # ones. Probe both so a slightly older driver doesn't 500 here.
