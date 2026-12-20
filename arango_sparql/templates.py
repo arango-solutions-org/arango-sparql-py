@@ -23,8 +23,8 @@ from typing import Any
 from .api import translate
 from .errors import SparqlError
 from .query_mining.binding import SourceRejected, run_read_only
-from .service.protocol.update_detect import is_sparql_update
 from .translate.resolver import SchemaResolver
+from .update_detect import is_sparql_update
 
 logger = logging.getLogger(__name__)
 
