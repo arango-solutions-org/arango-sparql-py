@@ -95,6 +95,15 @@ The platform serves the instance under a path prefix:
   prints it). Add it to the baked `.env` or the Container Manager env vars, e.g.
   `ROOT_PATH=/_service/uds/_db/mydb/arango-sparql-py`.
 
+## TLS
+
+Clients reach the service only through the platform coordinator, over HTTPS
+(`https://<coordinator>:8529/_service/uds/…`); the coordinator forwards to the
+container inside the cluster, which speaks plain HTTP. Do not publish the
+container's port any other way: session tokens and platform logins travel in
+request headers, and the service does not check that a request arrived over
+TLS (PRD §15.1, §8.6 T3).
+
 ## Verify
 
 `update` finishes by polling `<mount>/` (or `<mount>/health` for `--no-ui`) until

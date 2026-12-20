@@ -2214,7 +2214,7 @@ deferred / accepted (with rationale).
 | --- | --- | --- | --- | --- | --- | --- |
 | T1 | Session-token theft / replay | **S** | 1 | Token leaked from logs, browser storage, or proxy | Tokens are opaque and 256-bit random (`secrets.token_urlsafe(32)`), new for every connection; never logged (a log line carries a 12-hex SHA-256 prefix, and the access line redacts credentials); a session ends `SESSION_TTL_SECONDS` after its last use, and expired sessions are dropped; `X-Arango-Session` is preferred over `Authorization` to avoid platform-proxy rewriting; outside a control plane the UI keeps the token in memory only and never stores it (`ui/src/api/store.ts` `saveState`) | `tests/security/test_session_tokens.py`, `tests/security/test_no_body_in_logs.py::test_no_content_or_credential_reaches_the_log`, `tests/test_log_envelope.py::test_lines_in_a_request_carry_the_hashed_session_id_never_the_token`, `tests/test_platform_session.py::TestPlatformIdentity::test_rebinds_to_a_rotated_jwt` |
 | T2 | JWT replay against AOE-forwarded JWTs | **S** | 1, 4 | Captured upstream JWT replayed past expiry | The platform JWT is forwarded verbatim; python-arango refuses an expired token before using it, and the signature is left to the coordinator. **Not built:** a `Deprecation` header for stale JWTs | `tests/test_platform_session.py::TestPlatformConnect::test_unusable_token_is_a_401_not_a_crash`, `tests/test_platform_session.py::TestPlatformIdentity::test_an_unusable_rotated_token_is_refused_and_not_adopted`, `tests/test_platform_session.py::TestPlatformConnect::test_a_foreign_issuer_is_left_to_the_coordinator` |
-| T3 | SPARQL request tampering in transit | **T** | 1 | MITM on a non-TLS deploy | TLS termination at ingress is the operator's (§17.6). **Not built:** `ARANGO_SPARQL_PUBLIC_MODE=1` does not require or check TLS, no test asserts the docs say so, and §15.1 does not yet describe TLS at ingress | **Process:** the operator terminates TLS at ingress (§17.6) |
+| T3 | SPARQL request tampering in transit | **T** | 1 | MITM on a non-TLS deploy | TLS terminates in front of the service, as §15.1 describes: at the platform coordinator on BYOC, at the operator's ingress elsewhere (§17.6). **Not built:** `ARANGO_SPARQL_PUBLIC_MODE=1` does not require or check that a request arrived over TLS | **Process:** the operator terminates TLS at ingress (§15.1, §17.6) |
 | T4 | Mapping-bundle tampering via `/mapping/import-owl` | **T** | 1 | Hostile OWL injects unintended `phys:*` annotations selecting wrong collections / leaking other tenants' data | Import needs a session, which uses the caller's own database user; the import is stateless: it returns a bundle and stores nothing. Mapped collection names are bound and field names quoted or refused (T13). **Not built:** scoping imported bundles to a tenant; refusing a cross-tenant `phys:triplesCollection` name | `tests/test_service_mapping_routes.py::test_import_requires_session`, `tests/security/test_no_aql_injection.py::test_a_mapped_collection_name_only_ever_reaches_aql_as_a_bind_variable` |
 | T5 | Audit / repudiation gap | **R** | 1 | User denies running query; no log trail | Per-request structured log with `endpoint`, `elapsed_ms`, `status`, `session_id` (12-hex SHA-256 prefix, §17.2) and `tenant` (when tenant logging is on, §17.2). **Process:** operators MUST persist these to comply with their own audit policy | `tests/test_log_envelope.py::test_json_mode_writes_one_json_object_per_line_with_the_envelope`, `tests/test_log_envelope.py::test_hash_session_token_is_the_first_12_hex_of_sha256`, `tests/test_log_envelope.py::test_tenant_identifiers_follow_the_switch` |
 | T6 | Schema disclosure via error leakage | **I** | 1 | Translator exception text echoes column / collection names | `_sanitize_error` redacts URLs, IPv4 addresses with or without a port, `key=value` credentials and `Authorization` values in every client-facing error, and request-validation 422s redact the input they echo. A host name with a port but no scheme, and an IPv6 address outside a URL, are not redacted. **Not built:** generic `E_TRANSLATE_*` messages in `PUBLIC_MODE`; the client gets the sanitised message, and the log records only the code and class | `tests/security/test_error_redaction.py` |
@@ -4355,6 +4355,16 @@ live under [`ops/`](../../ops/) (added in v1.0).
 The reference Helm chart (`ops/helm/arango-sparql-py/`) is the source of
 truth — the manifests in `ops/k8s/` are generated from it for operators
 who don't run Helm.
+
+**TLS terminates in front of the service.** The service itself speaks plain
+HTTP and does not check how a request reached it. On BYOC (§15.8) clients
+reach it through the platform coordinator's HTTPS endpoint
+(`https://<coordinator>:8529/_service/uds/…`), which forwards to the container
+inside the cluster. Every other topology puts it behind the operator's TLS
+ingress or load balancer, and its port is never exposed to clients directly.
+A deployment that untrusted clients reach over plain HTTP is outside this
+design (§8.6 T3, §17.6): session tokens and platform JWTs travel in request
+headers.
 
 ### 15.2 Resource sizing guidance
 
