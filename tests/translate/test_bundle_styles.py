@@ -205,32 +205,3 @@ def test_an_undeclared_class_in_a_domain_or_range_is_reported() -> None:
     codes = {(w.get("code"), w.get("iri")) for w in result.schema_warnings}
     assert ("W_SCHEMA_UNDECLARED_DOMAIN_CLASS", "http://ex.org/Any") in codes
     assert ("W_SCHEMA_UNDECLARED_RANGE_CLASS", "http://ex.org/Ghost") in codes
-
-
-def test_strict_mode_ignores_an_undeclared_domain_class() -> None:
-    """A domain of only ``:Any`` is not a class. Strict mode translates a
-    typed subject, and a constant object, without refusing ``:Any``."""
-    ttl = """
-    @prefix : <http://ex.org/> .
-    @prefix owl: <http://www.w3.org/2002/07/owl#> .
-    @prefix phys: <https://arango.solutions/phys#> .
-    @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
-    :Person a owl:Class ; phys:collectionName "Person" .
-    :knows a owl:ObjectProperty ; phys:edgeCollectionName "knows" ;
-        rdfs:domain :Any ; rdfs:range :Person .
-    """
-    resolver = SchemaResolver(
-        ontology=SchemaResolver.from_turtle(ttl).ontology, strict_subject_resolution=True
-    )
-    typed = translate(
-        "PREFIX : <http://ex.org/>\nSELECT ?y WHERE { ?x a :Person . ?x :knows ?y . ?y a :Person }",
-        resolver=resolver,
-    )
-    assert "Person" in typed.aql
-    # The object is a constant, so the subject is reached by walking the edge
-    # backwards. :Any must not abort that either.
-    untyped = translate(
-        "PREFIX : <http://ex.org/>\nSELECT ?x WHERE { ?x :knows :b }",
-        resolver=resolver,
-    )
-    assert "knows" in untyped.aql

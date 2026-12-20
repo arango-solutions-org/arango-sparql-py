@@ -3758,16 +3758,18 @@ class AlgebraVisitor:
         (:meth:`SchemaResolver.relationship_edge_class`, plan D8).
 
         *domain_of* (a property IRI) reads *class_iris* as its ``rdfs:domain``:
-        an undeclared class there (the analyzer's ``Any``) stands for the
-        default collection (:meth:`SchemaResolver.undeclared_class_fallback`,
-        #126). Strict subject resolution does not: that placeholder is not a
-        class the query named, so it is ignored and a subject with no real
-        domain class must carry its own type pattern."""
+        an undeclared class there stands for the default collection
+        (:meth:`SchemaResolver.undeclared_class_fallback`, #126), unless strict
+        subject resolution refuses that fallback; then it raises, as a type
+        pattern on it does."""
         out: list[ResolvedClass] = []
         for iri in class_iris:
-            if domain_of is not None and not self.resolver.declares_class(iri):
-                if self.resolver.strict_subject_resolution or self.resolver.permissive_class_resolution:
-                    continue
+            if (
+                domain_of is not None
+                and not self.resolver.strict_subject_resolution
+                and not self.resolver.permissive_class_resolution
+                and not self.resolver.declares_class(iri)
+            ):
                 fallback = self.resolver.undeclared_class_fallback(iri, f"the rdfs:domain of {domain_of!r}")
                 if fallback not in out:
                     out.append(fallback)
@@ -3824,7 +3826,7 @@ class AlgebraVisitor:
         if not class_iris:
             return None
         classes = self._concrete_classes(class_iris, domain_of=prop.iri)
-        if not classes or any(c.style == "RPT" for c in classes):
+        if any(c.style == "RPT" for c in classes):
             return None
         return self._open_classes(subject, classes, f"the rdfs:domain of {prop.iri!r}")
 

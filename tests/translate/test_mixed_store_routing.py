@@ -15,7 +15,7 @@ from __future__ import annotations
 import pytest
 
 from arango_sparql.api import TranslateResult, translate
-from arango_sparql.errors import UnsupportedSparqlError
+from arango_sparql.errors import SchemaResolutionError, UnsupportedSparqlError
 from arango_sparql.translate.resolver import SchemaResolver
 from tests.cross.test_mixed_store_cross import DEFAULT_COLLECTION, ONTOLOGIES, PREFIX, cases, make_resolver
 
@@ -65,14 +65,14 @@ def test_every_store_includes_the_default_collection_only_without_strict_resolut
 
 def test_a_domain_naming_an_undeclared_class_reads_the_default_collection_for_it() -> None:
     # ``rdfs:domain :Company, :Any``: the undeclared class stands for the
-    # default collection on the non-strict resolver (#126). Strict mode
-    # ignores ``:Any`` (analyzer placeholder, not a class the query named)
-    # and keeps only ``:Company``.
+    # default collection on the non-strict resolver (#126) and is refused
+    # under strict resolution, as the visitor's domain routing does.
     ttl = ONTOLOGIES["undeclared"] + ":rating a owl:DatatypeProperty ; rdfs:domain :Company , :Any .\n"
     where = "SELECT ?c ?r WHERE { ?s a :Person ; :worksFor ?c . ?c :rating ?r }"
 
     assert _collections(_translate(where, ttl, strict=False)) == {"T191", "C191", "Document"}
-    assert _collections(_translate(where, ttl, strict=True)) == {"T191", "C191"}
+    with pytest.raises(SchemaResolutionError):
+        _translate(where, ttl, strict=True)
 
 
 def test_a_routed_read_inside_graph_binds_the_graph_variable_from_its_row() -> None:
