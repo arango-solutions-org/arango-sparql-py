@@ -105,6 +105,9 @@ service = [
   # they are declared here (matches arango-cypher-py's service deps).
   "PyJWT>=2.0",
   "requests>=2.28",
+  # Prometheus metrics on their own port (arango_sparql/service/metrics.py,
+  # PRD §9.5).
+  "prometheus-client>=0.20.0,<1",
 ]
 cli = [
   "typer>=0.9.0",
