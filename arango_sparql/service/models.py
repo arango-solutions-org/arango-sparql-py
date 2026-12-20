@@ -18,6 +18,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator
 
 from ..editor import EditorVocabV1
+from .execution import result_row_cap
 
 # Stricter-than-type field bounds for the user-controlled string fields on
 # every request model below. Real interactive payloads are well below these
@@ -38,13 +39,13 @@ _MAX_FIELD_LENGTH = 256  # urls, usernames, db names, tenant fields
 # (Microsoft Ontology Playground exports for FIBO sit at ~400 KB).
 _DEFAULT_MAPPING_IMPORT_MAX_BYTES: int = 2_000_000
 
-# Hard cap on materialised /execute and /execute-aql cursor rows. Mirrors
-# the Cypher project's policy of bounding an interactive run before it
-# pages a multi-GB cursor through the FastAPI worker. Operators who need
-# more should run the query against the database directly. The number is
-# generous (10k rows is well above any UI table render budget) but
-# bounded so a runaway query can't OOM the service host.
-_MAX_RESULT_DOCS = 10_000
+# Hard cap on the rows any query route materialises (/sparql, /execute,
+# /execute-aql, /profile, /nl-execute). Mirrors the Cypher project's policy
+# of bounding an interactive run before it pages a multi-GB cursor through
+# the FastAPI worker. Operators who need more should run the query against
+# the database directly. Bound once at startup from
+# ``EXECUTE_RESULT_TRUNCATE_ROWS`` (default 10,000; PRD §5.2, §8.6 T8).
+_MAX_RESULT_DOCS: int = result_row_cap()
 
 
 class ConnectRequest(BaseModel):
