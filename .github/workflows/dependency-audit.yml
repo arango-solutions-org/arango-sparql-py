@@ -1,0 +1,39 @@
+name: Dependency audit
+
+# Known-vulnerability scan of what this project ships (PRD §8.6 T17, §13.1).
+# Runs scripts/audit_dependencies.sh, the same script a developer runs
+# locally. Weekly as well as on changes, because an advisory can be published
+# against a version we already ship without any commit here.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "17 6 * * 1" # Mondays 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Pinned so a new pip-audit or uv release cannot change the result.
+      - run: pip install "pip-audit==2.10.1" "uv==0.12.23"
+      - run: scripts/audit_dependencies.sh shipped lock
+
+  ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: scripts/audit_dependencies.sh ui
