@@ -20,7 +20,7 @@ inspection workflow.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -31,7 +31,8 @@ from rdflib.plugins.sparql.parser import parseQuery
 from rdflib.plugins.sparql.parserutils import CompValue
 from rdflib.plugins.sparql.sparql import Prologue
 
-from ..errors import SparqlParseError, UnsupportedSparqlError
+from ..errors import SparqlError, SparqlParseError, TemplateBindingError, UnsupportedSparqlError
+from .prebind import normalize_bindings, pre_bind
 
 # NOTE (known issue — see .planning/phases/04-.../deferred-items.md):
 # rdflib's SPARQL grammar uses module-level singleton pyparsing
@@ -113,13 +114,21 @@ class InlineValues:
     rows: Sequence[Sequence[URIRef | Literal | None]]
 
 
-def parse_sparql(query: str, values: InlineValues | None = None) -> ParsedSparql:
+def parse_sparql(
+    query: str,
+    values: InlineValues | None = None,
+    bindings: Mapping[str, Any] | None = None,
+) -> ParsedSparql:
     """Parse *query* and return the rdflib Algebra plus declared projection.
 
     With *values*, the query is parsed with an empty trailing data block,
     ``VALUES (?a ?b) { }``, and the rows are set on rdflib's own
     ``ValuesClause`` before ``translateQuery``: the algebra is exactly the one
     rdflib builds from the same rows written as text, without parsing them.
+
+    With *bindings* (template blanks, CDF ADR-0018 D4), each blank's value
+    replaces the variable in the parse tree before ``translateQuery``, as
+    SHACL defines pre-binding (:mod:`.prebind`).
 
     Raises
     ------
@@ -132,16 +141,23 @@ def parse_sparql(query: str, values: InlineValues | None = None) -> ParsedSparql
         nested groups or expressions, and always a ``SERVICE`` nested in a
         ``SERVICE``. That says nothing about whether the query is valid, so
         it is not reported as malformed either.
+    TemplateBindingError
+        If a blank cannot be filled: a bad name or value, a name the query
+        does not use, or a query that breaks SHACL's pre-binding rules.
     """
     if not isinstance(query, str) or not query.strip():
         raise SparqlParseError("SPARQL query must be a non-empty string")
     rows = None if values is None else _checked_rows(values)
+    blanks = normalize_bindings(bindings) if bindings else {}
+    if blanks and values is not None:
+        raise TemplateBindingError("a query with template blanks cannot take VALUES rows (SHACL pre-binding)")
     try:
         if values is None:
             parsed = parseQuery(query)
         else:
             parsed = _parse_with_empty_values(query, values)
             parsed[1]["valuesClause"]["value"] = rows
+        pre_bind(parsed, blanks)
         _keep_false_constant_filters(parsed)
         translated = translateQuery(parsed)
     except RecursionError as exc:
@@ -152,7 +168,7 @@ def parse_sparql(query: str, values: InlineValues | None = None) -> ParsedSparql
             "in a SERVICE always does (RDFLib/rdflib#3082, fixed on rdflib's main branch by #3608, "
             "not yet released)"
         ) from exc
-    except SparqlParseError:
+    except SparqlError:
         raise
     except Exception as exc:
         raise SparqlParseError(f"failed to parse SPARQL: {exc}") from exc

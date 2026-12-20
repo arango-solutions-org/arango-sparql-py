@@ -118,3 +118,29 @@ def test_batch_preserves_order(resolver: SchemaResolver) -> None:
     assert outs[0].ok is False
     assert outs[1].ok is True
     assert all(o.layout_version == "L" for o in outs)
+
+
+def test_a_blank_the_query_does_not_use_fails_the_check(resolver: SchemaResolver) -> None:
+    # A misspelled sample blank used to leave the query unfiltered, and the
+    # check still reported it ok.
+    item = TemplateToCheck(
+        template_id="ex:misspelled",
+        sparql=_PREFIX + "SELECT ?s WHERE { ?s a :Person ; :name $name }",
+        sample_bindings={"nmae": "Alice"},
+    )
+    out = check_arango_template(item, resolver=resolver)
+    assert not out.ok
+    assert out.reason is not None
+    assert "$nmae" in out.reason
+
+
+def test_a_sub_query_that_hides_a_blank_fails_the_check(resolver: SchemaResolver) -> None:
+    item = TemplateToCheck(
+        template_id="ex:hidden",
+        sparql=_PREFIX + "SELECT ?s WHERE { { SELECT ?s WHERE { ?s a :Person ; :name $name } } }",
+        sample_bindings={"name": "Alice"},
+    )
+    out = check_arango_template(item, resolver=resolver)
+    assert not out.ok
+    assert out.reason is not None
+    assert "sub-query" in out.reason

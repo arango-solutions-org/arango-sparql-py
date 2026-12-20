@@ -2103,9 +2103,18 @@ never runs).
 
 ### 7.8 Ontology query templates (ADR-0018)
 
-`translate(..., bindings=)` pre-binds SPARQL variables (`?name` or `$name`)
-as AQL bind parameters and never interpolates the values into the query
-text (`arango_sparql/api.py`). `arango_sparql/templates.py` checks one
+`translate(..., bindings=)` fills template blanks (`?name` or `$name`) the
+way SHACL 2017 defines pre-binding (Appendix A): each value replaces its
+variable in rdflib's parse tree before `translateQuery`
+(`arango_sparql/translate/prebind.py`), so a blank works wherever a constant
+does: a triple, a FILTER, a sub-query, EXISTS, a predicate or a class. The
+value reaches ArangoDB as a bind parameter, never as query text. As ADR-0018
+D4 requires, SHACL's rules are enforced: a query with blanks may not use
+`MINUS`, `SERVICE`, `VALUES` or `AS ?blank`, and every sub-query returns
+every blank. A blank named `$this`, `$shapesGraph` or `$currentShape`, or a
+name the query does not use, is refused (`TemplateBindingError`,
+`E_TEMPLATE_BINDING`), never translated with the blank ignored.
+`arango_sparql/templates.py` checks one
 template against an ArangoDB source: it refuses SPARQL Update, translates
 with those bindings, and optionally executes the AQL read-only under the
 mining row and time caps. A failed check is logged and skipped. Relational
