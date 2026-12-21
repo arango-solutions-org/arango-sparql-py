@@ -32,6 +32,15 @@ class UnsupportedSparqlError(SparqlError):
     code = "E_SPARQL_UNSUPPORTED"
 
 
+class TemplateBindingError(SparqlError, ValueError):
+    """Raised when a template blank cannot be filled (CDF ADR-0018 D4): a bad
+    name or value, a name the query does not use, or a query that breaks
+    SHACL 2017's pre-binding rules. Also a :class:`ValueError`, which a bad
+    binding name raised before this class existed."""
+
+    code = "E_TEMPLATE_BINDING"
+
+
 class SchemaResolutionError(SparqlError):
     """Raised when a SPARQL IRI cannot be resolved against the loaded OWL
     ontology to a physical ArangoDB collection / property."""

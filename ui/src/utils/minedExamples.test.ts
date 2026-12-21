@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { examplesForGraph, mergeSuggestions, type MinedExample } from "./minedExamples";
+import { examplesForGraph, mergeSuggestions, promptsForGraph, type MinedExample } from "./minedExamples";
 
 function example(question: string, graph: string | null): MinedExample {
   return {
@@ -28,12 +28,26 @@ describe("examplesForGraph", () => {
 });
 
 describe("mergeSuggestions", () => {
-  it("puts the user's history first, then mined examples, then schema samples", () => {
-    expect(mergeSuggestions(["my question"], [example("Who knows whom?", null)], ["list all people"])).toEqual([
-      "my question",
-      "Who knows whom?",
-      "list all people",
-    ]);
+  it("puts the user's history first, then mined examples, then saved-query prompts, then schema samples", () => {
+    expect(
+      mergeSuggestions(
+        ["my question"],
+        [example("Who knows whom?", null)],
+        ["list all people"],
+        10,
+        ["What is the blast radius of this role?"],
+      ),
+    ).toEqual(["my question", "Who knows whom?", "What is the blast radius of this role?", "list all people"]);
+  });
+
+  it("keeps a selected graph's prompts and the graph-less ones", () => {
+    const prompts = [
+      { text: "Blast radius", graph: "IAM_DEMO" },
+      { text: "Document types", graph: "docs" },
+      { text: "Roles by account", graph: null },
+    ];
+    expect(promptsForGraph(prompts, "IAM_DEMO")).toEqual(["Blast radius", "Roles by account"]);
+    expect(promptsForGraph(prompts, null)).toEqual(["Blast radius", "Document types", "Roles by account"]);
   });
 
   it("drops duplicates case-insensitively and blanks, and caps the list", () => {
