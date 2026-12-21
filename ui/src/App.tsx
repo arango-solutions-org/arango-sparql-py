@@ -985,8 +985,8 @@ function Workbench() {
           onChange={(v) => dispatch({ type: "SET_SPARQL", sparql: v })}
         />
       </div>
-      <div className="flex-1 min-h-0 flex">
-        <div className="flex-1 min-w-0">
+      <div className="flex-1 min-h-0 overflow-hidden flex">
+        <div className="flex-1 min-w-0 min-h-0 overflow-hidden">
           <SparqlEditor
             value={state.sparql}
             onChange={(v) => dispatch({ type: "SET_SPARQL", sparql: v })}
@@ -1079,7 +1079,11 @@ function Workbench() {
             onRefreshSchema={() => void handleRefreshSchema(true)}
             dispatch={dispatch}
             onSchemaLoaded={(turtle) => {
-              if (turtle) {
+              // Reconnect on reload introspects again. Keep an ontology already
+              // in the editor; Refresh schema is the explicit replace. A
+              // database switch clears the editor first, so the new database's
+              // schema still loads.
+              if (turtle && !ontologyRef.current.trim()) {
                 dispatch({ type: "SET_ONTOLOGY_TTL", ontologyTtl: turtle });
               }
             }}
@@ -1189,14 +1193,20 @@ function Workbench() {
               />
             </div>
             <div
-              className="w-1.5 flex-shrink-0 cursor-col-resize hover:bg-indigo-500/30 active:bg-indigo-500/40 transition-colors"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize ontology"
+              title="Drag to resize"
+              className="group relative w-2 flex-shrink-0 cursor-col-resize bg-gray-800 hover:bg-indigo-500/40"
               onMouseDown={(e) => {
                 e.preventDefault();
                 dragRef.current = { startX: e.clientX, startW: mappingWidth };
                 document.body.style.cursor = "col-resize";
                 document.body.style.userSelect = "none";
               }}
-            />
+            >
+              <span className="pointer-events-none absolute left-1/2 top-1/2 h-8 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-gray-500 group-hover:bg-indigo-300" />
+            </div>
           </>
         )}
 
