@@ -1277,7 +1277,8 @@ class SchemaResolver(AdvisoryLog):
         A walk names in its leading ``WITH`` only the collections it may
         reach (the range going ``OUTBOUND``, the domain going ``INBOUND``),
         so a class the mapping declares but never stored is not named: any
-        collection in ``WITH`` must exist (ERR 1203). ``None`` sends the walk
+        collection in ``WITH`` must exist (ERR 1203). An end includes every
+        transitive ``rdfs:subClassOf`` descendant of its classes. ``None`` sends the walk
         back to :meth:`vertex_collections`. Resolved quietly, as
         :meth:`store_sources` surveys the classes.
         """
@@ -1311,7 +1312,7 @@ class SchemaResolver(AdvisoryLog):
         if not class_iris:
             return None
         out: set[str] = set()
-        for iri in class_iris:
+        for iri in self._with_subclasses(class_iris):
             if not self.declares_class(iri) or self.is_reified_entry(iri):
                 return None
             try:
@@ -1324,6 +1325,25 @@ class SchemaResolver(AdvisoryLog):
                     return None
                 out.update(member.shard_family or (member.collection,))
         return tuple(sorted(out))
+
+    def _with_subclasses(self, class_iris: tuple[str, ...]) -> list[str]:
+        """*class_iris* and every transitive ``rdfs:subClassOf`` descendant, in
+        IRI order. A subclass instance is an instance of the class, so a walk
+        into the class may reach the subclass's own collection. A cycle in
+        the hierarchy is walked once."""
+        seen: set[str] = set()
+        pending = list(class_iris)
+        while pending:
+            iri = pending.pop()
+            if iri in seen:
+                continue
+            seen.add(iri)
+            pending.extend(
+                str(sub)
+                for sub in self.ontology.subjects(RDFS.subClassOf, URIRef(iri))
+                if isinstance(sub, URIRef)
+            )
+        return sorted(seen)
 
     def described_sources(self) -> tuple[tuple[str, ...], tuple[ResolvedClass, ...]]:
         """Deprecated alias of :meth:`store_sources` (shipped in 0.8.1 for

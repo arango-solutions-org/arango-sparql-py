@@ -154,3 +154,87 @@ def test_a_shard_family_ask_names_its_family_before_the_wrapper() -> None:
     result = translate("PREFIX : <http://ex.org/>\nASK { ?s a :Person ; :name ?n }", resolver=_SHARDED)
     assert _with_names(result) == {"Person_us", "Person_eu"}
     assert result.aql.split("\n", 1)[1].startswith("RETURN LENGTH(")
+
+
+_HIERARCHY = """
+@prefix : <http://ex.org/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix phys: <https://arango.solutions/phys#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+:Site a owl:Class ; phys:collectionName "Site" .
+:Radar a owl:Class ; phys:collectionName "Radar" .
+:SearchRadar a owl:Class ; rdfs:subClassOf :Radar ; phys:collectionName "SearchRadar" .
+:hosts a owl:ObjectProperty ; rdfs:domain :Site ; rdfs:range :Radar ; phys:edgeCollectionName "hosts" .
+"""
+
+
+def _hierarchy(extra: str, sparql: str):
+    resolver = SchemaResolver.from_turtle(_HIERARCHY + extra)
+    return translate("PREFIX : <http://ex.org/>\n" + sparql, resolver=resolver)
+
+
+def test_a_walk_into_a_class_names_its_subclass_collections() -> None:
+    # A SearchRadar is a Radar: a hosts edge may point at one, and a cluster
+    # refuses the walk (ERR 1521) unless the WITH names its collection.
+    result = _hierarchy("", "SELECT ?s ?r WHERE { ?s a :Site ; :hosts ?r }")
+    assert result.aql == (
+        "WITH @@c3_Radar, @@c4_SearchRadar\n"
+        "FOR doc1 IN @@c1_Site\n"
+        "FOR v2, e3 IN OUTBOUND doc1 @@c2_hosts\n"
+        "RETURN { s: NOT_NULL(doc1._uri, doc1._id), r: NOT_NULL(v2._uri, v2._id) }"
+    )
+    assert {result.bind_vars["@c3_Radar"], result.bind_vars["@c4_SearchRadar"]} == {"Radar", "SearchRadar"}
+
+
+def test_subclasses_are_followed_transitively() -> None:
+    extra = (
+        ':LongRangeSearchRadar a owl:Class ; rdfs:subClassOf :SearchRadar ; phys:collectionName "LRSR" .\n'
+    )
+    result = _hierarchy(extra, "SELECT ?s ?r WHERE { ?s a :Site ; :hosts ?r }")
+    assert _with_names(result) == {"Radar", "SearchRadar", "LRSR"}
+
+
+def test_a_subclass_in_its_parents_collection_is_named_once() -> None:
+    extra = ':FireControlRadar a owl:Class ; rdfs:subClassOf :Radar ; phys:collectionName "Radar" .\n'
+    result = _hierarchy(extra, "SELECT ?s ?r WHERE { ?s a :Site ; :hosts ?r }")
+    first = result.aql.split("\n", 1)[0]
+    assert first == "WITH @@c3_Radar, @@c4_SearchRadar"
+
+
+def test_an_inbound_walk_names_the_domain_subclasses() -> None:
+    extra = ':Airbase a owl:Class ; rdfs:subClassOf :Site ; phys:collectionName "Airbase" .\n'
+    result = _hierarchy(extra, "SELECT ?s WHERE { ?r a :Radar . ?s :hosts ?r }")
+    assert _with_names(result) == {"Site", "Airbase"}
+
+
+def test_a_subclass_cycle_is_walked_once() -> None:
+    extra = ":Radar rdfs:subClassOf :SearchRadar .\n"
+    reach = SchemaResolver.from_turtle(_HIERARCHY + extra).traversal_reach()
+    assert reach["hosts"] == (("Site",), ("Radar", "SearchRadar"))
+
+
+def test_an_any_walk_names_both_ends() -> None:
+    builder = AqlQueryBuilder().declare_traversal_vertices(
+        ["Site", "Radar", "SearchRadar", "Unrelated"], {"hosts": (("Site",), ("Radar", "SearchRadar"))}
+    )
+    builder.for_("doc1", "Site")
+    builder.for_reachable(
+        "v2",
+        "e3",
+        "doc1",
+        "hosts",
+        direction="ANY",
+        min_depth=1,
+        max_depth="@d",
+        order="@o",
+        unique_vertices="@u",
+    )
+    builder.return_scalar("v2")
+    aql, binds = builder.finalize()
+    first = aql.split("\n", 1)[0]
+    assert {binds[ref.strip()[1:]] for ref in first[len("WITH ") :].split(",")} == {
+        "Site",
+        "Radar",
+        "SearchRadar",
+    }
