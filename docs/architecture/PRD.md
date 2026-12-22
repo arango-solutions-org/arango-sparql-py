@@ -2490,10 +2490,23 @@ only.
 lifespan), so every launcher gets it, once per process; a port already in use
 logs a warning and the API keeps serving, so with `WORKER_COUNT>1` only the
 first worker is scraped. `METRICS_NAMESPACE` replaces the `arango_sparql`
-prefix. Four metrics exist so far: `requests_total`,
-`request_duration_seconds`, `active_sessions` (read at scrape time) and
+prefix. Seven metrics exist so far: `requests_total`,
+`request_duration_seconds`, `errors_total`, `llm_calls_total`,
+`llm_cost_usd_total`, `active_sessions` (read at scrape time) and
 `build_info`, whose `git_sha` is `unknown` because nothing in a deployed image
-records its commit yet. The other seven rows above are **not built yet**.
+records its commit yet. `translate_aql_size_bytes`, `warnings_total`,
+`schema_acquisitions_total` and `schema_cache_size` are **not built yet**.
+`errors_total` counts every response with status 400 or more by the `code` in
+its JSON body (`detail.code`, or `code` in the SPARQL Protocol's flat body):
+`HTTP_<status>` when there is none or the body is not JSON or exceeds 64 KiB,
+`other` when the value is not an `E_*` code; successful bodies are never read.
+`llm_calls_total`'s `outcome` is `ok` for a pipeline run's first call,
+`repair` for each repair call and `fail` for a call that raised; the NL routes
+count a run's calls as soon as it returns, so `/nl-execute` counts them even
+when its AQL then fails. `llm_cost_usd_total` adds the estimate of
+`nl2sparql/cost.py`, 0 for an unpriced model; `provider` and `model` come from
+server configuration, never a request. LLM calls the schema analyzer makes are
+not counted.
 `route` is the matched route template (`/mapping/{name}`), never the raw path:
 a request no route matched, including one a middleware such as the
 control-plane gate refused, is `unmatched`, and the bundled UI is `ui`. The
