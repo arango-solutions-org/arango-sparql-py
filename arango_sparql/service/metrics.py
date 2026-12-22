@@ -1,0 +1,301 @@
+"""Prometheus metrics on their own port (PRD §9.5, §17.2; threat model §8.6 T14).
+
+The service keeps its metrics in one :class:`~prometheus_client.CollectorRegistry`
+and serves them from a separate listener, never from the API port: an operator
+scrapes ``:METRICS_PORT/metrics`` from inside the cluster and must not expose
+that port. :func:`start_metrics_server` opens the listener once, from the app's
+startup (``app.py``), so every launcher (``main.py``, ``arango-sparql-py serve``,
+the BYOC ``entrypoint``) gets it, and a test client that never starts the app
+does not.
+
+This module holds the request-level metrics, which :class:`MetricsMiddleware`
+records for every HTTP request:
+
+* ``<ns>_requests_total{route, status_code[, tenant]}``
+* ``<ns>_request_duration_seconds{route, status_code}`` (histogram)
+* ``<ns>_active_sessions`` (gauge, read at scrape time)
+* ``<ns>_build_info{version, git_sha, python_version}`` (always 1)
+
+``route`` is the matched route template (``/mapping/{name}``), never the raw
+path, so a client cannot mint a series per URL: a request no route matched is
+``unmatched``, and the bundled UI is ``ui``. The ``tenant`` label is off unless
+``METRICS_LABEL_TENANT`` is true (§17.2). The tenant comes from the client's
+``X-Tenant-Id`` header, so at most :data:`MAX_TENANT_LABEL_VALUES` distinct
+values are labelled; the rest count as ``other``. No metric carries a session.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import platform
+import re
+import threading
+import time
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
+
+from .. import __version__
+
+logger = logging.getLogger("arango_sparql.service.metrics")
+
+DEFAULT_PORT = 9090
+DEFAULT_NAMESPACE = "arango_sparql"
+
+#: PRD §9.5: request-duration buckets, in seconds.
+DURATION_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0)
+
+#: Distinct ``tenant`` label values kept when the label is on. The value is
+#: client-supplied, so without a ceiling each new header value would be a new
+#: series held for the scrape store's retention window.
+MAX_TENANT_LABEL_VALUES = 100
+OTHER_TENANT = "other"
+
+#: The label value for a request no route matched, and for the bundled UI.
+UNMATCHED_ROUTE = "unmatched"
+UI_ROUTE = "ui"
+
+_PROMETHEUS_NAME = re.compile(r"^[a-zA-Z_:][a-zA-Z0-9_:]*$")
+_TRUE = ("1", "true", "yes", "on")
+_FALSE = ("0", "false", "no", "off")
+
+
+# ---------------------------------------------------------------------------
+# Settings (Appendix A.7)
+# ---------------------------------------------------------------------------
+
+
+def _flag(raw: str, name: str, default: bool) -> bool:
+    """*raw*, the value of variable *name*, as a boolean; *default* when unset or unreadable."""
+    raw = raw.strip().lower()
+    if not raw:
+        return default
+    if raw in _TRUE:
+        return True
+    if raw in _FALSE:
+        return False
+    logger.warning("%s=%r is not a boolean; using the default, %s", name, raw, default)
+    return default
+
+
+def metrics_enabled() -> bool:
+    """``METRICS_ENABLED`` (default true): whether the metrics listener starts."""
+    return _flag(os.getenv("METRICS_ENABLED", ""), "METRICS_ENABLED", True)
+
+
+def label_tenant() -> bool:
+    """``METRICS_LABEL_TENANT`` (default false): whether request counts carry ``tenant``."""
+    return _flag(os.getenv("METRICS_LABEL_TENANT", ""), "METRICS_LABEL_TENANT", False)
+
+
+def metrics_port() -> int:
+    """``METRICS_PORT`` (default 9090)."""
+    raw = os.getenv("METRICS_PORT", "").strip()
+    if not raw:
+        return DEFAULT_PORT
+    try:
+        port = int(raw)
+    except ValueError:
+        port = 0
+    if 1 <= port <= 65535:
+        return port
+    logger.warning("METRICS_PORT=%r is not a port number; using the default, %d", raw, DEFAULT_PORT)
+    return DEFAULT_PORT
+
+
+def metrics_namespace() -> str:
+    """``METRICS_NAMESPACE`` (default ``arango_sparql``): the metric-name prefix."""
+    raw = os.getenv("METRICS_NAMESPACE", "").strip()
+    if not raw:
+        return DEFAULT_NAMESPACE
+    if _PROMETHEUS_NAME.match(raw):
+        return raw
+    logger.warning(
+        "METRICS_NAMESPACE=%r is not a Prometheus name; using the default, %s", raw, DEFAULT_NAMESPACE
+    )
+    return DEFAULT_NAMESPACE
+
+
+# ---------------------------------------------------------------------------
+# The registry
+# ---------------------------------------------------------------------------
+
+
+class ServiceMetrics:
+    """The service's metrics, in a registry of their own.
+
+    Built once at import (:data:`METRICS`) from the settings above; tests build
+    their own with other settings.
+    """
+
+    def __init__(self, *, namespace: str, tenant_label: bool) -> None:
+        self.registry = CollectorRegistry(auto_describe=True)
+        self.tenant_label = tenant_label
+        self._tenants: set[str] = set()
+        self._tenants_lock = threading.Lock()
+        request_labels = ["route", "status_code", *(["tenant"] if tenant_label else [])]
+        self.requests = Counter(
+            "requests_total",
+            "HTTP requests answered, by route template and status code.",
+            request_labels,
+            namespace=namespace,
+            registry=self.registry,
+        )
+        self.duration = Histogram(
+            "request_duration_seconds",
+            "Time to answer an HTTP request, by route template and status code.",
+            ["route", "status_code"],
+            namespace=namespace,
+            buckets=DURATION_BUCKETS,
+            registry=self.registry,
+        )
+        self.active_sessions = Gauge(
+            "active_sessions",
+            "Sessions in this process's session table.",
+            namespace=namespace,
+            registry=self.registry,
+        )
+        self.build_info = Gauge(
+            "build_info",
+            "Always 1; labels name the build.",
+            ["version", "git_sha", "python_version"],
+            namespace=namespace,
+            registry=self.registry,
+        )
+        # Nothing in a deployed image records its commit yet (PRD §9.5).
+        self.build_info.labels(__version__, "unknown", platform.python_version()).set(1)
+
+    def tenant_value(self, tenant: str | None) -> str:
+        """The ``tenant`` label for *tenant*: ``""`` for none, ``other`` past the ceiling."""
+        if not tenant:
+            return ""
+        with self._tenants_lock:
+            if tenant in self._tenants:
+                return tenant
+            if len(self._tenants) < MAX_TENANT_LABEL_VALUES:
+                self._tenants.add(tenant)
+                return tenant
+        return OTHER_TENANT
+
+    def observe(self, *, route: str, status_code: int, seconds: float, tenant: str | None) -> None:
+        status = str(status_code)
+        if self.tenant_label:
+            self.requests.labels(route, status, self.tenant_value(tenant)).inc()
+        else:
+            self.requests.labels(route, status).inc()
+        self.duration.labels(route, status).observe(seconds)
+
+
+def _count_sessions() -> int:
+    from .security import _sessions
+
+    return len(_sessions)
+
+
+METRICS = ServiceMetrics(namespace=metrics_namespace(), tenant_label=label_tenant())
+METRICS.active_sessions.set_function(_count_sessions)
+
+
+# ---------------------------------------------------------------------------
+# Recording requests
+# ---------------------------------------------------------------------------
+
+
+def route_label(scope: dict[str, Any]) -> str:
+    """The route template the router matched for *scope*, or a fixed stand-in."""
+    route = scope.get("route")
+    if route is None:
+        return UNMATCHED_ROUTE
+    path = getattr(route, "path", None)
+    if not path or path == "/":
+        # The bundled UI is mounted at "/" (static.py); a root-path API route
+        # would also land here, and there is none.
+        return UI_ROUTE if getattr(route, "name", None) == "spa" else (path or UNMATCHED_ROUTE)
+    return str(path)
+
+
+class MetricsMiddleware:
+    """ASGI middleware: count and time every HTTP request into :data:`METRICS`.
+
+    Raw ASGI, like :class:`~.observability.CorrelationIdMiddleware`, so a
+    streamed response is not buffered. It is the outermost middleware
+    (``service/__init__.py``), so a request another middleware refuses is
+    counted too; such a request never reaches the router and is ``unmatched``.
+    The router writes the matched route into the shared scope, so it is read
+    after the app has answered. A request that raises before sending a status
+    counts as 500. The tenant is read from the headers the way the log context
+    reads it, because the correlation middleware has reset that context by now.
+    """
+
+    def __init__(self, app: Callable[..., Awaitable[None]], *, metrics: ServiceMetrics | None = None) -> None:
+        self.app = app
+        self.metrics = metrics
+
+    async def __call__(self, scope: dict[str, Any], receive: Callable, send: Callable) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        metrics = self.metrics or METRICS
+        status = 500
+        started = time.perf_counter()
+
+        async def _send(message: dict[str, Any]) -> None:
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = int(message["status"])
+            await send(message)
+
+        try:
+            await self.app(scope, receive, _send)
+        finally:
+            metrics.observe(
+                route=route_label(scope),
+                status_code=status,
+                seconds=time.perf_counter() - started,
+                tenant=_tenant(scope) if metrics.tenant_label else None,
+            )
+
+
+def _tenant(scope: dict[str, Any]) -> str | None:
+    from .observability import _tenant_from_headers
+
+    headers: dict[bytes, bytes] = {}
+    for name, value in scope.get("headers", []):
+        headers.setdefault(name, value)
+    return _tenant_from_headers(headers)
+
+
+# ---------------------------------------------------------------------------
+# The listener
+# ---------------------------------------------------------------------------
+
+_server_lock = threading.Lock()
+_server_started = False
+
+
+def start_metrics_server() -> bool:
+    """Open the metrics listener on ``METRICS_PORT``, once per process.
+
+    Returns whether a listener is running. Never raises: a port already in use
+    (a second worker, a reload) logs a warning and the API keeps serving.
+    """
+    global _server_started
+    if not metrics_enabled():
+        logger.info("metrics disabled (METRICS_ENABLED=false)")
+        return False
+    with _server_lock:
+        if _server_started:
+            return True
+        port = metrics_port()
+        try:
+            from prometheus_client import start_http_server
+
+            start_http_server(port, registry=METRICS.registry)
+        except OSError as exc:
+            logger.warning("metrics listener not started on port %d: %s", port, exc)
+            return False
+        _server_started = True
+        logger.info("metrics listening on port %d at /metrics", port)
+        return True

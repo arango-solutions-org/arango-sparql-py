@@ -2263,7 +2263,7 @@ deferred / accepted (with rationale).
 | T11 | SSRF via `/connect` to cloud metadata | **E** | 1, 2 | Untrusted client `/connect`-s to `http://169.254.169.254/…` | §8.4 SSRF guard: literal cloud-metadata hosts always rejected, in any spelling the resolver reads without DNS; in `PUBLIC_MODE` private IPs also rejected; **no** DNS resolution is performed | `tests/security/test_ssrf_guard.py` |
 | T12 | Tenant-isolation bypass | **E** | 1, 2 | Client crafts SPARQL whose translated AQL reaches another tenant's collections | Tenant-scope filter (§6.5) is **emitted by the translator**, not by user input: there is no SPARQL path that suppresses it, and a tenant-scoped class with no tenant is refused (422). Its value is the request's `X-Tenant-Id` (else `ARANGO_SPARQL_DEFAULT_TENANT`) in every mode; under a control plane it is not yet tied to the verified tenant (#299) | `tests/translate/test_tenant_commitment.py`, `tests/sparql_protocol/test_tenant.py::test_sparql_cross_tenant_join_returns_422`, `tests/sparql_protocol/test_tenant.py::test_sparql_without_tenant_for_scoped_class_returns_422`, `tests/integration/test_tenant_commitment_live.py::test_every_nested_read_is_held_to_the_callers_tenant` |
 | T13 | SQL/AQL injection via parameter binding | **E** | 1, 2 | User supplies a value that escapes the `@bind` and lands as raw AQL | All values flow through `AqlQueryBuilder.bind(...)`, executed as python-arango bind variables; collection names are bound (`@@c…`); a mapped field name is written bare only when it is an identifier, else bound or backtick-quoted, and refused if it holds a backtick or backslash | `tests/security/test_no_aql_injection.py` |
-| T14 | Metrics exposure leaking PII | **I** | 5 | Tenant labels in Prometheus reveal tenant existence to anyone scraping | **Not built:** the service exposes no metrics, so there are no labels to leak; `METRICS_LABEL_TENANT`, the `:9090` port and `arango_sparql_build_info` do not exist yet (Appendix A.7). When metrics land, tenant labels MUST default off | **Not built:** nothing to assert until metrics exist |
+| T14 | Metrics exposure leaking PII | **I** | 5 | Tenant labels in Prometheus reveal tenant existence to anyone scraping | Metrics are served on their own port (`METRICS_PORT`, default 9090), never the API port, for in-cluster scrape only. The `tenant` label is off unless `METRICS_LABEL_TENANT=true`, and then holds at most 100 client-supplied values (the rest are `other`); no metric carries a session; `route` is the route template, never a raw path that could name a tenant (§9.5 as built) | `tests/security/test_metrics.py` |
 | T15 | Log exfiltration via `/explain` / `/profile` echoing query text | **I** | 1 | User triggers `/explain` then reads logs | Query bodies are NOT logged; only sizes (`sparql_len`, `aql_len`) and timing (§9.1) | `tests/security/test_no_body_in_logs.py` |
 | T16 | Supply-chain compromise of LLM provider | **I**, **T** | 4 | Adversarial provider returns SPARQL that maliciously selects extra columns | Generated SPARQL is parsed and re-translated through the resolver, so every name it uses reaches AQL bound or quoted (T13), never as raw text. The projection is not capped (accepted below); `ForbidUnboundProjection` checks that projected variables are bound | `tests/security/test_nl_safety.py::test_nl_translate_answers_with_aql_only_from_the_translator`, `tests/security/test_no_aql_injection.py` |
 | T17 | Dependency CVE in `rdflib` / `pyoxigraph` / `python-arango` | **I**, **D** | n/a | Known vuln in transitive | `scripts/audit_dependencies.sh` runs `pip-audit` over the Python packages the Docker image installs (pip's resolution of `.[service,nl,cli]`, which is not the lock) and over `uv.lock`, and `npm audit --omit=dev` over the workbench; `.github/workflows/dependency-audit.yml` runs it on every pull request, on `main` and weekly. A finding fails the job; it is fixed by raising the dependency (`uv lock --upgrade-package`), or ignored only with a reviewed `--ignore-vuln` and its removal condition. **Not built:** Dependabot (the repository has Dependabot alerts and security updates off), so fixes are raised by hand | `tests/security/test_dependency_audit.py`; **Process:** the weekly audit run |
@@ -2484,6 +2484,23 @@ only.
 | `arango_sparql_llm_cost_usd_total` | `provider`, `model` | Cumulative; rate gives per-second spend |
 | `arango_sparql_active_sessions` *(gauge)* | — | |
 | `arango_sparql_build_info` *(gauge)* | `version`, `git_sha`, `python_version` | Always `1`; for build-tagging |
+
+**As built** (`arango_sparql/service/metrics.py`, asserted by
+`tests/security/test_metrics.py`). The listener starts with the app (its
+lifespan), so every launcher gets it, once per process; a port already in use
+logs a warning and the API keeps serving, so with `WORKER_COUNT>1` only the
+first worker is scraped. `METRICS_NAMESPACE` replaces the `arango_sparql`
+prefix. Four metrics exist so far: `requests_total`,
+`request_duration_seconds`, `active_sessions` (read at scrape time) and
+`build_info`, whose `git_sha` is `unknown` because nothing in a deployed image
+records its commit yet. The other seven rows above are **not built yet**.
+`route` is the matched route template (`/mapping/{name}`), never the raw path:
+a request no route matched, including one a middleware such as the
+control-plane gate refused, is `unmatched`, and the bundled UI is `ui`. The
+request middleware is the outermost one, so refusals are counted. With
+`METRICS_LABEL_TENANT=true` the `tenant` value comes from the client's
+`X-Tenant-Id`, so at most 100 distinct values are kept (`MAX_TENANT_LABEL_VALUES`)
+and the rest count as `other`; a request with no tenant has `tenant=""`.
 
 **OpenTelemetry tracing** is opt-in via `OTEL_EXPORTER_OTLP_ENDPOINT`. When
 set, the service emits spans for every route plus child spans for
@@ -3399,6 +3416,7 @@ elsewhere name them in that row's **Asserted by** cell.
 | `test_dependency_audit.py` | T17 — the dependency audit covers the extras the Docker image installs and the workflow runs every check, on changes and weekly |
 | `test_error_redaction.py` | T6 — `_sanitize_error` patterns, nested and request-validation redaction, a `/connect` failure |
 | `test_session_tokens.py` | T1 — 256-bit tokens new per connection; expiry refuses, drops and prunes; use extends a session |
+| `test_metrics.py` | T14 — no `tenant` label unless opted in, and then at most 100 values; no session label; `route` is the template; the API port does not serve `/metrics` |
 | `test_nl_safety.py` | T9, T16 — an LLM answer that is an Update, a `SERVICE` call or AQL is refused and never runs |
 | `test_query_caps.py` | T8 — the runtime limit and row cap every query route uses: settings cannot switch them off, a killed query is a 504, a truncated cursor is closed |
 | `test_rate_limit_key.py` | T8, T10 — the rate limits count a live session or the address, not any `Authorization` value |
@@ -4762,7 +4780,8 @@ Default-OFF for both metrics and logs. Operators opt in **per surface**:
 * **Metrics (Prometheus, §9.5)**:
   * `tenant` label — controlled by `METRICS_LABEL_TENANT` (default
     `false`). Off because Prometheus retention is typically 14d–1y and
-    label cardinality persists through that window.
+    label cardinality persists through that window. When on, at most 100
+    distinct (client-supplied) values are labelled; the rest are `other`.
   * No session-level metric labels at any opt-in (cardinality risk).
 * **OpenTelemetry spans (§9.5)**:
   * `tenant` attribute — controlled by `OTEL_INCLUDE_TENANT` (default
@@ -5121,10 +5140,10 @@ execute, schema, rule-based `/nl-samples`) keeps working.
 
 | Env var | Default | Required? | Description |
 | --- | --- | --- | --- |
-| `METRICS_ENABLED` | `true` | no | **Not implemented:** nothing reads this variable yet. Toggles the `/metrics` endpoint and the metrics port listener |
-| `METRICS_PORT` | `9090` | no | **Not implemented:** nothing reads this variable yet. Separate port for Prometheus scrape (NEVER expose publicly) |
-| `METRICS_NAMESPACE` | `arango_sparql` | no | **Not implemented:** nothing reads this variable yet. Metric-name prefix |
-| `METRICS_LABEL_TENANT` | `false` | no | **Not implemented:** nothing reads this variable yet. Add `tenant` label to per-request metrics (off by default — see §17.2) |
+| `METRICS_ENABLED` | `true` | no | Whether the metrics listener starts (§9.5). A value that is not a boolean logs a warning and the default applies |
+| `METRICS_PORT` | `9090` | no | Separate port for Prometheus scrape at `/metrics` (NEVER expose publicly). A value outside 1–65535 logs a warning and 9090 applies |
+| `METRICS_NAMESPACE` | `arango_sparql` | no | Metric-name prefix. A value that is not a Prometheus name logs a warning and the default applies |
+| `METRICS_LABEL_TENANT` | `false` | no | Add a `tenant` label to `requests_total`, at most 100 distinct values (§9.5, §17.2). A value that is not a boolean counts as `false` |
 | `LOG_INCLUDE_TENANT` | `true` outside `PUBLIC_MODE`; `false` in `PUBLIC_MODE` | no | **Not implemented:** nothing reads this variable yet. The setting that works is `ARANGO_SPARQL_LOG_INCLUDE_TENANT` (A.1). Whether the JSON log envelope (§9.5) carries the `tenant` field. Privacy-default per §17.2. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | empty | no | **Not implemented:** nothing reads this variable yet. When set, OpenTelemetry tracing is enabled |
 | `OTEL_SERVICE_NAME` | `arango-sparql-py` | no | **Not implemented:** nothing reads this variable yet. OTel service-name attribute |
