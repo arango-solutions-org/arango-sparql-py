@@ -189,6 +189,7 @@ cases:
       PREFIX : <http://example.org/>
       SELECT ?a ?b WHERE { ?a a :Person . ?a :knows ?b }
     expected_aql: |
+      WITH @@c1_Persons
       FOR doc1 IN @@c1_Persons
       FOR v2, e3 IN OUTBOUND doc1 @@c2_Rels
       FILTER e3.`graph` == @_p1_graph
@@ -204,6 +205,7 @@ cases:
       PREFIX : <http://example.org/>
       SELECT ?a ?b WHERE { ?b a :Person . ?a :knows ?b }
     expected_aql: |
+      WITH @@c1_Persons
       FOR doc1 IN @@c1_Persons
       FOR doc4 IN UNION(
       (

@@ -213,7 +213,9 @@ def test_a_supertype_range_looks_the_object_up_in_each_member() -> None:
         " rdfs:range :Message ."
     )
     aql = _aql(ttl, "SELECT ?p WHERE { ?p :likes :post1 }")
-    assert aql.startswith("FOR doc3 IN UNION(\n(\n  FOR doc1 IN @@c1_Comment\n")
+    # The walk names every collection it may reach first (ERR 1521 on a cluster).
+    assert aql.startswith("WITH ")
+    assert aql.split("\n", 1)[1].startswith("FOR doc3 IN UNION(\n(\n  FOR doc1 IN @@c1_Comment\n")
     assert "  FOR doc2 IN @@c2_Post\n" in aql
     assert "FOR v4, e5 IN INBOUND doc3 @@c3_likes\n" in aql
 

@@ -14,7 +14,7 @@ visitor methods are ported via the SPARQL→AQL skill recipe.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any
@@ -361,6 +361,22 @@ class AqlQueryBuilder:
     :meth:`finalize` prepends (PRD §6.5.3). Order-preserving and
     de-duplicated by string equality — two triples that both
     reference the ``[us, eu, apac]`` family produce one ``WITH`` line."""
+    _traversal_vertices: tuple[str, ...] = ()
+    """Every vertex collection of the mapping
+    (:meth:`declare_traversal_vertices`): what a walk may reach when the
+    mapping leaves the end it walks to open."""
+    _traversal_reach: Mapping[str, tuple[tuple[str, ...] | None, tuple[str, ...] | None]] = field(
+        default_factory=dict
+    )
+    """Per edge collection, the ``(domain, range)`` collections its edges'
+    ends are stored in, ``None`` for an open end
+    (:meth:`declare_traversal_vertices`)."""
+    _reached: list[str] = field(default_factory=list)
+    """The vertex collections this builder's walks, and those of children it
+    absorbed, may reach. A cluster refuses a traversal that reaches a
+    collection the query's leading ``WITH`` does not name (ERR 1521), and
+    every collection a ``WITH`` names must exist (ERR 1203), so
+    :meth:`finalize` names these and no others."""
     _sort_keys: list[str] = field(default_factory=list)
     """Pending ``SORT`` keys, joined into a single comma-separated clause
     by :meth:`finalize`. Each entry is a ``"<expr> <ASC|DESC>"`` string
@@ -633,6 +649,45 @@ class AqlQueryBuilder:
         """
         return tuple(self._scanned_aliases)
 
+    def declare_traversal_vertices(
+        self,
+        collections: Iterable[str],
+        reach: Mapping[str, tuple[tuple[str, ...] | None, tuple[str, ...] | None]] | None = None,
+    ) -> AqlQueryBuilder:
+        """Record the vertex collections a traversal of this query may reach.
+
+        *reach* maps an edge collection to the collections its edges'
+        ``_from`` and ``_to`` ends are stored in
+        (:meth:`SchemaResolver.traversal_reach`); *collections* is every
+        document collection of the mapping, used for an end *reach* leaves
+        open (``None``) and for an edge collection it does not list. A walk
+        (:meth:`for_traversal` other than ``ANY``, :meth:`for_reachable`)
+        names the collections at the end it walks to in the leading
+        ``WITH``; a query that walks no edge is unchanged. Children spawned
+        afterwards inherit both.
+        """
+        names = tuple(collections)
+        ends = dict(reach or {})
+        for name in (*names, *(n for pair in ends.values() for end in pair for n in end or ())):
+            if not isinstance(name, str) or not name:
+                raise ValueError(f"invalid vertex collection name: {name!r}")
+        self._traversal_vertices = tuple(dict.fromkeys(names))
+        self._traversal_reach = ends
+        return self
+
+    def _record_walk(self, edge_collection: str, direction: str) -> None:
+        domain, range_ = self._traversal_reach.get(edge_collection, (None, None))
+        if direction == "OUTBOUND":
+            ends = [range_]
+        elif direction == "INBOUND":
+            ends = [domain]
+        else:
+            ends = [domain, range_]
+        for end in ends:
+            for name in self._traversal_vertices if end is None else end:
+                if name not in self._reached:
+                    self._reached.append(name)
+
     def for_traversal(
         self,
         vertex_alias: str,
@@ -692,6 +747,7 @@ class AqlQueryBuilder:
                 f"FOR {vertex_alias}, {edge_alias} IN {direction} {start_alias} {coll_ref}",
             )
         )
+        self._record_walk(edge_collection, direction)
         return self
 
     def for_reachable(
@@ -744,6 +800,7 @@ class AqlQueryBuilder:
             text += f" PRUNE {prune}"
         text += f" OPTIONS {{ order: {order}, uniqueVertices: {unique_vertices} }}"
         self._body_clauses.append(_Clause(_ClauseKind.FOR, text))
+        self._record_walk(edge_collection, direction)
         return self
 
     def for_sharded(
@@ -972,6 +1029,8 @@ class AqlQueryBuilder:
         child._bind_counter = self._bind_counter
         child._alias_counter = self._alias_counter
         child._coll_counter = self._coll_counter
+        child._traversal_vertices = self._traversal_vertices
+        child._traversal_reach = self._traversal_reach
         return child
 
     def absorb_child(self, child: AqlQueryBuilder) -> str:
@@ -1016,6 +1075,15 @@ class AqlQueryBuilder:
         self._bind_counter = max(self._bind_counter, child._bind_counter)
         self._alias_counter = max(self._alias_counter, child._alias_counter)
         self._coll_counter = max(self._coll_counter, child._coll_counter)
+        # WITH is legal only as the first clause of the whole query (ERR 1501
+        # inside a subquery, #231): a child names its collections here, and
+        # the root's finalize() writes them.
+        for name in child._with_collections:
+            if name not in self._with_collections:
+                self._with_collections.append(name)
+        for name in child._reached:
+            if name not in self._reached:
+                self._reached.append(name)
         return inner_aql
 
     def for_union(
@@ -1461,14 +1529,16 @@ class AqlQueryBuilder:
         if not any(c.kind == _ClauseKind.FOR for c in self._body_clauses):
             raise AqlEmitError("query has no FOR clause; every BGP/SELECT translation needs at least one")
         with_clause: str | None = None
-        if self._with_collections:
+        with_names = list(self._with_collections)
+        with_names += [n for n in self._reached if n not in with_names]
+        if with_names and not self._is_child:
             # ArangoDB cluster mode: ``WITH`` must be the FIRST clause
             # so the planner knows which collections to lock at parse
             # time (PRD §6.5.3). Bind every member as a ``@@coll``
             # placeholder — :meth:`bind_collection` is idempotent so
             # we always end up referencing the SAME bind name that
             # the per-shard FOR sub-scans use, never a new one.
-            refs = ", ".join(self.bind_collection(name) for name in self._with_collections)
+            refs = ", ".join(self.bind_collection(name) for name in with_names)
             with_clause = f"WITH {refs}"
         ordered: list[_Clause] = []
         if not self._is_child:
@@ -1534,8 +1604,6 @@ class AqlQueryBuilder:
                 ordered.append(self._limit_clause)
             ordered.append(self._return_clause)
             body = "\n".join(c.text for c in ordered)
-        if with_clause is not None:
-            body = f"{with_clause}\n{body}"
         if self._ask_mode:
             # Wrap the assembled body in a LENGTH() probe so the executor
             # gets a single-row boolean result rather than a SPARQL-shaped
@@ -1545,4 +1613,7 @@ class AqlQueryBuilder:
             aql = f"RETURN LENGTH(\n{indented}\n) > 0"
         else:
             aql = body
+        if with_clause is not None:
+            # After the ASK wrapper: inside it, WITH is a syntax error (ERR 1501).
+            aql = f"{with_clause}\n{aql}"
         return aql, dict(self._bind_vars)

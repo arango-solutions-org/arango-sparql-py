@@ -93,7 +93,10 @@ def test_the_nodes_are_listed_once_per_query(db: Any) -> None:
     # root LET, read once, and every node pairs with every ``?x``.
     load(db, EDGE)
     result = translate_case(EDGE, "SELECT ?x ?s WHERE { ?x :label ?l . ?s :next* ?s }")
-    assert result.aql.startswith("LET nodes")
+    # The walk's WITH comes first (ERR 1521 on a cluster), then the root LET.
+    first, rest = result.aql.split("\n", 1)
+    assert first.startswith("WITH ")
+    assert rest.startswith("LET nodes")
     rows = list(db.aql.execute(result.aql, bind_vars=result.bind_vars))
     nodes = {r["s"] for r in rows}
     assert nodes >= {"L0", "L3", EX + "h", EX + "Node"}
