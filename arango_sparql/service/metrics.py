@@ -24,7 +24,23 @@ and the NL routes record each LLM call (``routes/nl.py``):
 * ``<ns>_llm_cost_usd_total{provider, model}``: the estimated cost; an
   unpriced model adds 0 (``nl2sparql/cost.py``)
 
-besides ``<ns>_active_sessions`` (gauge, read at scrape time) and
+The query routes record each translation they answer with:
+
+* ``<ns>_translate_aql_size_bytes{feature_set}`` (histogram): the AQL's size, by
+  the SPARQL features the query uses (``translate/features.py``)
+* ``<ns>_warnings_total{code}``: each advisory of the translation, of the NL
+  pipeline, of a truncated result, of an OWL import, and of a schema analysis
+  (once, when it runs, not each time its cached result is served)
+
+and the schema routes each schema they read or build (``routes/schema.py``):
+
+* ``<ns>_schema_acquisitions_total{outcome}``: ``hit`` for a request served
+  from the cache; an analysis that ran is one of ``miss``,
+  ``fallback_heuristic`` (the analyzer was unavailable) or ``fail``
+
+besides ``<ns>_active_sessions`` and ``<ns>_schema_cache_size{tier}``
+(gauges, read at scrape time), ``<ns>_llm_hourly_budget_usd`` (a gauge holding
+``LLM_HOURLY_BUDGET_USD``, for the alert that compares spend with it) and
 ``<ns>_build_info{version, git_sha, python_version}`` (always 1).
 
 ``route`` is the matched route template (``/mapping/{name}``), never the raw
@@ -39,12 +55,13 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import platform
 import re
 import threading
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
 from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
@@ -58,6 +75,18 @@ DEFAULT_NAMESPACE = "arango_sparql"
 
 #: PRD §9.5: request-duration buckets, in seconds.
 DURATION_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0)
+
+#: ``translate_aql_size_bytes`` buckets: 256 bytes to 256 KiB.
+AQL_SIZE_BUCKETS = tuple(float(2**n) for n in range(8, 19))
+#: The ``feature_set`` of a query that uses none of the named features.
+NO_FEATURES = "none"
+
+#: ``schema_acquisitions_total``'s ``outcome`` values.
+SCHEMA_OUTCOMES = ("hit", "miss", "fail", "fallback_heuristic")
+#: ``schema_cache_size``'s ``tier`` for the in-process cache.
+L1_TIER = "l1_inproc"
+
+DEFAULT_LLM_HOURLY_BUDGET_USD = 5.0
 
 #: Distinct ``tenant`` label values kept when the label is on. The value is
 #: client-supplied, so without a ceiling each new header value would be a new
@@ -74,6 +103,9 @@ UI_ROUTE = "ui"
 MAX_ERROR_BODY_BYTES = 64 * 1024
 #: A stable error code. Anything else a body calls a code counts as ``other``.
 _ERROR_CODE = re.compile(r"^E_[A-Z0-9_]{1,64}$")
+#: A stable warning code. The service's start with ``W_``; the analyzer's need not,
+#: and an NL answer can carry a refusal's ``E_`` code as a warning.
+_WARNING_CODE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
 OTHER_CODE = "other"
 
 _PROMETHEUS_NAME = re.compile(r"^[a-zA-Z_:][a-zA-Z0-9_:]*$")
@@ -137,6 +169,28 @@ def metrics_namespace() -> str:
     return DEFAULT_NAMESPACE
 
 
+def llm_hourly_budget_usd() -> float:
+    """``LLM_HOURLY_BUDGET_USD`` (default 5.00): what alert ``SparqlLLMCostBudget`` allows an hour.
+
+    Reporting only: the service never refuses a call for it. ``0`` alerts on any spend.
+    """
+    raw = os.getenv("LLM_HOURLY_BUDGET_USD", "").strip()
+    if not raw:
+        return DEFAULT_LLM_HOURLY_BUDGET_USD
+    try:
+        budget = float(raw)
+    except ValueError:
+        budget = math.nan
+    if math.isfinite(budget) and budget >= 0:
+        return budget
+    logger.warning(
+        "LLM_HOURLY_BUDGET_USD=%r is not an amount; using the default, %.2f",
+        raw,
+        DEFAULT_LLM_HOURLY_BUDGET_USD,
+    )
+    return DEFAULT_LLM_HOURLY_BUDGET_USD
+
+
 # ---------------------------------------------------------------------------
 # The registry
 # ---------------------------------------------------------------------------
@@ -151,6 +205,7 @@ class ServiceMetrics:
 
     def __init__(self, *, namespace: str, tenant_label: bool) -> None:
         self.registry = CollectorRegistry(auto_describe=True)
+        self.namespace = namespace
         self.tenant_label = tenant_label
         self._tenants: set[str] = set()
         self._tenants_lock = threading.Lock()
@@ -207,6 +262,45 @@ class ServiceMetrics:
             registry=self.registry,
         )
 
+        self.llm_hourly_budget = Gauge(
+            "llm_hourly_budget_usd",
+            "LLM_HOURLY_BUDGET_USD: the hourly LLM spend the cost alert allows, in US dollars.",
+            namespace=namespace,
+            registry=self.registry,
+        )
+        self.aql_size = Histogram(
+            "translate_aql_size_bytes",
+            "Size of the AQL a query was translated to, by the SPARQL features it uses.",
+            ["feature_set"],
+            namespace=namespace,
+            buckets=AQL_SIZE_BUCKETS,
+            registry=self.registry,
+        )
+        self.warnings = Counter(
+            "warnings_total",
+            "Warnings emitted, by code.",
+            ["code"],
+            namespace=namespace,
+            registry=self.registry,
+        )
+        self.schema_acquisitions = Counter(
+            "schema_acquisitions_total",
+            "Schemas served from the cache (hit) and analyses run (miss, fallback_heuristic, fail).",
+            ["outcome"],
+            namespace=namespace,
+            registry=self.registry,
+        )
+        for outcome in SCHEMA_OUTCOMES:
+            # Present from the start, so a rate sees the first failure.
+            self.schema_acquisitions.labels(outcome)
+        self.schema_cache_size = Gauge(
+            "schema_cache_size",
+            "Database schemas held in this process's cache.",
+            ["tier"],
+            namespace=namespace,
+            registry=self.registry,
+        )
+
     def tenant_value(self, tenant: str | None) -> str:
         """The ``tenant`` label for *tenant*: ``""`` for none, ``other`` past the ceiling."""
         if not tenant:
@@ -242,6 +336,30 @@ class ServiceMetrics:
             # Keep the series present, so a rate over it reads 0 rather than nothing.
             self.llm_cost.labels(provider, model)
 
+    def observe_translation(self, result: Any) -> None:
+        """One translation answered: a ``TranslateResult`` or an NL ``PipelineOutcome``.
+
+        An outcome with no AQL (the translation failed) has only warnings to count.
+        """
+        if result.aql:
+            feature_set = ",".join(result.features) or NO_FEATURES
+            self.aql_size.labels(feature_set).observe(len(result.aql.encode("utf-8")))
+        self.observe_warnings(result.warnings or ())
+
+    def observe_warnings(self, warnings: Iterable[Any]) -> None:
+        """Count *warnings*. One of severity ``info`` describes normal operation and is not one."""
+        for warning in warnings:
+            if isinstance(warning, dict) and warning.get("severity") != "info":
+                self.observe_warning(warning.get("code"))
+
+    def observe_warning(self, code: Any) -> None:
+        known = isinstance(code, str) and _WARNING_CODE.match(code)
+        self.warnings.labels(code if known else OTHER_CODE).inc()
+
+    def observe_schema_acquisition(self, outcome: str) -> None:
+        """*outcome* is one of :data:`SCHEMA_OUTCOMES`."""
+        self.schema_acquisitions.labels(outcome).inc()
+
 
 def _count_sessions() -> int:
     from .security import _sessions
@@ -249,8 +367,16 @@ def _count_sessions() -> int:
     return len(_sessions)
 
 
+def _count_cached_schemas() -> int:
+    from .routes.schema import _resolve_schema_cache
+
+    return len(_resolve_schema_cache())
+
+
 METRICS = ServiceMetrics(namespace=metrics_namespace(), tenant_label=label_tenant())
 METRICS.active_sessions.set_function(_count_sessions)
+METRICS.schema_cache_size.labels(L1_TIER).set_function(_count_cached_schemas)
+METRICS.llm_hourly_budget.set(llm_hourly_budget_usd())
 
 
 # ---------------------------------------------------------------------------

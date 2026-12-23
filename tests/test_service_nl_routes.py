@@ -682,3 +682,29 @@ def test_nl_execute_counts_its_llm_cost_even_when_the_aql_times_out(
     assert resp.status_code == 504, resp.text
     assert _llm_calls(fresh_metrics, "ok") == 1.0
     assert _llm_cost(fresh_metrics) == pytest.approx(0.000045)
+
+
+def test_an_nl_answer_counts_its_translation_and_warnings(
+    client: TestClient, override_llm, fresh_metrics
+) -> None:
+    """The translation answered with, once: not the attempt the repair replaced."""
+    override_llm([_llm(_wrap(BAD_SPARQL)), _llm(_wrap(GOOD_SPARQL))])
+    resp = client.post(
+        "/nl-translate", json={"nl": "find people with names", "ontology_ttl": ONTOLOGY_TTL, "max_repairs": 1}
+    )
+    assert resp.status_code == 200, resp.text
+    value = fresh_metrics.registry.get_sample_value
+    size = "arango_sparql_translate_aql_size_bytes"
+    assert value(f"{size}_count", {"feature_set": "BGP"}) == 1.0
+    assert value(f"{size}_sum", {"feature_set": "BGP"}) == len(resp.json()["aql"].encode())
+    assert value("arango_sparql_warnings_total", {"code": "W_NL_REPAIRED"}) == 1.0
+
+
+def test_a_failed_nl_translation_counts_its_warning(client: TestClient, override_llm, fresh_metrics) -> None:
+    override_llm([_llm(_wrap(BAD_SPARQL))])
+    resp = client.post(
+        "/nl-translate", json={"nl": "find people with names", "ontology_ttl": ONTOLOGY_TTL, "max_repairs": 0}
+    )
+    assert resp.status_code == 422, resp.text
+    value = fresh_metrics.registry.get_sample_value
+    assert value("arango_sparql_warnings_total", {"code": "W_NL_TRANSLATION_FAILED"}) == 1.0

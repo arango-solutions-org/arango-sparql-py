@@ -1,0 +1,93 @@
+# Reference alerting rules for arango-sparql-py (PRD §9.7).
+#
+# Load with Prometheus' `rule_files`. The metrics come from the service's
+# metrics port (METRICS_PORT, default 9090; PRD §9.5), and each rule is
+# evaluated per scrape `job`, summed over its replicas. The names assume the
+# default METRICS_NAMESPACE, `arango_sparql`: change them if you change it.
+#
+# tests/security/test_alert_rules.py checks every metric, label and label value
+# named here against the ones the service exports.
+groups:
+  - name: arango-sparql-py
+    rules:
+      - alert: SparqlHighErrorRate
+        # Every response with status 400 or more counts, client mistakes included.
+        expr: |
+          sum by (job) (rate(arango_sparql_errors_total[5m]))
+            / sum by (job) (rate(arango_sparql_requests_total[5m])) > 0.05
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: "{{ $labels.job }}: {{ $value | humanizePercentage }} of requests fail"
+          description: >-
+            Check the distribution of arango_sparql_errors_total by code;
+            a schema regression is the likely cause.
+
+      - alert: SparqlSlowTranslate
+        expr: |
+          histogram_quantile(0.95, sum by (job, le) (
+            rate(arango_sparql_request_duration_seconds_bucket{route="/translate"}[5m]))) > 0.06
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.job }}: /translate p95 is {{ $value | humanizeDuration }}"
+          description: >-
+            Compare arango_sparql_schema_acquisitions_total for miss and hit,
+            and arango_sparql_translate_aql_size_bytes by feature_set.
+
+      - alert: SparqlSlowExecute
+        expr: |
+          histogram_quantile(0.95, sum by (job, le) (
+            rate(arango_sparql_request_duration_seconds_bucket{route="/execute"}[5m]))) > 0.5
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.job }}: /execute p95 is {{ $value | humanizeDuration }}"
+          description: An AQL plan may have regressed; run the slow query through /profile.
+
+      - alert: SparqlSchemaAcquisitionFailures
+        expr: |
+          sum by (job) (rate(arango_sparql_schema_acquisitions_total{outcome="fail"}[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "{{ $labels.job }}: schema analyses are failing"
+          description: The analyzer is down, or its contract has drifted (PRD §12.1).
+
+      - alert: SparqlLLMCostBudget
+        # The budget is the service's LLM_HOURLY_BUDGET_USD, exported as a gauge.
+        expr: |
+          sum by (job) (increase(arango_sparql_llm_cost_usd_total[1h]))
+            > on (job) max by (job) (arango_sparql_llm_hourly_budget_usd)
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.job }}: ${{ $value | humanize }} of LLM calls in the last hour, over budget"
+          description: >-
+            A prompt regression, or abuse of the NL routes. Compare
+            arango_sparql_llm_calls_total for repair and ok.
+
+      - alert: SparqlNoSessions
+        # Drop this rule on staging, where no sessions for a day is normal.
+        expr: sum by (job) (arango_sparql_active_sessions) == 0
+        for: 24h
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $labels.job }}: no session for 24 hours"
+          description: Possibly a deploy, DNS or authentication misconfiguration.
+
+      - alert: SparqlReadinessFailing
+        # /health/ready answers JSON, which Prometheus cannot scrape itself: probe it
+        # with blackbox_exporter under this job name.
+        expr: probe_success{job="arango-sparql-py-ready"} == 0
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "{{ $labels.instance }} is not ready"
+          description: The service cannot reach ArangoDB. See PRD §15.6.

@@ -80,7 +80,7 @@ from ...errors import (
 )
 from ...translate.parser import parse_sparql
 from ...translate.resolver import SchemaResolver
-from .. import control_plane
+from .. import control_plane, metrics
 from ..app import _PUBLIC_MODE, app
 from ..execution import execute_capped, materialise, query_timeout_seconds
 from ..models import _MAX_RESULT_DOCS
@@ -784,6 +784,7 @@ def _execute_protocol_query(request: Request, query: str) -> Response:
         transpiled = _translate(
             query, resolver=resolver, tenant_id=tenant_id, keep_boxes=form is QueryForm.SELECT
         )
+        metrics.METRICS.observe_translation(transpiled)
         if transpiled.schema_warnings:
             # A protocol client gets only the count header: log what they were.
             logger.info(
