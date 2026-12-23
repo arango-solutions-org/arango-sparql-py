@@ -57,6 +57,7 @@ from ...translate.owl import (
     parse_owl_graph,
     turtle_to_mapping,
 )
+from .. import metrics
 from ..app import app
 from ..models import (
     _DEFAULT_MAPPING_IMPORT_MAX_BYTES,
@@ -309,6 +310,7 @@ async def import_owl(
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
     triple_count = (bundle.metadata or {}).get("tripleCount", 0)
     warnings = (bundle.metadata or {}).get("warnings") or []
+    metrics.METRICS.observe_warnings(warnings)
 
     log_endpoint_timing(
         "/mapping/import-owl",

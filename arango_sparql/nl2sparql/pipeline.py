@@ -382,6 +382,7 @@ class NlPipeline:
             warnings=list(tr.warnings or []),
             latency_ms=int((time.perf_counter() - t0) * 1000),
             repaired=False,
+            features=tr.features,
         )
 
     def _call_llm_raw(self, messages: list[dict[str, str]]) -> tuple[LLMCallRecord, str]:
@@ -444,6 +445,7 @@ class NlPipeline:
             llm_call_records=records,
             latency_ms=int((time.perf_counter() - t0) * 1000),
             repaired=repaired,
+            features=translate_result.features,
         )
 
     def _failure_outcome(

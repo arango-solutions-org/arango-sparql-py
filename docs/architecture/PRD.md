@@ -2259,7 +2259,7 @@ deferred / accepted (with rationale).
 | T7 | OWL bomb / exponential expansion in `/mapping/import-owl` | **D** | 1 | Hostile RDF/XML or Turtle that explodes during parse (entity expansion, exponential cardinality) | RDF/XML with a `DOCTYPE` or `ENTITY` declaration is refused before parsing (`translate/owl.py`), so no entity is expanded; Turtle and JSON-LD have no entities. `MAPPING_IMPORT_MAX_BYTES` (2,000,000; 413) caps the body and `MAPPING_IMPORT_MAX_TRIPLES` (200,000; 422) the parsed graph | `tests/translate/test_owl.py::test_billion_laughs_rdfxml_raises_owl_parse_error`, `tests/test_service_mapping_routes.py::test_import_rdfxml_owl_bomb_returns_422`, `tests/test_service_mapping_routes.py::test_byte_ceiling_returns_413`, `tests/test_service_mapping_routes.py::test_triple_cap_returns_422` |
 | T8 | BGP-DoS via cross-product blowup | **D** | 1 | Crafted SPARQL with unbound joins forces large AQL nested loops | Every query route (`/sparql`, `/execute`, `/execute-aql`, `/profile`, `/nl-execute`) runs its AQL through `arango_sparql/service/execution.py`: ArangoDB kills the query after `SPARQL_PROTOCOL_TIMEOUT_SECONDS` (default 30, sent as `max_runtime`; a killed query is a 504 `E_TIMEOUT`), and a response materialises at most `EXECUTE_RESULT_TRUNCATE_ROWS` rows (default 10,000, with `W_RESULT_TRUNCATED`; the rest of the cursor is closed). Neither cap can be switched off; rate limits per §8.3 | `tests/security/test_query_caps.py`, `tests/test_service_sparql_routes.py::test_query_routes_answer_504_when_arango_kills_the_query`, `tests/test_service_sparql_routes.py::test_query_routes_cap_the_rows_they_return`, `tests/test_service_nl_routes.py::test_nl_execute_answers_504_when_arango_kills_the_query`, `tests/sparql_protocol/test_errors.py::test_query_timeout_returns_504_e_timeout`, `tests/sparql_protocol/test_errors.py::test_truncated_result_emits_warning_header`, `tests/integration/test_execute_endpoint.py::test_execute_aql_answers_504_when_arango_kills_a_slow_query`, `tests/security/test_rate_limit_key.py` |
 | T9 | NL prompt-injection escalating to harmful AQL | **E** | 4 | User natural-language input contains "ignore previous… DROP …" steering the LLM | The NL pipeline asks for **SPARQL** (not AQL), and the answer is parsed and translated through the same algebra walker as user-typed SPARQL: there is no path from prompt to AQL around the parser. An answer that is a SPARQL Update, a `SERVICE` call or AQL fails translation (422) and never runs | `tests/security/test_nl_safety.py` |
-| T10 | NL repair-loop blowup | **D** | 4 | Adversarial input keeps failing repair, exhausting LLM budget | Per-request `max_repairs` (default 2, at most 5: no request makes more than 6 LLM calls, §7.3), lowered for every request by the operator's `NL2SPARQL_MAX_REPAIRS_CAP` (Appendix A.6); per-client NL rate limit (§8.3). **Not built:** the `LLM_HOURLY_BUDGET_USD` alert (§9.7) | `tests/nl2sparql/test_pipeline.py::TestRepairCap`, `tests/nl2sparql/test_pipeline.py::TestRepairLoopBudget`, `tests/test_service_nl_routes.py::test_nl_translate_cap_is_reported_on_a_422`, `tests/security/test_rate_limit_key.py::test_made_up_headers_cannot_buy_llm_calls_on_nl_translate` |
+| T10 | NL repair-loop blowup | **D** | 4 | Adversarial input keeps failing repair, exhausting LLM budget | Per-request `max_repairs` (default 2, at most 5: no request makes more than 6 LLM calls, §7.3), lowered for every request by the operator's `NL2SPARQL_MAX_REPAIRS_CAP` (Appendix A.6); per-client NL rate limit (§8.3); alert `SparqlLLMCostBudget` when an hour's spend passes `LLM_HOURLY_BUDGET_USD` (§9.7; it reports, and refuses nothing) | `tests/security/test_alert_rules.py::test_the_cost_alert_compares_spend_with_the_configured_budget`, `tests/nl2sparql/test_pipeline.py::TestRepairCap`, `tests/nl2sparql/test_pipeline.py::TestRepairLoopBudget`, `tests/test_service_nl_routes.py::test_nl_translate_cap_is_reported_on_a_422`, `tests/security/test_rate_limit_key.py::test_made_up_headers_cannot_buy_llm_calls_on_nl_translate` |
 | T11 | SSRF via `/connect` to cloud metadata | **E** | 1, 2 | Untrusted client `/connect`-s to `http://169.254.169.254/…` | §8.4 SSRF guard: literal cloud-metadata hosts always rejected, in any spelling the resolver reads without DNS; in `PUBLIC_MODE` private IPs also rejected; **no** DNS resolution is performed | `tests/security/test_ssrf_guard.py` |
 | T12 | Tenant-isolation bypass | **E** | 1, 2 | Client crafts SPARQL whose translated AQL reaches another tenant's collections | Tenant-scope filter (§6.5) is **emitted by the translator**, not by user input: there is no SPARQL path that suppresses it, and a tenant-scoped class with no tenant is refused (422). Its value is the request's `X-Tenant-Id` (else `ARANGO_SPARQL_DEFAULT_TENANT`) in every mode; under a control plane it is not yet tied to the verified tenant (#299) | `tests/translate/test_tenant_commitment.py`, `tests/sparql_protocol/test_tenant.py::test_sparql_cross_tenant_join_returns_422`, `tests/sparql_protocol/test_tenant.py::test_sparql_without_tenant_for_scoped_class_returns_422`, `tests/integration/test_tenant_commitment_live.py::test_every_nested_read_is_held_to_the_callers_tenant` |
 | T13 | SQL/AQL injection via parameter binding | **E** | 1, 2 | User supplies a value that escapes the `@bind` and lands as raw AQL | All values flow through `AqlQueryBuilder.bind(...)`, executed as python-arango bind variables; collection names are bound (`@@c…`); a mapped field name is written bare only when it is an identifier, else bound or backtick-quoted, and refused if it holds a backtick or backslash | `tests/security/test_no_aql_injection.py` |
@@ -2475,27 +2475,26 @@ only.
 | --- | --- | --- |
 | `arango_sparql_requests_total` | `route`, `status_code`, `tenant` | Tenant label opt-in via `METRICS_LABEL_TENANT=true` (defaults off — see §17.2) |
 | `arango_sparql_request_duration_seconds` *(histogram)* | `route`, `status_code` | Buckets `[5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2.5s, 5s, 10s]` |
-| `arango_sparql_translate_aql_size_bytes` *(histogram)* | `feature_set` | `feature_set` = comma-sorted list of `BGP`,`OPT`,`FILTER`,`AGG`,`BIND`,`ORDER`,`UNION` |
+| `arango_sparql_translate_aql_size_bytes` *(histogram)* | `feature_set` | `feature_set` = comma-sorted list of `BGP`,`OPT`,`FILTER`,`AGG`,`BIND`,`ORDER`,`UNION`; `none` for a query that uses none |
 | `arango_sparql_warnings_total` | `code` (e.g., `W_SCHEMA_DEFAULT_COLLECTION`) | One increment per warning emission |
 | `arango_sparql_errors_total` | `code` (e.g., `E_TRANSLATE_UNSUPPORTED_ALGEBRA`), `route` | |
-| `arango_sparql_schema_acquisitions_total` | `outcome` (`hit`/`miss`/`fail`/`fallback_heuristic`) | |
-| `arango_sparql_schema_cache_size` *(gauge)* | `tier` (`l1_inproc`/`l2_arango`) | |
+| `arango_sparql_schema_acquisitions_total` | `outcome` (`hit`/`miss`/`fail`/`fallback_heuristic`) | `hit`: a request served from the cache. The rest: an analysis that ran |
+| `arango_sparql_schema_cache_size` *(gauge)* | `tier` (`l1_inproc`) | Database schemas held in this process |
 | `arango_sparql_llm_calls_total` | `provider`, `model`, `outcome` (`ok`/`repair`/`fail`) | |
 | `arango_sparql_llm_cost_usd_total` | `provider`, `model` | Cumulative; rate gives per-second spend |
+| `arango_sparql_llm_hourly_budget_usd` *(gauge)* | — | `LLM_HOURLY_BUDGET_USD`, for alert `SparqlLLMCostBudget` (§9.7) |
 | `arango_sparql_active_sessions` *(gauge)* | — | |
 | `arango_sparql_build_info` *(gauge)* | `version`, `git_sha`, `python_version` | Always `1`; for build-tagging |
 
 **As built** (`arango_sparql/service/metrics.py`, asserted by
-`tests/security/test_metrics.py`). The listener starts with the app (its
+`tests/security/test_metrics.py` and the `*metrics*` tests beside each route's).
+The listener starts with the app (its
 lifespan), so every launcher gets it, once per process; a port already in use
 logs a warning and the API keeps serving, so with `WORKER_COUNT>1` only the
 first worker is scraped. `METRICS_NAMESPACE` replaces the `arango_sparql`
-prefix. Seven metrics exist so far: `requests_total`,
-`request_duration_seconds`, `errors_total`, `llm_calls_total`,
-`llm_cost_usd_total`, `active_sessions` (read at scrape time) and
-`build_info`, whose `git_sha` is `unknown` because nothing in a deployed image
-records its commit yet. `translate_aql_size_bytes`, `warnings_total`,
-`schema_acquisitions_total` and `schema_cache_size` are **not built yet**.
+prefix. Every metric above exists. `active_sessions` and `schema_cache_size`
+are read at scrape time. `build_info`'s `git_sha` is `unknown` because nothing
+in a deployed image records its commit yet.
 `errors_total` counts every response with status 400 or more by the `code` in
 its JSON body (`detail.code`, or `code` in the SPARQL Protocol's flat body):
 `HTTP_<status>` when there is none or the body is not JSON or exceeds 64 KiB,
@@ -2507,6 +2506,22 @@ when its AQL then fails. `llm_cost_usd_total` adds the estimate of
 `nl2sparql/cost.py`, 0 for an unpriced model; `provider` and `model` come from
 server configuration, never a request. LLM calls the schema analyzer makes are
 not counted.
+`translate_aql_size_bytes` observes, in UTF-8 bytes (buckets 256 bytes to
+256 KiB), each translation a route answers with; a repair attempt the NL
+pipeline discarded is not one. `feature_set` follows the algebra
+(`translate/features.py`): `HAVING` is a `FILTER`, `SELECT (?a + 1 AS ?b)` a
+`BIND`. `warnings_total` counts the warnings of those translations and of the
+NL pipeline, a truncated result, an OWL import, and a schema analysis: once
+when it runs, not each time its cached result is served. Entries of severity
+`info`, and the `SCHEMA_PENDING` a polling client gets, are not warnings; a
+malformed code counts as `other`. `schema_acquisitions_total` counts a request
+served from the cache as `hit`, and each analysis that ran, forced ones
+included, as one of `miss` (it succeeded), `fallback_heuristic` (the analyzer
+was unavailable) or `fail`. A request answered `pending` counts nothing, and
+neither does a control-plane project mapping, which is never analyzed.
+`schema_cache_size` has no `l2_arango` tier: the persistent cache is one
+document in each customer database (§6.3.3), so it has no size this process
+could report without querying every database on each scrape.
 `route` is the matched route template (`/mapping/{name}`), never the raw path:
 a request no route matched, including one a middleware such as the
 control-plane gate refused, is `unmatched`, and the bundled UI is `ui`. The
@@ -2593,22 +2608,24 @@ in the UI's connection-status footer:
 
 ### 9.7 Dashboards & alerts
 
-The repo ships canonical Grafana dashboards (`ops/grafana/`) and
-Prometheus alerting rules (`ops/prometheus/alerts.yaml`). Operators are
-free to substitute their own. The reference rules:
+The repo ships Prometheus alerting rules (`ops/prometheus/alerts.yaml`,
+checked against the exported metrics by `tests/security/test_alert_rules.py`).
+**Not built:** the reference Grafana dashboards (`ops/grafana/`). Operators are
+free to substitute their own. The reference rules, each evaluated per scrape
+`job` and summed over its replicas:
 
 | Alert | Severity | Condition | Suggested response |
 | --- | --- | --- | --- |
-| `SparqlHighErrorRate` | page | `rate(arango_sparql_errors_total[5m]) / rate(arango_sparql_requests_total[5m]) > 0.05` for 10 min | Check error code distribution; likely schema regression |
+| `SparqlHighErrorRate` | page | `sum(rate(arango_sparql_errors_total[5m])) / sum(rate(arango_sparql_requests_total[5m])) > 0.05` for 10 min (every status of 400 or more counts) | Check error code distribution; likely schema regression |
 | `SparqlSlowTranslate` | ticket | `histogram_quantile(0.95, sum by (le)(rate(arango_sparql_request_duration_seconds_bucket{route="/translate"}[5m]))) > 0.06` for 15 min | Mapping cache miss storm? Check `arango_sparql_schema_acquisitions_total{outcome="miss"}` |
 | `SparqlSlowExecute` | ticket | Same shape, route=`/execute`, p95 > 0.5s for 15 min | AQL plan regression; profile via `/profile` |
 | `SparqlSchemaAcquisitionFailures` | page | `rate(arango_sparql_schema_acquisitions_total{outcome="fail"}[5m]) > 0.1` for 5 min | Analyzer down or contract drift; see §12.1 lockstep policy |
-| `SparqlLLMCostBudget` | ticket | `increase(arango_sparql_llm_cost_usd_total[1h]) > LLM_HOURLY_BUDGET_USD` | Either prompt regression or NL abuse; check per-tenant spend |
+| `SparqlLLMCostBudget` | ticket | `sum(increase(arango_sparql_llm_cost_usd_total[1h])) > arango_sparql_llm_hourly_budget_usd`, the gauge that exports `LLM_HOURLY_BUDGET_USD` (a rule cannot read a variable) | Either prompt regression or NL abuse; check per-tenant spend |
 | `SparqlNoSessions` | info | `arango_sparql_active_sessions == 0` for 24 h on a non-staging deploy | Possible deploy / DNS / auth misconfig |
-| `SparqlReadinessFailing` | page | `up{job="arango-sparql-py-ready"} == 0` for 2 min | See §15.6 runbook |
+| `SparqlReadinessFailing` | page | `probe_success{job="arango-sparql-py-ready"} == 0` for 2 min, from a blackbox_exporter probe of `/health/ready` (its JSON is not a scrape target, so `up` would always be 0) | See §15.6 runbook |
 
-The repo's reference dashboards correspond 1:1 with the metrics in §9.5
-and the alerts above; they are version-controlled JSON, not screenshots.
+The dashboards, when built, correspond 1:1 with the metrics in §9.5 and the
+alerts above, as version-controlled JSON, not screenshots.
 
 ---
 
@@ -3430,6 +3447,7 @@ elsewhere name them in that row's **Asserted by** cell.
 | `test_error_redaction.py` | T6 — `_sanitize_error` patterns, nested and request-validation redaction, a `/connect` failure |
 | `test_session_tokens.py` | T1 — 256-bit tokens new per connection; expiry refuses, drops and prunes; use extends a session |
 | `test_metrics.py` | T14 — no `tenant` label unless opted in, and then at most 100 values; no session label; `route` is the template; the API port does not serve `/metrics` |
+| `test_alert_rules.py` | T10 — every metric, label and label value in `ops/prometheus/alerts.yaml` is one the service exports; the cost alert compares spend with `LLM_HOURLY_BUDGET_USD`, which a bad value cannot switch off |
 | `test_nl_safety.py` | T9, T16 — an LLM answer that is an Update, a `SERVICE` call or AQL is refused and never runs |
 | `test_query_caps.py` | T8 — the runtime limit and row cap every query route uses: settings cannot switch them off, a killed query is a 504, a truncated cursor is closed |
 | `test_rate_limit_key.py` | T8, T10 — the rate limits count a live session or the address, not any `Authorization` value |
@@ -5132,7 +5150,7 @@ provisioning.
 | `NL2SPARQL_MAX_REPAIRS` | `2` | no | Repair budget of a `RepairLoop` built without one, clamped to 0–5 (`nl2sparql/repair.py`). The service passes each request's `max_repairs` (default 2, 0–5) instead, so this does not limit `/nl-*` requests (§7.3) |
 | `NL2SPARQL_MAX_REPAIRS_CAP` | `5` | no | The most repairs any request gets, 0–5 (`nl2sparql/repair.py`). A request's `max_repairs` above it is lowered to it, and the response carries `W_NL_REPAIRS_CAPPED`; a value that is not an integer logs a warning and leaves 5. The default changes nothing (§7.3, §8.6 T10) |
 | `NL_PROMPT_PREFIX_CACHE_BYTES` | `67108864` (64 MiB) | no | **Not implemented:** nothing reads this variable yet. Prefix-cache cap |
-| `LLM_HOURLY_BUDGET_USD` | `5.00` | no | **Not implemented:** nothing reads this variable yet. Used by alert `SparqlLLMCostBudget` (§9.7) |
+| `LLM_HOURLY_BUDGET_USD` | `5.00` | no | The hourly LLM spend, in US dollars, that alert `SparqlLLMCostBudget` allows (§9.7), exported as `arango_sparql_llm_hourly_budget_usd`. Reporting only: no call is refused for it. `0` alerts on any spend; a value that is not an amount uses the default |
 | `OPENAI_API_KEY` | empty | yes when provider=openai | Also used to **infer** OpenAI when no provider is set (§7.6) |
 | `ANTHROPIC_API_KEY` | empty | yes when provider=anthropic | Also used to infer Anthropic when no provider is set (§7.6) |
 | `OPENROUTER_API_KEY` | empty | yes when provider=openrouter | |

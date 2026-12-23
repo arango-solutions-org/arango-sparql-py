@@ -33,6 +33,7 @@ from ..._privacy import tenant_name
 from ...editor import ARANGODB_KIND, EditorVocabV1, editor_vocab
 from ...schema.acquire import (
     ANALYZER_INSTALL_HINT,
+    W_SCHEMA_HEURISTIC_FALLBACK,
     AnalyzerNotInstalledError,
     Strategy,
     acquire_mapping_bundle,
@@ -57,7 +58,7 @@ from ...translate.owl import (
     mapping_to_turtle,
     owl_graph_view,
 )
-from .. import control_plane, schema_warm
+from .. import control_plane, metrics, schema_warm
 from ..app import app
 from ..models import (
     OwlSchemaResponse,
@@ -327,19 +328,39 @@ def _build_and_cache_full_bundle(
     db_shape, db_counts = (
         fingerprints if fingerprints is not None else (db_shape_fingerprint(db), db_counts_fingerprint(db))
     )
-    bundle = acquire_mapping_bundle(
-        db,
-        include_owl=True,
-        strategy=strategy,
-        force_refresh=True,
-        graph_name=None,
-    )
+    try:
+        bundle = acquire_mapping_bundle(
+            db,
+            include_owl=True,
+            strategy=strategy,
+            force_refresh=True,
+            graph_name=None,
+        )
+    except Exception:
+        metrics.METRICS.observe_schema_acquisition("fail")
+        raise
+    _count_analysis(bundle, strategy=strategy)
     db_name = getattr(db, "name", "") or ""
     if db_name:
         # ``db=`` writes through to the persistent tier, so the next process
         # (a redeploy) serves this analysis instead of repeating it.
         _resolve_schema_cache().put(db_name, bundle, db=db, db_shape=db_shape, db_counts=db_counts)
     return bundle
+
+
+def _count_analysis(bundle: MappingBundle, *, strategy: Strategy) -> None:
+    """Count a finished analysis and its warnings (PRD §9.5).
+
+    Here and not where a response repeats them: a cached bundle's warnings
+    were emitted once, by the analysis, however often it is served. A caller
+    that asked for the heuristic detector did not fall back to it.
+    """
+    warnings = (bundle.metadata or {}).get("warnings") or []
+    fell_back = strategy != "heuristic" and any(
+        w.get("code") == W_SCHEMA_HEURISTIC_FALLBACK for w in warnings if isinstance(w, dict)
+    )
+    metrics.METRICS.observe_schema_acquisition("fallback_heuristic" if fell_back else "miss")
+    metrics.METRICS.observe_warnings(warnings)
 
 
 def _revalidate_or_rebuild(db: Any, *, strategy: Strategy = "auto") -> MappingBundle:
@@ -419,6 +440,7 @@ def _get_or_acquire(
     if not force and db_name:
         entry = _resolve_schema_cache().get(db_name, db=db)
         if _usable(entry, include_owl=include_owl):
+            metrics.METRICS.observe_schema_acquisition("hit")
             return _scoped(db, entry.bundle, graph_name), True
     return _scoped(db, _build_and_cache_full_bundle(db, strategy=strategy), graph_name), False
 
@@ -511,6 +533,8 @@ def _read_or_warm(
     warming = schema_warm.is_warming(db_name)
     if not usable:
         return None, False, warming
+    if cache_hit:
+        metrics.METRICS.observe_schema_acquisition("hit")
     return _scoped(db, entry.bundle, graph_name), cache_hit, warming
 
 

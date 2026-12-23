@@ -25,7 +25,7 @@ from fastapi import Depends, HTTPException, Request
 from ...errors import SparqlError
 from .. import metrics
 from ..app import app
-from ..execution import execute_capped, materialise
+from ..execution import TRUNCATED_WARNING, execute_capped, materialise
 from ..mapping import _resolver_from_request
 from ..models import (
     _MAX_RESULT_DOCS,
@@ -233,8 +233,9 @@ def _log_outcome(endpoint: str, outcome: Any) -> None:
 
     Called once per pipeline run, as soon as it returns, so the calls are logged
     and counted (``llm_calls_total``, ``llm_cost_usd_total``; PRD §9.5) whatever
-    the route does next.
+    the route does next, as are the answer's warnings and AQL size.
     """
+    metrics.METRICS.observe_translation(outcome)
     provider, model = current_llm_provider_and_model()
     for attempt, record in enumerate(outcome.llm_call_records):
         metrics.METRICS.observe_llm_call(
@@ -420,7 +421,7 @@ def nl_execute_endpoint(
     if truncated:
         warnings.append(
             {
-                "code": "W_RESULT_TRUNCATED",
+                "code": TRUNCATED_WARNING,
                 "message": (
                     f"Result set truncated to {_MAX_RESULT_DOCS} rows. "
                     "Refine the question or run the AQL against the database directly."

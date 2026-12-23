@@ -151,6 +151,8 @@ class PipelineOutcome:
     latency_ms: int = 0
     repaired: bool = False
     explanation: str = ""
+    features: tuple[str, ...] = ()
+    """``TranslateResult.features`` of the translation; empty when there is none."""
 
     @property
     def llm_calls(self) -> int:

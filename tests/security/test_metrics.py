@@ -111,6 +111,11 @@ def test_the_namespace_prefixes_every_metric() -> None:
         "svc_errors",
         "svc_llm_calls",
         "svc_llm_cost_usd",
+        "svc_llm_hourly_budget_usd",
+        "svc_translate_aql_size_bytes",
+        "svc_warnings",
+        "svc_schema_acquisitions",
+        "svc_schema_cache_size",
     }
 
 
