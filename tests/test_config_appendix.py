@@ -43,6 +43,13 @@ _STANDARD = {
     "PYTHONPATH": "the BYOC entrypoint prepends the project root before starting uvicorn",
 }
 
+# Listed in Appendix A, read by a dependency the service starts rather than by
+# the package: each launcher leaves the setting to it.
+_READ_BY_DEPENDENCY = {
+    "FORWARDED_ALLOW_IPS": "uvicorn's Config; no launcher passes forwarded_allow_ips "
+    "(tests/security/test_forwarded_for.py)",
+}
+
 # Appendix sections whose variables are read outside the package, as text.
 _TEXT_READERS = {
     "A.9": ("ui",),
@@ -295,7 +302,7 @@ def test_every_appendix_a_variable_is_read_or_marked_not_implemented() -> None:
         roots = _TEXT_READERS.get(row.section)
         marked = row.description.startswith(_NOT_IMPLEMENTED)
         for name in row.names:
-            is_read = _read_as_text(name, roots) if roots else name in read
+            is_read = _read_as_text(name, roots) if roots else name in read or name in _READ_BY_DEPENDENCY
             if not is_read and not marked:
                 unread_unmarked.append(f"{row.section} {name}")
             elif is_read and marked:

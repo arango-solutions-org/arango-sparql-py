@@ -137,8 +137,17 @@ if typer is not None:
         port: int = typer.Option(int(os.getenv("PORT", "8000")), "--port", "-p"),
         host: str = typer.Option(os.getenv("HOST", "0.0.0.0"), "--host", "-h"),
     ) -> None:
-        """Run the FastAPI service."""
+        """Run the FastAPI service.
+
+        ``X-Forwarded-For`` is believed only from the proxies named in
+        ``FORWARDED_ALLOW_IPS`` (uvicorn's default: ``127.0.0.1``); see PRD §8.3.
+        """
         import uvicorn
+
+        # uvicorn reads FORWARDED_ALLOW_IPS when it builds its config, before it
+        # imports the app; importing the app first loads .env, as main.py does,
+        # so a value set there is honoured. The process environment still wins.
+        from .service import app as _app  # noqa: F401
 
         uvicorn.run(
             "arango_sparql.service:app",
@@ -146,7 +155,6 @@ if typer is not None:
             port=port,
             reload=False,
             proxy_headers=True,
-            forwarded_allow_ips="*",
         )
 
     @app.command("mine-examples")
