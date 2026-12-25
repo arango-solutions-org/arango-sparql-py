@@ -11,7 +11,7 @@ section will be updated with the supported release matrix.
 Please **do not** open a public GitHub issue for security-impacting bugs.
 
 Instead, report privately via GitHub's [Private vulnerability reporting
-form](https://github.com/ArthurKeen/arango-sparql-py/security/advisories/new),
+form](https://github.com/arango-solutions-org/arango-sparql-py/security/advisories/new),
 or email <aakeen@yahoo.com> with:
 
 - a description of the issue and its impact,
