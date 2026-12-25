@@ -1557,6 +1557,15 @@ counts too, under its local name (`W_SCHEMA_DEFAULT_COLLECTION`).
 Ontologies the schema analyzer exports meet this, as it declares only
 the collections it read.
 
+**A relationship with nothing stored behind it is refused** (#321). A
+mapping bundle (a CSI document, for one) may declare a relationship in its
+conceptual schema that its physical mapping does not map. A triple over it
+raises `SchemaResolutionError` naming the relationship, wherever in the query
+it is read. It is not read as an attribute of that name, which no document
+holds. When an entity also declares a property of that name, the name is that
+property. `?s ?p ?o` and a negated property set, which read what documents
+hold, are unaffected.
+
 ### 6.6 Supported physical schema shapes — status table
 
 | Shape | Status | Acceptance test |

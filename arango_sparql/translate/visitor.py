@@ -1080,10 +1080,7 @@ class AlgebraVisitor:
             if prop.is_object_property:
                 if prop.edge_collection is None:
                     raise SchemaResolutionError(
-                        f"object property {prop.iri!r} in OPTIONAL has no "
-                        f"phys:edgeCollectionName annotation; the OWL ontology "
-                        f"must declare which ArangoDB edge collection backs "
-                        f"this relationship (PRD §6.2)"
+                        self.resolver.no_edge_collection_message(prop, where=" in OPTIONAL")
                     )
                 if not is_rebind:
                     edge_bindings.append((o_name, prop, prop.edge_collection, subject_alias))
@@ -3121,11 +3118,7 @@ class AlgebraVisitor:
                 f"to an edge collection"
             )
         if prop.edge_collection is None:
-            raise SchemaResolutionError(
-                f"object property {prop.iri!r} has no phys:edgeCollectionName "
-                f"annotation; the OWL ontology must declare which ArangoDB "
-                f"edge collection backs this relationship (PRD §6.2)"
-            )
+            raise SchemaResolutionError(self.resolver.no_edge_collection_message(prop))
 
         if prop.reified_edge:
             # D8: the object is an edge, not a vertex to walk back from.
