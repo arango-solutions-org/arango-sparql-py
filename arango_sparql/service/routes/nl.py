@@ -23,8 +23,9 @@ from typing import Any
 from fastapi import Depends, HTTPException, Request
 
 from ...errors import SparqlError
+from .. import metrics
 from ..app import app
-from ..execution import execute_capped, materialise
+from ..execution import TRUNCATED_WARNING, execute_capped, materialise
 from ..mapping import _resolver_from_request
 from ..models import (
     _MAX_RESULT_DOCS,
@@ -228,9 +229,21 @@ def _http_422_from_outcome(outcome: Any) -> HTTPException:
 
 
 def _log_outcome(endpoint: str, outcome: Any) -> None:
-    """Emit one ``log_llm_call`` per audit record + an endpoint-timing line."""
+    """Log and count each LLM call of *outcome*, then emit an endpoint-timing line.
+
+    Called once per pipeline run, as soon as it returns, so the calls are logged
+    and counted (``llm_calls_total``, ``llm_cost_usd_total``; PRD §9.5) whatever
+    the route does next, as are the answer's warnings and AQL size.
+    """
+    metrics.METRICS.observe_translation(outcome)
     provider, model = current_llm_provider_and_model()
-    for record in outcome.llm_call_records:
+    for attempt, record in enumerate(outcome.llm_call_records):
+        metrics.METRICS.observe_llm_call(
+            provider=record.provider or provider,
+            model=record.model or model,
+            outcome="fail" if record.error else ("repair" if attempt else "ok"),
+            cost_usd=record.cost_usd,
+        )
         log_llm_call(
             endpoint=endpoint,
             provider=record.provider or provider,
@@ -391,8 +404,10 @@ def nl_execute_endpoint(
     """
     pipeline = _pipeline_for(client=client, req=req, max_repairs=req.max_repairs, session=session)
     outcome = pipeline.run(req.nl)
+    # Before executing, so the LLM calls are logged and counted even when the
+    # AQL then fails or times out.
+    _log_outcome("/nl-execute", outcome)
     if not outcome.aql:
-        _log_outcome("/nl-execute", outcome)
         raise _http_422_from_outcome(outcome)
 
     with _translate_errors("AQL execution failed"):
@@ -406,7 +421,7 @@ def nl_execute_endpoint(
     if truncated:
         warnings.append(
             {
-                "code": "W_RESULT_TRUNCATED",
+                "code": TRUNCATED_WARNING,
                 "message": (
                     f"Result set truncated to {_MAX_RESULT_DOCS} rows. "
                     "Refine the question or run the AQL against the database directly."
@@ -414,7 +429,6 @@ def nl_execute_endpoint(
             }
         )
 
-    _log_outcome("/nl-execute", outcome)
     log_endpoint_timing(
         "/nl-execute",
         float(outcome.latency_ms + exec_ms),

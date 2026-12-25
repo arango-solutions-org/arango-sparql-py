@@ -21,8 +21,9 @@ from ...api import translate as _translate
 from ...errors import SparqlError
 from ...translate.graph_shape import query_patterns, widen_projection
 from ...translate.parser import parse_sparql
+from .. import metrics
 from ..app import app
-from ..execution import execute_capped, materialise
+from ..execution import TRUNCATED_WARNING, execute_capped, materialise
 from ..mapping import _resolver_from_request
 from ..models import (
     _MAX_RESULT_DOCS,
@@ -60,7 +61,7 @@ def _truncation_warning() -> dict[str, str]:
             f"Result set truncated to {_MAX_RESULT_DOCS} rows. "
             "Refine the query or run against the database directly for the full set."
         ),
-        "code": "W_RESULT_TRUNCATED",
+        "code": TRUNCATED_WARNING,
     }
 
 
@@ -173,6 +174,7 @@ def translate_endpoint(
             params=req.params,
             tenant_id=tenant_id,
         )
+        metrics.METRICS.observe_translation(result)
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
 
     log_endpoint_timing(
@@ -249,6 +251,7 @@ def execute_endpoint(
             params=req.params,
             tenant_id=tenant_id,
         )
+        metrics.METRICS.observe_translation(transpiled)
         translate_ms = round((time.perf_counter() - t_translate) * 1000, 1)
 
     with _translate_errors("AQL execution failed"):
@@ -364,6 +367,7 @@ def explain_endpoint(
             params=req.params,
             tenant_id=tenant_id,
         )
+        metrics.METRICS.observe_translation(transpiled)
         translate_ms = round((time.perf_counter() - t_translate) * 1000, 1)
 
     with _translate_errors("AQL EXPLAIN failed"):
@@ -424,6 +428,7 @@ def profile_endpoint(
             params=req.params,
             tenant_id=tenant_id,
         )
+        metrics.METRICS.observe_translation(transpiled)
         translate_ms = round((time.perf_counter() - t_translate) * 1000, 1)
 
     with _translate_errors("AQL profiled execution failed"):

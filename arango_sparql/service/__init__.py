@@ -186,6 +186,13 @@ from .static import mount_spa  # noqa: E402
 
 mount_spa(app)
 
+# 8) Request metrics (PRD §9.5). Added last, so it is the outermost
+#    middleware: a request the control-plane gate (routes/control_plane.py)
+#    refuses is counted too.
+from .metrics import MetricsMiddleware  # noqa: E402
+
+app.add_middleware(MetricsMiddleware)
+
 __all__ = [
     "app",
     # Re-exported request/response models

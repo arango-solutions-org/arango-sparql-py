@@ -205,3 +205,35 @@ def test_an_undeclared_class_in_a_domain_or_range_is_reported() -> None:
     codes = {(w.get("code"), w.get("iri")) for w in result.schema_warnings}
     assert ("W_SCHEMA_UNDECLARED_DOMAIN_CLASS", "http://ex.org/Any") in codes
     assert ("W_SCHEMA_UNDECLARED_RANGE_CLASS", "http://ex.org/Ghost") in codes
+
+
+_UNDECLARED_DOMAIN = """
+@prefix : <http://ex.org/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix phys: <https://arango.solutions/phys#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+:Person a owl:Class ; phys:collectionName "Person" .
+:name a owl:DatatypeProperty ; phys:fieldName "name" ; rdfs:domain DOMAIN .
+"""
+
+
+@pytest.mark.parametrize("domain", [":Any", ":Person, :Any"])
+def test_undeclared_domain_class_by_resolution_mode(domain: str) -> None:
+    """PRD §6.1: strict resolution refuses an undeclared domain class, even
+    beside a declared one, but not for a subject the query types itself;
+    permissive resolution reads the default collection for it."""
+    ontology = SchemaResolver.from_turtle(_UNDECLARED_DOMAIN.replace("DOMAIN", domain)).ontology
+    untyped = "PREFIX : <http://ex.org/> SELECT ?n WHERE { ?x :name ?n }"
+    typed = "PREFIX : <http://ex.org/> SELECT ?n WHERE { ?x a :Person ; :name ?n }"
+
+    strict = SchemaResolver(ontology=ontology, strict_subject_resolution=True)
+    with pytest.raises(SchemaResolutionError):
+        translate(untyped, resolver=strict)
+    assert "Person" in translate(typed, resolver=strict).bind_vars.values()
+
+    permissive = SchemaResolver(
+        ontology=ontology, strict_subject_resolution=True, permissive_class_resolution=True
+    )
+    result = translate(untyped, resolver=permissive)
+    assert "Document" in result.bind_vars.values()
+    assert "W_SCHEMA_UNMAPPED_CLASS" in {w["code"] for w in result.schema_warnings}

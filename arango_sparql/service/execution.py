@@ -26,12 +26,17 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from . import metrics
+
 logger = logging.getLogger("arango_sparql.service.execution")
 
 QUERY_TIMEOUT_ENV = "SPARQL_PROTOCOL_TIMEOUT_SECONDS"
 DEFAULT_QUERY_TIMEOUT_S = 30.0
 RESULT_ROW_CAP_ENV = "EXECUTE_RESULT_TRUNCATE_ROWS"
 DEFAULT_RESULT_ROW_CAP = 10_000
+
+#: The warning code a truncated result carries, on every route.
+TRUNCATED_WARNING = "W_RESULT_TRUNCATED"
 
 #: ArangoDB's "query killed" error number: what ``max_runtime`` produces
 #: (checked against ArangoDB 3.12: ``[HTTP 410][ERR 1500] AQL: query killed``).
@@ -129,7 +134,9 @@ def materialise(cursor: Any, cap: int) -> tuple[list[Any], bool]:
     ``truncated`` is ``True`` when the cursor had a row past the cap. Rows are
     taken one at a time (``islice``), never ``list(cursor)``, so a runaway
     result cannot fill the worker's memory. A truncated cursor is closed so
-    ArangoDB frees the rows nobody will read.
+    ArangoDB frees the rows nobody will read, and counted as a
+    ``W_RESULT_TRUNCATED`` warning (``warnings_total``, PRD §9.5): every route
+    that runs a caller's AQL reports truncation, and every one reads here.
     """
     rows: list[Any] = list(islice(cursor, cap))
     try:
@@ -143,6 +150,7 @@ def materialise(cursor: Any, cap: int) -> tuple[list[Any], bool]:
         logger.debug("cursor probe past the row cap failed (%s); treating as exhausted", type(exc).__name__)
         return rows, False
     _close_quietly(cursor)
+    metrics.METRICS.observe_warning(TRUNCATED_WARNING)
     return rows, True
 
 

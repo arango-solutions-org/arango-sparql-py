@@ -20,10 +20,27 @@ try:
 except ImportError:
     pass
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .. import __version__
+from .metrics import start_metrics_server
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Process startup: open the metrics listener on its own port (PRD §9.5).
+
+    Here rather than in a launcher so ``main.py``, ``arango-sparql-py serve``
+    and the BYOC ``entrypoint`` all get it; a test client that is not used as a
+    context manager never runs it.
+    """
+    start_metrics_server()
+    yield
+
 
 app = FastAPI(
     title="Arango SPARQL",
@@ -32,6 +49,7 @@ app = FastAPI(
     # real release — the BYOC deploy verifier asserts against exactly this.
     version=__version__,
     root_path=os.getenv("ROOT_PATH", ""),
+    lifespan=_lifespan,
 )
 
 # Public-mode flag: matches arango-cypher-py's ARANGO_CYPHER_PUBLIC_MODE.

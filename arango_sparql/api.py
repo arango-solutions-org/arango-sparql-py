@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .translate.builder import AqlQueryBuilder
+from .translate.features import query_features
 from .translate.parser import InlineValues, parse_sparql
 from .translate.resolver import SchemaResolver
 from .translate.term_joins import check_term_joins
@@ -63,6 +64,9 @@ class TranslateResult:
     the number 30. A column missing from the map holds IRIs, values of no
     declared range or of unknown term, or several datatypes. With
     ``keep_boxes`` the map covers the values that are not boxes."""
+    features: tuple[str, ...] = ()
+    """The SPARQL features the query uses (:mod:`arango_sparql.translate.features`):
+    a sorted, closed list, for grouping translations (PRD §9.5)."""
 
 
 def translate(
@@ -131,6 +135,7 @@ def translate(
     # A join on terms its AQL would compare by value alone is answered with
     # the constants it needs boxed, or refused (#233).
     term_plan = check_term_joins(parsed.algebra, resolver.ontology)
+    features = query_features(parsed.algebra)
     builder = AqlQueryBuilder(seed_params=params or {})
     # A traversal on a cluster must name what it may reach (ERR 1521).
     builder.declare_traversal_vertices(resolver.vertex_collections(), resolver.traversal_reach())
@@ -163,6 +168,7 @@ def translate(
         warnings=combined_warnings,
         schema_warnings=schema_warnings,
         terms={var: term.as_json() for var, term in term_plan.column_terms(boxes_kept=keep_boxes).items()},
+        features=features,
     )
 
 

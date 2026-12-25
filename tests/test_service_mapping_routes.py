@@ -40,7 +40,7 @@ from fastapi.testclient import TestClient
 from rdflib import Graph
 
 import arango_sparql.service as svc
-from arango_sparql.service import _sessions, app
+from arango_sparql.service import _sessions, app, metrics
 
 # ---------------------------------------------------------------------------
 # Fake python-arango — minimal stub so /connect succeeds.
@@ -206,6 +206,28 @@ def test_export_requires_session(client: TestClient) -> None:
 # ---------------------------------------------------------------------------
 # Happy path — import
 # ---------------------------------------------------------------------------
+
+
+def test_import_counts_its_warnings(
+    client: TestClient, session_token: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``warnings_total`` (PRD §9.5) counts each warning the response lists."""
+    fresh = metrics.ServiceMetrics(namespace="svc", tenant_label=False)
+    monkeypatch.setattr(metrics, "METRICS", fresh)
+    turtle = """
+        @prefix : <http://ex/> .
+        @prefix owl: <http://www.w3.org/2002/07/owl#> .
+        @prefix phys: <https://arango.solutions/phys#> .
+        :Bad a owl:Class ; phys:collectionName "not a name!" .
+    """
+    resp = client.post(
+        "/mapping/import-owl",
+        content=turtle.encode("utf-8"),
+        headers={"Content-Type": "text/turtle", "X-Arango-Session": session_token},
+    )
+    assert resp.status_code == 200, resp.text
+    [warning] = resp.json()["warnings"]
+    assert fresh.registry.get_sample_value("svc_warnings_total", {"code": warning["code"]}) == 1.0
 
 
 def test_import_raw_turtle_body(client: TestClient, session_token: str) -> None:
