@@ -29,7 +29,9 @@ with code :data:`PREDICATE_ERROR`. A plan with ``SORT`` / ``LIMIT`` must be
 the query's first loop, so the limit counts the entity's own matches; it is
 applied right after the entity's loop opens, before the rest of the pattern.
 
-An IRI with no registered handler is an ordinary predicate, as before.
+An IRI with no registered handler is an ordinary predicate, as before, unless
+its namespace is reserved (:mod:`.extension_iris`), which also refuses a
+registered predicate inside a property path.
 
 :func:`text_match_handler` is a ready handler for ArangoSearch full-text
 matching.

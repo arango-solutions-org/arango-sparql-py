@@ -336,7 +336,8 @@ class SchemaResolver(AdvisoryLog):
     predicates: Mapping[str, PredicateHandler] = field(default_factory=dict)
     """Caller-registered predicates (magic properties), by IRI: the seam in
     :mod:`arango_sparql.translate.predicates`. An IRI not registered here is
-    an ordinary predicate."""
+    an ordinary predicate, unless its namespace is reserved
+    (:mod:`arango_sparql.translate.extension_iris`)."""
 
     fan_out_list_values: bool = False
     """Treat a list-valued document attribute as MULTIPLE triples

@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .translate.builder import AqlQueryBuilder
+from .translate.extension_iris import check_extension_iris
 from .translate.features import query_features
 from .translate.parser import InlineValues, parse_sparql
 from .translate.resolver import SchemaResolver
@@ -132,6 +133,7 @@ def translate(
         Generated AQL plus bind variables and any non-fatal warnings.
     """
     parsed = parse_sparql(sparql, values, bindings)
+    check_extension_iris(parsed.algebra, resolver.predicates)
     # A join on terms its AQL would compare by value alone is answered with
     # the constants it needs boxed, or refused (#233).
     term_plan = check_term_joins(parsed.algebra, resolver.ontology)

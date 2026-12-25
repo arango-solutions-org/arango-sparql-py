@@ -124,7 +124,7 @@ Each row is one small pull request that ships with its spec text and tests.
 | --- | --- | --- |
 | **WP-EXT-SPEC** | PRD changes (§5) and ADR-0004 (vocabulary and ownership) | ADR-0004 records the decisions in §9 |
 | **WP-EXT-VECFIX** ✅ | Fix F1 and F2 in the seam: `LoopPlan` scores become a `LET`; pre-search filters merge into one; correct the golden | The seam's vector query runs on a flagged server, with and without the score, on `COLLECTION` and `LABEL` classes |
-| **WP-EXT-SAFE** | Refuse unregistered IRIs in `fn:` and `geof:` (F11) | "Did you mean `fn:matchesText`?" instead of a nonsense query; other unknown IRIs behave as before |
+| **WP-EXT-SAFE** ✅ | Refuse unregistered IRIs in `fn:` and `geof:` (F11), and a registered predicate inside a property path, which had the same fault | "Did you mean `fn:matchesText`?" instead of a nonsense query; other unknown IRIs behave as before |
 | **WP-EXT-CI** ✅ (with WP-EXT-VECFIX) | A second ArangoDB started with `--vector-index`: compose profile `vector`, also used by CI, because GitHub `services:` cannot pass server arguments | Vector tests run on every PR, never silently skipped |
 | **WP-EXT-DATA** | The "field service" fixture, its loader and the scale-set generator (§8.1) | Loads in both layouts and in pyoxigraph with equal counts |
 
