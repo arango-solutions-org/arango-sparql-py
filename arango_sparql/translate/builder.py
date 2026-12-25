@@ -960,6 +960,22 @@ class AqlQueryBuilder:
         self._body_clauses.append(_Clause(_ClauseKind.FILTER, f"FILTER {expression}"))
         return self
 
+    def merge_last_filters(self) -> AqlQueryBuilder:
+        """Join the run of ``FILTER`` clauses the body ends with into one.
+
+        The answer is the same. ArangoDB serves a vector ``SORT`` from its
+        index with at most one ``FILTER`` between the loop and the ``SORT``,
+        and fails the query (ERR 1554) with two.
+        """
+        start = len(self._body_clauses)
+        while start and self._body_clauses[start - 1].kind == _ClauseKind.FILTER:
+            start -= 1
+        tests = [clause.text.removeprefix("FILTER ") for clause in self._body_clauses[start:]]
+        if len(tests) > 1:
+            joined = " && ".join(f"({test})" for test in tests)
+            self._body_clauses[start:] = [_Clause(_ClauseKind.FILTER, f"FILTER {joined}")]
+        return self
+
     def attribute_exists(self, alias: str, path: tuple[str, ...]) -> str:
         """Return the AQL test that the value at *path* is stored on *alias*.
 

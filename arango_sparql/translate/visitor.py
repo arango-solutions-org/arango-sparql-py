@@ -2453,11 +2453,23 @@ class AlgebraVisitor:
         return alias, plan
 
     def _finish_predicate_loop(self, plan: LoopPlan) -> None:
+        """The plan's SORT, LIMIT and bindings, in the one form ArangoDB
+        serves from a vector index: one FILTER before the SORT, and the score
+        computed once. Any other form fails the query (ERR 1554) rather than
+        running slowly, so a score that is also bound is a LET."""
+        bindings = dict(plan.bindings)
         if plan.sort is not None:
-            self.builder.sort_here(plan.sort, descending=plan.descending)
+            self.builder.merge_last_filters()
+            sort = plan.sort
+            bound = [name for name, expression in bindings.items() if expression == sort]
+            if bound:
+                sort = self.builder.fresh_alias(prefix="score")
+                self.builder.let(sort, plan.sort)
+                bindings.update(dict.fromkeys(bound, sort))
+            self.builder.sort_here(sort, descending=plan.descending)
         if plan.limit is not None:
             self.builder.limit_here(plan.limit)
-        for name, expression in plan.bindings.items():
+        for name, expression in bindings.items():
             if name in self.state.var_to_expr:
                 raise UnsupportedSparqlError(
                     f"?{name}, bound by a registered predicate, is already bound", code="E_PREDICATE"

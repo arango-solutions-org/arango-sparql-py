@@ -171,6 +171,12 @@ def test_a_limit_keeps_the_best_scored_matches(db: Any) -> None:
     assert _keys(rows) == ["b"]
 
 
+def test_a_limit_keeps_the_scores_of_the_matches_it_keeps(db: Any) -> None:
+    every = _ask(db, 'SELECT ?c ?s WHERE { ?c a :Chunk . (?c ?s) f:matchesText (:text "renewal") }')
+    best = _ask(db, 'SELECT ?c ?s WHERE { ?c a :Chunk . (?c ?s) f:matchesText (:text "renewal" 1) }')
+    assert best == [max(every, key=lambda row: row["s"])]
+
+
 def test_a_match_joins_with_the_rest_of_the_pattern(db: Any) -> None:
     rows = _ask(
         db,

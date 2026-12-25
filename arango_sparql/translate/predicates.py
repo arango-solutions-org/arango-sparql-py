@@ -110,6 +110,9 @@ class LoopPlan:
     """An AQL object literal for ``OPTIONS``, such as
     ``{ collections: [@coll] }``."""
     sort: str | None = None
+    """The expression the loop is sorted by. To bind it too (a score), put the
+    same text in :attr:`bindings`: it is then computed once, which a vector
+    index requires."""
     descending: bool = True
     limit: str | None = None
     """A bind parameter from :meth:`LoopEmitter.bind`."""
