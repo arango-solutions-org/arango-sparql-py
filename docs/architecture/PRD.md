@@ -1542,6 +1542,21 @@ translator emits the single-collection form without `WITH` and without
 `UNION_DISTINCT`. This avoids the cross-shard cost on single-shard
 deployments.
 
+**A walk names every collection it may reach** (#307). A cluster refuses
+a traversal that reaches a vertex collection the query did not declare
+(ERR 1521), so every query that walks an edge starts with one `WITH`
+naming the collections at the end it walks to: the `rdfs:range` classes
+going `OUTBOUND`, the `rdfs:domain` classes going `INBOUND`, each with
+every transitive `rdfs:subClassOf` descendant, a `UNION` class expanded
+to its members and a shard family to all of its collections. An end the
+mapping leaves open names every mapped collection. ArangoDB refuses a
+`WITH` that names a missing collection (ERR 1203) on a single server
+and a cluster alike, so **every class the ontology declares must have its
+collection, even an empty one** — a class with no `phys:collectionName`
+counts too, under its local name (`W_SCHEMA_DEFAULT_COLLECTION`).
+Ontologies the schema analyzer exports meet this, as it declares only
+the collections it read.
+
 ### 6.6 Supported physical schema shapes — status table
 
 | Shape | Status | Acceptance test |
