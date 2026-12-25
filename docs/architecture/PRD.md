@@ -4599,7 +4599,10 @@ baking the mount prefix into the bundle when the bundle is built.
   `python /project/<first word of that file>`, so a shebang or docstring
   there breaks boot. The build MUST leave `.env` out of the bundle unless an
   operator opts in explicitly (`PACKAGE_INCLUDE_ENV=1`), because a local
-  `.env` typically holds API keys and database passwords.
+  `.env` typically holds API keys and database passwords. That opt-in MUST
+  copy only settings the service reads (Appendix A), MUST copy all of them
+  but the exceptions `tests/test_byoc_package.py` names with their reasons,
+  and MUST print the names it leaves out.
 * **Mount prefix.** The platform serves the instance under
   `/_service/uds/_db/<db>/<instance>/` (or `/_service/uds/_global/<instance>/`).
   The service MUST run with `ROOT_PATH` set to that prefix. Routes answer

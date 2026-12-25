@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from tests import test_config_appendix as config_appendix
+
 _REPO = Path(__file__).resolve().parent.parent
 _SCRIPT = _REPO / "scripts" / "package_arango_manual.sh"
 
@@ -232,3 +234,69 @@ def test_commented_log_json_line_does_not_block_the_bake(tmp_path: Path) -> None
     baked = _member(tar, ".env")
     assert baked is not None
     assert _baked_values(baked, "ARANGO_SPARQL_LOG_JSON") == ["1"]
+
+
+# Read by the service, and deliberately not baked from the operator's env file.
+_NOT_BAKED = {
+    "ROOT_PATH": "baked from SERVICE_ROOT_PATH instead",
+    "NL2SPARQL_API_KEY": "a secret the deploy preflight refuses; the provider's own key variable is baked",
+    "INTEGRATION_HTTP_ADDRESS": "injected by the platform operator",
+    "INTEGRATION_HTTP_ADDRESS_FULL": "injected by the platform operator",
+    "PYTHONPATH": "set by the entrypoint",
+    "UV_BINARY": "a path on the machine that runs the entrypoint",
+    **dict.fromkeys(
+        ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"),
+        "belongs to the machine, and can hold a password",
+    ),
+}
+
+
+def _settings_the_service_reads() -> set[str]:
+    reads = config_appendix.scan(config_appendix._service_files(), config_appendix._PACKAGE, _REPO)
+    return set(reads.names) | set(config_appendix._READ_BY_DEPENDENCY)
+
+
+def test_every_setting_the_service_reads_is_baked_or_excluded_by_name(tmp_path: Path) -> None:
+    """The platform drops app env, so a setting missing from the allowlist is lost:
+    FORWARDED_ALLOW_IPS and METRICS_PORT shipped in 0.16.0 and were."""
+    settings = _settings_the_service_reads()
+    assert set(_NOT_BAKED) <= settings, "excluded here but no longer read by the service"
+    src = tmp_path / "src.env"
+    src.write_text("".join(f"{name}=value-of-{name}\n" for name in sorted(settings)), encoding="utf-8")
+    baked = _member(_build(tmp_path, root_path=None, include_env_file=src), ".env")
+    assert baked is not None
+    names = {line.partition("=")[0] for line in baked.splitlines()}
+    assert sorted(settings - names - set(_NOT_BAKED)) == [], "add these to BAKE_NAMES in the packager"
+    assert sorted(names & set(_NOT_BAKED)) == []
+    assert _baked_values(baked, "FORWARDED_ALLOW_IPS") == ["value-of-FORWARDED_ALLOW_IPS"]
+
+
+def test_the_packager_names_what_it_leaves_out_and_never_a_value(tmp_path: Path) -> None:
+    src = tmp_path / "src.env"
+    src.write_text(
+        "ARANGO_URL=https://h:8529\n"
+        "PYPI_TOKEN=pypi-secret\n"
+        "  METRICS_PORT=9191\n"
+        "# COMMENTED=1\n"
+        'SOME_PEM="-----BEGIN KEY-----\n'
+        "MIIBase64Line==\n"
+        '-----END KEY-----"\n',
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        ["bash", str(_SCRIPT), str(tmp_path / "bundle.tar.gz")],
+        cwd=str(_REPO),
+        env={
+            "PACKAGE_NO_UI": "1",
+            "PATH": __import__("os").environ.get("PATH", ""),
+            "PACKAGE_INCLUDE_ENV": "1",
+            "PACKAGE_ENV_FILE": str(src),
+        },
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    [line] = [line for line in result.stderr.splitlines() if "NOT baked" in line]
+    assert line.rpartition(":")[2].split() == ["PYPI_TOKEN", "METRICS_PORT", "SOME_PEM"]
+    for secret in ("pypi-secret", "MIIBase64Line", "9191"):
+        assert secret not in result.stdout + result.stderr
