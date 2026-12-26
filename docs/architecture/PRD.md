@@ -1778,7 +1778,9 @@ the second a constant in the query.
   by itself: `null <= 5000` and `NOT null` are both true. The translator MUST
   therefore test for null, and where the table says the index serves the query,
   the test MUST keep it. A ternary around the call and arithmetic on the
-  distance both lose it.
+  distance both lose it. The test MUST NOT compare the result of
+  `GEO_CONTAINS` or `GEO_INTERSECTS`: with a geo index, ArangoDB takes
+  `GEO_CONTAINS(…) == false` or `!= null` for `GEO_CONTAINS(…)` itself.
 - **Same answer with and without an index.** An index changes the cost and
   never the rows. A geo filter with no index behind it runs, with the advisory
   `W_SCHEMA_GEO_INDEX_MISSING` (WP-EXT-GEO-FN).
