@@ -111,10 +111,10 @@ def test_a_search_predicate_called_as_a_function_says_how_to_write_it() -> None:
         "SELECT ?c WHERE { ?c a :Chunk FILTER EXISTS { ?c :text ?t FILTER(geof:distance(?t, ?t) < 5) } }",
     ],
 )
-def test_a_geosparql_function_is_refused_by_name(query: str) -> None:
+def test_a_geosparql_function_is_checked_wherever_it_is_called(query: str) -> None:
     refused = _refusal(query)
     assert refused.code == "E_GEO"
-    assert str(refused) == f"<{GEOSPARQL_FUNCTION_NAMESPACE}distance>: GeoSPARQL functions are not supported"
+    assert str(refused).startswith("geof:distance: wrong number of arguments")
 
 
 def test_a_geosparql_function_used_as_a_predicate_is_refused() -> None:

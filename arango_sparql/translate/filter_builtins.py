@@ -28,6 +28,7 @@ from urllib.parse import urljoin
 from rdflib import Literal, URIRef
 
 from ..errors import UnsupportedSparqlError
+from .geo_functions import is_geo_function, translate_geo_function
 from .minus_exists import emit_exists_filter
 from .term_filters import emit_same_term, emit_term_function
 
@@ -695,7 +696,8 @@ def translate_function(visitor: AlgebraVisitor, expr: Any) -> str:
     """Translate an rdflib ``Function`` node (IRI-named function call).
 
     The only IRI-named functions in SPARQL 1.1 core are the XSD
-    constructor casts (§17.5) — ``xsd:double(?x)`` and friends. rdflib
+    constructor casts (§17.5) — ``xsd:double(?x)`` and friends. GeoSPARQL's
+    are the only extension functions (:mod:`.geo_functions`). rdflib
     stores the function IRI on ``expr.iri`` and the argument list on
     ``expr.expr`` (a Python list; casts are unary so we read the first
     element).
@@ -714,6 +716,8 @@ def translate_function(visitor: AlgebraVisitor, expr: Any) -> str:
             of scope — SPARQL federation / extension functions are a
             post-v1.0 concern).
     """
+    if is_geo_function(expr):
+        return translate_geo_function(visitor, expr)
     iri = str(expr.iri)
     args = list(expr.expr) if expr.expr is not None else []
     if len(args) != 1:

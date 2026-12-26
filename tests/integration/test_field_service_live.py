@@ -2,10 +2,10 @@
 
 It loads completely, reads back through the translator with the same counts as
 in pyoxigraph, and answers the questions the library can answer today: plain
-SPARQL and text. What a text match means is ArangoSearch's to decide, so those
-answers are checked only here. A geo or vector question is still refused by
-the translator; its answer is checked in ``tests/test_field_service.py``, and
-here that ArangoDB's own index gives it from the documents as loaded.
+SPARQL, text and geo. What a text match means is ArangoSearch's to decide, so
+those answers are checked only here. A vector question is still refused by the
+translator; its answer is checked in ``tests/test_field_service.py``, and here
+that ArangoDB's own index gives it from the documents as loaded.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ pytestmark = pytest.mark.integration
 
 DATA = fs.field_service()
 MATCHES_TEXT = "urn:arango-sparql:fn#matchesText"
-ANSWERED_TODAY = [*fs.questions(needs=[]), *fs.questions(needs=["text"])]
+ANSWERED_TODAY = [q for q in fs.questions() if "vector" not in q["needs"]]
 
 _COUNTS = [f"SELECT (COUNT(?x) AS ?n) WHERE {{ ?x a :{cls} }}" for cls in fs.PROPERTIES]
 _COUNTS += [f"SELECT (COUNT(?x) AS ?n) WHERE {{ ?x a :Ticket ; :{rel} ?y }}" for rel in fs.RELATIONS]
@@ -96,23 +96,12 @@ def test_a_question_has_the_stated_answer(db: Any, layout: fs.Layout, question: 
     rows = _ask(db, layout, question["sparql"])
     if "counts" in question:
         assert {row["x"].removeprefix(fs.EX): row["n"] for row in rows} == question["counts"]
-    elif question.get("ordered"):
-        assert _keys(rows) == question["answer"]
+        return
+    found = [key for key in _keys(rows) if key not in question.get("undecided", ())]
+    if question.get("ordered"):
+        assert found == question["answer"]
     else:
-        assert sorted(_keys(rows)) == sorted(question["answer"])
-
-
-def test_the_geo_index_finds_the_sites_near_the_depot(db: Any, layout: fs.Layout) -> None:
-    query = (
-        "FOR d IN @@sites FILTER d.location.type == 'Point' "
-        "AND GEO_DISTANCE(@depot, d.location) <= 5000 RETURN d._key"
-    )
-    depot = {"type": "Point", "coordinates": [13.40, 52.50]}
-    bind_vars = {"@sites": layout.classes["Site"], "depot": depot}
-    nodes = [node["type"] for node in db.aql.explain(query, bind_vars=bind_vars)["nodes"]]
-    assert "IndexNode" in nodes and "EnumerateCollectionNode" not in nodes
-    [near] = [q["answer"] for q in fs.questions() if q["id"] == "G1"]
-    assert sorted(db.aql.execute(query, bind_vars=bind_vars)) == sorted(near)
+        assert sorted(found) == sorted(question["answer"])
 
 
 @pytest.fixture(scope="module")

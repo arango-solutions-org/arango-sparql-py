@@ -9,7 +9,8 @@ are reserved, since no stored property belongs in either:
 * :data:`SEARCH_NAMESPACE` (``fn:``), this project's search predicates. The
   library registers none; a caller does
   (``SchemaResolver(predicates={iri: handler})``, :mod:`.predicates`).
-* :data:`GEOSPARQL_FUNCTION_NAMESPACE` (``geof:``), GeoSPARQL's functions.
+* :data:`GEOSPARQL_FUNCTION_NAMESPACE` (``geof:``), GeoSPARQL's functions. A
+  call is checked by :mod:`.geo_functions`.
 
 A *registered* predicate, whatever its namespace, is refused inside a property
 path, which would read it as an attribute too: the seam sees only a predicate
@@ -31,13 +32,10 @@ from rdflib.paths import Path
 from rdflib.plugins.sparql.parserutils import CompValue
 
 from ..errors import UnsupportedSparqlError
+from .geo_functions import GEO_ERROR, GEOSPARQL_FUNCTION_NAMESPACE, check_geo_functions
 from .predicates import PREDICATE_ERROR
 
 SEARCH_NAMESPACE = "urn:arango-sparql:fn#"
-GEOSPARQL_FUNCTION_NAMESPACE = "http://www.opengis.net/def/function/geosparql/"
-
-#: The error code of a GeoSPARQL refusal.
-GEO_ERROR = "E_GEO"
 
 
 def check_extension_iris(algebra: Any, registered: Collection[str]) -> None:
@@ -51,19 +49,15 @@ def check_extension_iris(algebra: Any, registered: Collection[str]) -> None:
                 "write it as a triple pattern of its own",
                 code=PREDICATE_ERROR,
             )
-        if iri.startswith(GEOSPARQL_FUNCTION_NAMESPACE) and iri not in registered:
-            raise UnsupportedSparqlError(_geo_message(kind, iri), code=GEO_ERROR)
+        if iri.startswith(GEOSPARQL_FUNCTION_NAMESPACE) and kind != "function" and iri not in registered:
+            raise UnsupportedSparqlError(
+                f"<{iri}>: this namespace names GeoSPARQL functions, which are called in FILTER or "
+                "BIND; it cannot be used as a predicate",
+                code=GEO_ERROR,
+            )
         if iri.startswith(SEARCH_NAMESPACE) and (kind == "function" or iri not in registered):
             raise UnsupportedSparqlError(_search_message(kind, iri, registered), code=PREDICATE_ERROR)
-
-
-def _geo_message(kind: str, iri: str) -> str:
-    if kind == "function":
-        return f"<{iri}>: GeoSPARQL functions are not supported"
-    return (
-        f"<{iri}>: this namespace names GeoSPARQL functions, which are called in FILTER or BIND "
-        "and are not supported; it cannot be used as a predicate"
-    )
+    check_geo_functions(algebra)
 
 
 def _search_message(kind: str, iri: str, registered: Collection[str]) -> str:

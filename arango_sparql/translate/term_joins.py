@@ -161,6 +161,7 @@ from rdflib.paths import AlternativePath, InvPath, MulPath, SequencePath
 
 from ..errors import UnsupportedSparqlError
 from ..iri_shape import looks_like_iri
+from .geo_functions import is_geo_function, result_datatype
 from .term_boxes import ColumnTerm, TermPlan
 
 _ISSUE = "arango-solutions-org/arango-sparql-py#233"
@@ -786,6 +787,8 @@ class _Walker:
             return self._stored_number_sum([operand], env)
         if name == "Function":
             iri = str(_get(expr, "iri"))
+            if is_geo_function(expr):
+                return _computed(str(XSD) + result_datatype(expr), "a geof: function")
             if not iri.startswith(str(XSD)):
                 return _unknown(f"the function <{iri}>(...)")
             # Every cast, even to the argument's own type: AQL's TO_NUMBER of

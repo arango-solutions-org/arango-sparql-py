@@ -57,6 +57,7 @@ from ..translate.resolver import (
     _PHYS_NAMESPACES,
     _SYNTHETIC_PHYS_NS,
     SchemaResolver,
+    analyze_geo_indexes,
     analyze_uri_indexes,
     local_name,
     triples_tables,
@@ -284,6 +285,7 @@ def _resolver_from_request(req: Any, *, analyzer_bundle: MappingBundle | None = 
         ontology=graph,
         strict_subject_resolution=True,
         uri_indexes=analyze_uri_indexes(analyzer_bundle),
+        geo_indexes=analyze_geo_indexes(analyzer_bundle),
         # A refused class query on a detected triple store says what to supply.
         detected_triples_tables=triples_tables(analyzer_bundle),
     )

@@ -48,6 +48,7 @@ from .copies import CopyRow, copies_interchangeable, drop_repeated_copies, emit_
 from .date_arithmetic import compare_instants, date_shift, instant, is_date_shift, is_duration_literal
 from .expression_errors import can_be_null, can_error, certainly_error, operands, unbound_variables
 from .filter_builtins import translate_builtin, translate_function
+from .geo_functions import GeoScope, filter_conditions, order_key, record_bind
 from .minus_exists import emit_minus
 from .mixed_store import emit_routed_triple, route_subject
 from .optional_crosssubject import (
@@ -209,6 +210,10 @@ class _BindingState:
     pending_calls: dict[str, PredicateCall] = field(default_factory=dict)
     """Registered-predicate calls in the current BGP, by entity variable,
     waiting for the entity's type pattern to open the loop they shape."""
+    geo: GeoScope = field(default_factory=GeoScope)
+    """This scope's GeoSPARQL calls (:mod:`.geo_functions`). Not shared: it
+    holds this builder's bind placeholders and what this body's FILTERs
+    require."""
     date_shift_vars: set[str] = field(default_factory=set)
     """SPARQL variables bound to ``date ± duration`` (a BIND of one): their
     lexical form keeps the input's zone, so they compare, sort and aggregate
@@ -906,8 +911,9 @@ class AlgebraVisitor:
         if self.builder._empty_result_fallback:  # noqa: SLF001 - own builder
             self.builder.clear_empty_result_fallback()
         with group_filter_scope(self, node.p):
-            aql_expr = self._translate_expr(node.expr)
-        self.builder.filter_raw(aql_expr)
+            conditions = filter_conditions(self, node.expr)
+        for condition in conditions:
+            self.builder.filter_raw(condition)
 
     # ------------------------------------------------------------------
     # OPTIONAL — LeftJoin(p1=required, p2=optional, expr=<inner FILTER>)
@@ -1374,6 +1380,7 @@ class AlgebraVisitor:
         alias = self.builder.fresh_alias(prefix="bv")
         self.builder.let(alias, aql_expr)
         self.state.var_to_expr[var_name] = alias
+        record_bind(self, var_name, alias, expr)
         if _expression_variable_names(expr) & self.state.maybe_unbound:
             self.state.maybe_unbound.add(var_name)
         elif can_error(expr) or unbound_variables(expr, lambda name: name in self.state.var_to_expr):
@@ -1817,7 +1824,7 @@ class AlgebraVisitor:
             inner = getattr(cond, "expr", None)
             if inner is None:
                 raise UnsupportedSparqlError("ORDER BY condition is missing its expression")
-            aql_expr = self._translate_expr(inner)
+            aql_expr = order_key(self, inner) or self._translate_expr(inner)
             if self._is_date_valued(inner):
                 # A shifted date keeps its input's zone: sort by instant (#123).
                 aql_expr = instant(self.builder, aql_expr)
