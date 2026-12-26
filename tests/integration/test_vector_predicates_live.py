@@ -7,17 +7,13 @@ similarity in ``SORT`` and ``RETURN``, pinned by a golden, and every query that
 selected its score failed. The handler is the one ``tests/translate/
 test_predicates.py`` pins.
 
-Needs its own server: without ``--vector-index`` ArangoDB has no
-``APPROX_NEAR_*`` functions. ``docker compose --profile vector up -d
-arangodb-vector`` starts one; ``ARANGO_VECTOR_URL`` names another, and then a
-server that is unreachable or has no vector indexes is a failure, not a skip,
-so CI cannot pass without it.
+Needs its own server, which ``tests/integration/conftest.py::vector_database``
+finds.
 """
 
 from __future__ import annotations
 
 import math
-import os
 from collections.abc import Iterator
 from typing import Any
 
@@ -25,19 +21,11 @@ import pytest
 
 from arango_sparql.api import translate
 from arango_sparql.translate.resolver import SchemaResolver
-from tests.integration.conftest import (
-    DEFAULT_ARANGO_PASSWORD,
-    DEFAULT_ARANGO_USER,
-    integration_enabled,
-    refuse_remote_target,
-)
+from tests.integration.conftest import vector_database
 from tests.translate.test_predicates import NEAR, near_vector
 
 pytestmark = pytest.mark.integration
 
-_URL = os.getenv("ARANGO_VECTOR_URL")
-_DEFAULT_URL = "http://localhost:18532"
-_DB = "sparql_vector_predicates"
 _CHUNKS = "VectorChunks"
 _NOTES = "VectorNotes"
 _EX = "http://example.org/"
@@ -76,32 +64,7 @@ _NOTE_DOCS = [
 
 @pytest.fixture(scope="module")
 def db() -> Iterator[Any]:
-    if not integration_enabled():
-        pytest.skip("set RUN_INTEGRATION=1 to enable integration tests")
-    from arango import ArangoClient
-    from arango.exceptions import ArangoError
-    from requests.exceptions import ConnectionError as RequestsConnectionError
-
-    url = _URL or _DEFAULT_URL
-    refuse_remote_target(url)
-    client = ArangoClient(hosts=url)
-    auth = {"username": DEFAULT_ARANGO_USER, "password": DEFAULT_ARANGO_PASSWORD}
-    system = client.db("_system", **auth)
-    # Asked before anything is written: whatever else listens on the port (a
-    # sibling project's ArangoDB) is left alone.
-    try:
-        system.aql.validate("RETURN APPROX_NEAR_COSINE([1], [1])")
-    except (ArangoError, RequestsConnectionError, ConnectionError) as exc:
-        if _URL:
-            pytest.fail(f"ARANGO_VECTOR_URL {url} is not an ArangoDB with vector indexes: {exc}")
-        pytest.skip(
-            f"no ArangoDB with vector indexes at {url} ({exc}): "
-            "docker compose --profile vector up -d arangodb-vector"
-        )
-    system.delete_database(_DB, ignore_missing=True)
-    system.create_database(_DB)
-    try:
-        handle = client.db(_DB, **auth)
+    with vector_database("sparql_vector_predicates") as handle:
         for name, docs in ((_CHUNKS, _CHUNK_DOCS), (_NOTES, _NOTE_DOCS)):
             collection = handle.create_collection(name)
             collection.insert_many(docs, raise_on_document_error=True)
@@ -114,8 +77,6 @@ def db() -> Iterator[Any]:
                 }
             )
         yield handle
-    finally:
-        system.delete_database(_DB)
 
 
 def _ask(db: Any, query: str) -> list[dict[str, Any]]:

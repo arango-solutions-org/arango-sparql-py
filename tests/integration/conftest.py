@@ -25,8 +25,13 @@ import os
 import socket
 import subprocess
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
+
+import pytest
 
 DEFAULT_ARANGO_HOST = os.getenv("ARANGO_HOST", "localhost")
 # Default host port is 8532, not the canonical 8529, so this
@@ -242,3 +247,49 @@ def try_boot_arangodb_via_compose(
             return True
         time.sleep(1.0)
     return False
+
+
+#: An ArangoDB started with ``--vector-index``. Without that option the server
+#: has no ``APPROX_NEAR_*`` functions, so these tests need one of their own.
+VECTOR_URL_ENV = "ARANGO_VECTOR_URL"
+DEFAULT_VECTOR_URL = "http://localhost:18532"
+
+
+@contextmanager
+def vector_database(name: str) -> Iterator[Any]:
+    """A new database *name* on the ArangoDB with vector indexes, dropped after.
+
+    ``docker compose --profile vector up -d arangodb-vector`` starts one;
+    ``ARANGO_VECTOR_URL`` names another, and then a server that is unreachable
+    or has no vector indexes is a failure, not a skip, so CI cannot pass
+    without it.
+    """
+    if not integration_enabled():
+        pytest.skip("set RUN_INTEGRATION=1 to enable integration tests")
+    from arango import ArangoClient
+    from arango.exceptions import ArangoError
+    from requests.exceptions import ConnectionError as RequestsConnectionError
+
+    named = os.getenv(VECTOR_URL_ENV)
+    url = named or DEFAULT_VECTOR_URL
+    refuse_remote_target(url)
+    client = ArangoClient(hosts=url)
+    auth = {"username": DEFAULT_ARANGO_USER, "password": DEFAULT_ARANGO_PASSWORD}
+    system = client.db("_system", **auth)
+    # Asked before anything is written: whatever else listens on the port (a
+    # sibling project's ArangoDB) is left alone.
+    try:
+        system.aql.validate("RETURN APPROX_NEAR_COSINE([1], [1])")
+    except (ArangoError, RequestsConnectionError, ConnectionError) as exc:
+        if named:
+            pytest.fail(f"{VECTOR_URL_ENV} {url} is not an ArangoDB with vector indexes: {exc}")
+        pytest.skip(
+            f"no ArangoDB with vector indexes at {url} ({exc}): "
+            "docker compose --profile vector up -d arangodb-vector"
+        )
+    system.delete_database(name, ignore_missing=True)
+    system.create_database(name)
+    try:
+        yield client.db(name, **auth)
+    finally:
+        system.delete_database(name)

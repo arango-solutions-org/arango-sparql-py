@@ -1,0 +1,205 @@
+# The questions the field service data answers (docs/architecture/
+# search_extensions_plan.md §8.2), written as PRD §6.9 specifies.
+#
+#   needs      the search features the query uses; none is plain SPARQL
+#   answer     the keys ?x takes, in any order
+#   ordered    true: the answer's order matters
+#   undecided  keys that may be in the answer or not (a point on a boundary)
+#   counts     ?n by ?x
+#   refused    the error code, instead of an answer
+#
+# "The depot" is POINT(13.40 52.50). "The district" is the box from
+# (13.42, 52.48) to (13.47, 52.52).
+
+- id: T1
+  question: Which tickets mention a late delivery?
+  needs: [text]
+  sparql: |
+    SELECT ?x WHERE { ?x a :Ticket ; fn:matchesText (:body "late delivery") }
+  answer: [t01, t02, t03, t35]
+
+- id: T2
+  question: What are the two best matches for "renewal price"?
+  needs: [text]
+  sparql: |
+    SELECT ?x ?score WHERE { ?x a :Ticket . (?x ?score) fn:matchesText (:body "renewal price" 2) }
+    ORDER BY DESC(?score)
+  answer: [t08, t07]
+  ordered: true
+
+- id: T3
+  question: Which customers raised tickets about late delivery?
+  needs: [text]
+  sparql: |
+    SELECT DISTINCT ?x WHERE {
+      ?ticket a :Ticket ; fn:matchesText (:body "late delivery") ; :raisedBy ?x .
+    }
+  answer: [acme, globex, initech]
+
+- id: T4
+  question: Which tickets match "?"?
+  needs: [text]
+  sparql: |
+    SELECT ?x WHERE { ?x a :Ticket ; fn:matchesText (:body "?") }
+  answer: []
+
+- id: T5
+  question: How many tickets at each site mention a refund?
+  needs: [text]
+  sparql: |
+    SELECT ?x (COUNT(?ticket) AS ?n) WHERE {
+      ?ticket a :Ticket ; fn:matchesText (:body "refund") ; :atSite ?x .
+    } GROUP BY ?x
+  counts: {mitte: 2, east: 1, north-out: 1}
+
+- id: T6
+  question: Which customers match "acme" by text?
+  needs: [text]
+  sparql: |
+    SELECT ?x WHERE { ?x a :Customer ; fn:matchesText (:name "acme") }
+  refused: E_PREDICATE
+
+- id: G1
+  question: Which sites are within 5 km of the depot?
+  needs: [geo]
+  sparql: |
+    SELECT ?x WHERE {
+      ?x a :Site ; :location ?loc .
+      FILTER(geof:distance(?loc, "POINT(13.40 52.50)"^^geo:wktLiteral, uom:metre) <= 5000)
+    }
+  answer: [mitte, north-in, east, boundary]
+
+- id: G2
+  question: What are the three sites nearest the depot?
+  needs: [geo]
+  sparql: |
+    SELECT ?x WHERE {
+      ?x a :Site ; :location ?loc .
+      BIND(geof:distance(?loc, "POINT(13.40 52.50)"^^geo:wktLiteral, uom:metre) AS ?d)
+      FILTER(BOUND(?d))
+    } ORDER BY ?d LIMIT 3
+  answer: [mitte, boundary, east]
+  ordered: true
+
+- id: G3
+  question: Which sites are inside the district?
+  needs: [geo]
+  sparql: |
+    SELECT ?x WHERE {
+      ?x a :Site ; :location ?loc .
+      FILTER(geof:sfWithin(?loc, "POLYGON((13.42 52.48, 13.47 52.48, 13.47 52.52, 13.42 52.52, 13.42 52.48))"^^geo:wktLiteral))
+    }
+  answer: [east, canal]
+  undecided: [boundary]
+
+- id: G3-clockwise
+  question: Which sites are inside the district, written the other way round?
+  needs: [geo]
+  sparql: |
+    SELECT ?x WHERE {
+      ?x a :Site ; :location ?loc .
+      FILTER(geof:sfWithin(?loc, "POLYGON((13.42 52.48, 13.42 52.52, 13.47 52.52, 13.47 52.48, 13.42 52.48))"^^geo:wktLiteral))
+    }
+  answer: [east, canal]
+  undecided: [boundary]
+
+- id: G4
+  question: Which sites are within 5 km of the depot, nearest first, and how far away is each?
+  needs: [geo]
+  sparql: |
+    SELECT ?x ?d WHERE {
+      ?x a :Site ; :location ?loc .
+      BIND(geof:distance(?loc, "POINT(13.40 52.50)"^^geo:wktLiteral, uom:metre) AS ?d)
+      FILTER(?d <= 5000)
+    } ORDER BY ?d
+  answer: [mitte, boundary, east, north-in]
+  ordered: true
+
+- id: G5
+  question: Which sites are within 5 km of a point on the antimeridian?
+  needs: [geo]
+  sparql: |
+    SELECT ?x WHERE {
+      ?x a :Site ; :location ?loc .
+      FILTER(geof:distance(?loc, "POINT(180 -16.5)"^^geo:wktLiteral, uom:metre) <= 5000)
+    }
+  answer: [fiji-west, fiji-east]
+
+- id: G6
+  question: Which sites are not within 5 km of the depot?
+  needs: [geo]
+  sparql: |
+    SELECT ?x WHERE {
+      ?x a :Site ; :location ?loc .
+      FILTER(!(geof:distance(?loc, "POINT(13.40 52.50)"^^geo:wktLiteral, uom:metre) <= 5000))
+    }
+  answer: [north-out, fiji-west, fiji-east, swapped]
+
+- id: G7
+  question: Which sites touch the district?
+  needs: [geo]
+  sparql: |
+    SELECT ?x WHERE {
+      ?x a :Site ; :location ?loc .
+      FILTER(geof:sfTouches(?loc, "POLYGON((13.42 52.48, 13.47 52.48, 13.47 52.52, 13.42 52.52, 13.42 52.48))"^^geo:wktLiteral))
+    }
+  refused: E_GEO
+
+- id: G8
+  question: Which sites are not inside the district?
+  needs: [geo]
+  sparql: |
+    SELECT ?x WHERE {
+      ?x a :Site ; :location ?loc .
+      FILTER(!geof:sfWithin(?loc, "POLYGON((13.42 52.48, 13.47 52.48, 13.47 52.52, 13.42 52.52, 13.42 52.48))"^^geo:wktLiteral))
+    }
+  answer: [mitte, north-in, north-out, yard, fiji-west, fiji-east, swapped]
+  undecided: [boundary]
+
+- id: V1
+  question: Which four tickets sound most like the customer is frustrated?
+  needs: [vector]
+  sparql: |
+    SELECT ?x ?score WHERE {
+      ?x a :Ticket . (?x ?score) fn:nearText (:body "the customer is frustrated" 4) .
+    } ORDER BY DESC(?score)
+  answer: [t16, t17, t19, t18]
+  ordered: true
+
+- id: V2
+  question: Of the four tickets that sound most like the customer is frustrated, which are open?
+  needs: [vector]
+  sparql: |
+    SELECT ?x WHERE {
+      ?x a :Ticket ; :status "open" ; fn:nearText (:body "the customer is frustrated" 4) .
+    }
+  answer: [t16, t19]
+
+- id: X1
+  question: Which tickets about late delivery are at sites within 5 km of the depot?
+  needs: [text, geo]
+  sparql: |
+    SELECT ?x WHERE {
+      ?x a :Ticket ; fn:matchesText (:body "late delivery") ; :atSite ?site .
+      ?site :location ?loc .
+      FILTER(geof:distance(?loc, "POINT(13.40 52.50)"^^geo:wktLiteral, uom:metre) <= 5000)
+    }
+  answer: [t01, t03]
+
+- id: X2
+  question: Of the four tickets that sound most like the customer is frustrated, which are in the district?
+  needs: [vector, geo]
+  sparql: |
+    SELECT ?x WHERE {
+      ?x a :Ticket ; fn:nearText (:body "the customer is frustrated" 4) ; :atSite ?site .
+      ?site :location ?loc .
+      FILTER(geof:sfWithin(?loc, "POLYGON((13.42 52.48, 13.47 52.48, 13.47 52.52, 13.42 52.52, 13.42 52.48))"^^geo:wktLiteral))
+    }
+  answer: [t16, t19]
+
+- id: N1
+  question: Which tickets are closed?
+  needs: []
+  sparql: |
+    SELECT ?x WHERE { ?x a :Ticket ; :status "closed" }
+  answer: [t06, t10, t14, t17, t18, t20, t21, t22, t34, t39]
