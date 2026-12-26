@@ -2,8 +2,9 @@
 
 Covers the seam with two handlers, the ready ArangoSearch text handler and a
 nearest-neighbour handler written here as a caller would, and every refusal.
-The live behaviour of the text handler is in
-``tests/integration/test_predicates_live.py``.
+Live: the text handler in
+``tests/integration/test_predicates_live.py``, the nearest-neighbour one in
+``tests/integration/test_vector_predicates_live.py``.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from arango_sparql.translate.resolver import SchemaResolver
 
 MATCHES = "urn:fn#matchesText"
 NEAR = "urn:fn#nearVector"
+ALL = "urn:fn#all"
 
 _TTL = """
 @prefix :     <http://ex.org/> .
@@ -33,6 +35,7 @@ _TTL = """
 @prefix phys: <https://arango.solutions/phys#> .
 :Chunk    a owl:Class ; phys:collectionName "chunks" .
 :Document a owl:Class ; phys:collectionName "documents" .
+:Memo     a owl:Class ; phys:collectionName "notes" ; phys:typeField "kind" ; phys:typeValue "memo" .
 :text     a owl:DatatypeProperty ; phys:attributeName "text" .
 :title    a owl:DatatypeProperty ; phys:attributeName "title" .
 :embedding a owl:DatatypeProperty ; phys:attributeName "embedding" .
@@ -42,9 +45,12 @@ _TTL = """
 _PREFIX = "PREFIX : <http://ex.org/>\nPREFIX f: <urn:fn#>\n"
 
 
-def _near_vector(call: PredicateCall, emit: LoopEmitter) -> LoopPlan:
+def near_vector(call: PredicateCall, emit: LoopEmitter) -> LoopPlan:
     """A nearest-neighbour handler as a caller would write it:
-    ``(?e ?sim) f:nearVector (:embedding k)`` against a fixed vector."""
+    ``(?e ?sim) f:nearVector (:embedding k)`` against a fixed vector.
+
+    ``tests/integration/test_vector_predicates_live.py`` runs this one on
+    ArangoDB, so what is pinned here is what the server accepts."""
     assert call.searched is not None
     k = call.arguments[1].toPython()
     similarity = (
@@ -54,7 +60,7 @@ def _near_vector(call: PredicateCall, emit: LoopEmitter) -> LoopPlan:
         source=emit.bind_source(call.collection),
         sort=similarity,
         limit=emit.bind(k, hint="k"),
-        bindings={str(call.subjects[1]): similarity},
+        bindings={str(v): similarity for v in call.subjects[1:]},
     )
 
 
@@ -63,7 +69,8 @@ def _resolver() -> SchemaResolver:
         _TTL,
         predicates={
             MATCHES: text_match_handler({"chunks": TextIndex("chunks_text", "text_en", ("text",))}),
-            NEAR: _near_vector,
+            NEAR: near_vector,
+            ALL: lambda call, emit: LoopPlan(source=emit.bind_source(call.collection)),
         },
     )
 
@@ -106,6 +113,16 @@ def test_a_text_match_with_a_limit_keeps_the_best_scored_before_the_rest_of_the_
     assert result.bind_vars["_p4_limit"] == 3
 
 
+def test_a_text_match_with_a_limit_and_a_score_computes_the_score_once() -> None:
+    result = _translate('SELECT ?c ?s WHERE { ?c a :Chunk . (?c ?s) f:matchesText (:text "renewal" 3) }')
+    assert result.aql.splitlines()[2:] == [
+        "LET score2 = BM25(doc1)",
+        "SORT score2 DESC",
+        "LIMIT @_p4_limit",
+        "RETURN { c: NOT_NULL(doc1._uri, doc1._id), s: score2 }",
+    ]
+
+
 def test_a_text_match_with_a_limit_still_guards_against_terms_with_no_token() -> None:
     # The guard sits in SEARCH, before SORT / LIMIT: a limit must not turn
     # "no token, every document" into "no token, the top k" (#159).
@@ -119,11 +136,44 @@ def test_a_nearest_neighbour_handler_sorts_and_limits_the_entitys_loop() -> None
     result = _translate("SELECT ?c ?sim WHERE { ?c a :Chunk . (?c ?sim) f:nearVector (:embedding 5) }")
     assert result.aql == (
         "FOR doc1 IN @@c1_chunks\n"
-        "SORT APPROX_NEAR_COSINE(doc1.embedding, @_p1_vector) DESC\n"
+        "LET score2 = APPROX_NEAR_COSINE(doc1.embedding, @_p1_vector)\n"
+        "SORT score2 DESC\n"
         "LIMIT @_p2_k\n"
-        "RETURN { c: NOT_NULL(doc1._uri, doc1._id), sim: APPROX_NEAR_COSINE(doc1.embedding, @_p1_vector) }"
+        "RETURN { c: NOT_NULL(doc1._uri, doc1._id), sim: score2 }"
     )
     assert result.bind_vars == {"@c1_chunks": "chunks", "_p1_vector": [0.1, 0.2], "_p2_k": 5}
+
+
+def test_a_sorted_loop_whose_score_is_not_bound_sorts_on_the_expression() -> None:
+    result = _translate("SELECT ?c WHERE { ?c a :Chunk ; f:nearVector (:embedding 5) }")
+    assert result.aql.splitlines()[1:3] == [
+        "SORT APPROX_NEAR_COSINE(doc1.embedding, @_p1_vector) DESC",
+        "LIMIT @_p2_k",
+    ]
+
+
+def test_a_sorted_loop_tests_its_documents_in_one_filter() -> None:
+    # ArangoDB serves a vector SORT from the index with one FILTER before it,
+    # and fails the query (ERR 1554) with two: here the class's type field,
+    # and the two tests a GRAPH variable already bound outside it brings.
+    result = _translate(
+        "SELECT ?c ?sim WHERE { GRAPH ?g { ?c a :Memo . (?c ?sim) f:nearVector (:embedding 5) } }"
+    )
+    assert result.aql.splitlines()[:5] == [
+        "FOR doc1 IN @@c1_notes",
+        "FILTER (doc1._graph != null) && ((doc1.kind == @_p3_kind || @_p3_kind IN doc1.kind))",
+        "LET score2 = APPROX_NEAR_COSINE(doc1.embedding, @_p1_vector)",
+        "SORT score2 DESC",
+        "LIMIT @_p2_k",
+    ]
+
+
+def test_an_unsorted_loop_keeps_its_filters_apart() -> None:
+    result = _translate("SELECT ?c WHERE { GRAPH ?g { ?c a :Memo ; f:all (:embedding) } }")
+    assert result.aql.splitlines()[1:3] == [
+        "FILTER doc1._graph != null",
+        "FILTER (doc1.kind == @_p1_kind || @_p1_kind IN doc1.kind)",
+    ]
 
 
 def test_the_entity_opens_first_whatever_order_the_pattern_is_written_in() -> None:

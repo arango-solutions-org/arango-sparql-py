@@ -148,8 +148,20 @@ jobs:
       ARANGO_USER: root
       ARANGO_PASSWORD: openSesame
       RUN_INTEGRATION: "1"
+      # Set, so test_vector_predicates_live.py fails rather than skips without it.
+      ARANGO_VECTOR_URL: http://localhost:18532
     steps:
       - uses: actions/checkout@v4
+      # Vector indexes need a server option, and ``services:`` cannot pass one.
+      - name: Start ArangoDB with vector indexes
+        run: |
+          ARANGO_ROOT_PASSWORD="$ARANGO_PASSWORD" docker compose --profile vector up -d arangodb-vector
+          for _ in $(seq 60); do
+            curl -sf -u "root:$ARANGO_PASSWORD" "$ARANGO_VECTOR_URL/_api/version" && exit 0
+            sleep 1
+          done
+          docker compose --profile vector logs arangodb-vector
+          exit 1
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

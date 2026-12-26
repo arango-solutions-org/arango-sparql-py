@@ -20,5 +20,19 @@ services:
       timeout: 3s
       retries: 20
 
+  # ArangoDB with vector indexes on, for tests/integration/test_vector_predicates_live.py:
+  # ``docker compose --profile vector up -d arangodb-vector``. A server started
+  # without ``--vector-index`` has no APPROX_NEAR_* functions at all. The patch
+  # version is pinned because the rules for using the index changed within 3.12.
+  # No volume: the test creates what it reads.
+  arangodb-vector:
+    image: arangodb:3.12.12
+    profiles: ["vector"]
+    command: ["--vector-index=true"]
+    environment:
+      ARANGO_ROOT_PASSWORD: ${ARANGO_ROOT_PASSWORD:-rootpw}
+    ports:
+      - "127.0.0.1:${ARANGO_VECTOR_HOST_PORT:-18532}:8529"
+
 volumes:
   arango_data:

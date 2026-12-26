@@ -1,0 +1,361 @@
+# Search extensions — text, geospatial and vector search in SPARQL
+
+**Status:** Accepted 2026-12-25 (decisions in §9); in progress
+**Date:** 2026-12-25
+**Will implement:** a new [`PRD.md`](./PRD.md) §6.9 (written in WP-EXT-SPEC)
+**Work packages:** `WP-EXT-*` (to be tracked in [`implementation_plan.md`](./implementation_plan.md))
+**Follows:** contextual-data-fabric (CDF) ADR-0013, accepted 2026-10-30, which
+fixes the vocabulary and says which repository owns which part
+
+---
+
+## 1. Goal
+
+A user of the workbench, `/sparql`, the Python API or the NL pipeline can ask:
+
+- **text**: "tickets that mention a late delivery"
+- **geo**: "sites within 5 km of the depot"
+- **vector**: "tickets that sound like the customer is frustrated"
+
+Each question runs on the matching ArangoDB index, or is refused with a reason.
+It never returns a silently wrong answer.
+
+### Where we start
+
+| | Python API | Service, UI, CLI | Editor | NL | Live tests |
+| --- | --- | --- | --- | --- | --- |
+| Text | ✅ `text_match_handler` | ❌ | ❌ | ❌ | ✅ |
+| Geo | ❌ refused | ❌ | ❌ | ❌ | ❌ |
+| Vector | ⚠️ example handler in a test; failed live until WP-EXT-VECFIX (§2, F1) | ❌ | ❌ | ❌ | ❌ |
+
+CDF's Arango adapter already uses `text_match_handler`, so its behaviour and
+signature must stay compatible.
+
+---
+
+## 2. What was measured
+
+Probes ran on throwaway `arangodb:3.12.12` containers (5,000 documents, 16-dimension
+random vectors), through python-arango. These findings shape the design; each
+becomes a live regression test.
+
+| # | Finding | Consequence |
+| --- | --- | --- |
+| F1 | **The seam's vector query fails when the score is selected.** It writes `APPROX_NEAR_COSINE(…)` in both `SORT` and `RETURN`; ArangoDB answers ERR 1554. `LET s = … SORT s DESC LIMIT k RETURN s` works. The golden test pins the failing text | Bind the score with `LET` before `SORT` |
+| F2 | **Two `FILTER`s before the vector `SORT` fail** (ERR 1554); one `FILTER a AND b` works. A class discriminator, a graph scope and a tenant scope each add a `FILTER` | Merge every pre-search filter into one |
+| F3 | **`GEO_DISTANCE(p, null) <= r` is true.** Without a geo index, a site with no location is "within 5 km". With the index it is left out, so the answer depends on the plan | Always emit `x != null AND x <= r`. It still uses the index |
+| F4 | A ternary null guard (`d.loc == null ? null : …`), and arithmetic on the distance (`/ 1000`), both lose the geo index **and** bring back F3 | Do not reuse `_strict_call`'s guard; convert units on the constant, not on the distance |
+| F5 | `SORT GEO_DISTANCE(…)` without an index puts documents with no location **first** | Nearest-first queries need the same null guard |
+| F6 | `GEO_CONTAINS(polygon, point)` is true for a point on the boundary checked; OGC `sfWithin` is false there | Document it; pin with a test (decision 4) |
+| F7 | A WKT string stored in a document gives distance `null` and a warning, not an error | Refuse a property declared as WKT |
+| F8 | Vector indexes need the server flag `--vector-index`. Without it, `APPROX_NEAR_COSINE` is an *unknown function* | Detect it and refuse by name; CI needs a flagged server |
+| F9 | With default `nProbe` = 1, recall@10 was 0.2; 0.8 at 5 and 1.0 at 20 (20 lists; random vectors are a hard case) | `nProbe` is configurable, and recall is tested |
+| F10 | A non-sparse vector index rejects a document without an embedding | Fixtures and docs must say so |
+| F11 | **An unregistered extension IRI is translated as an ordinary predicate**: seven loops over a `Document` collection instead of an error | Refuse reserved namespaces (WP-EXT-SAFE) |
+| F12 | `pyoxigraph` 0.5.9, our pinned oracle, evaluates `geof:distance` and `geof:sfWithin` | Geo gets a real ground truth |
+
+---
+
+## 3. Language design
+
+rdflib 7.6 already parses every form below, so there is no grammar work.
+
+### 3.1 Geo: standard GeoSPARQL functions
+
+```sparql
+PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
+PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+PREFIX uom:  <http://www.opengis.net/def/uom/OGC/1.0/>
+
+SELECT ?site ?d WHERE {
+  ?site a :Site ; :location ?loc .
+  BIND(geof:distance(?loc, "POINT(13.40 52.50)"^^geo:wktLiteral, uom:metre) AS ?d)
+  FILTER(?d <= 5000)
+} ORDER BY ?d LIMIT 10
+```
+
+| Function | AQL | Version 1 |
+| --- | --- | --- |
+| `geof:distance(?g, literal, uom:metre)` | `GEO_DISTANCE` | ✅ in `FILTER` (`<`, `<=`), `BIND`, `ORDER BY` |
+| `geof:sfWithin(?g, literal)` | `GEO_CONTAINS(literal, ?g)` (arguments swap) | ✅ |
+| `geof:sfContains(?g, literal)` | `GEO_CONTAINS(?g, literal)` | ✅ |
+| `geof:sfIntersects(?g, literal)` | `GEO_INTERSECTS` | ✅ |
+| `sfTouches`, `sfCrosses`, `sfOverlaps`, `buffer`, … | no AQL equivalent found | ❌ refused by name |
+| Two variables (a spatial join) | possible, but can be quadratic | ❌ refused in version 1, as in ADR-0013 |
+
+WKT constants become GeoJSON bind values at translation time. Longitude comes
+first (CRS84). Any other CRS prefix or unit is refused, because EPSG:4326 swaps
+the axes and would be silently wrong.
+
+### 3.2 Text and vector: magic properties
+
+```sparql
+PREFIX fn: <urn:arango-sparql:fn#>
+
+(?ticket ?score) fn:matchesText (:body "late delivery" 10) .            # limit optional
+(?ticket ?score) fn:nearText    (:body "the customer is frustrated" 20) . # k required
+```
+
+The shapes and local names match CDF's `cdf:matchesText` and `cdf:nearText`. The
+library core keeps knowing no namespace. The **service** registers handlers under
+`fn:` (decision 1); CDF keeps registering its own.
+
+The argument names the *text* property. The mapping says which embedding attribute
+and which model stand behind it.
+
+### 3.3 Semantics to state in the spec
+
+- **Top-k runs before the rest of the pattern.** "10 nearest tickets, open only" can
+  return fewer than 10. The spec and the editor hover both say so.
+- **Vector results are approximate**, and the response says so.
+- **A geometry in the results** is a `geo:geoJSONLiteral`, not an untyped object.
+- **Errors** keep `E_PREDICATE` for seam refusals and add `E_GEO`,
+  `E_SEARCH_INDEX_MISSING` and `E_EMBEDDING_UNAVAILABLE`.
+
+---
+
+## 4. Work packages
+
+Each row is one small pull request that ships with its spec text and tests.
+
+### Phase 0 — Foundation
+
+| WP | Change | Done when |
+| --- | --- | --- |
+| **WP-EXT-SPEC** | PRD changes (§5) and ADR-0004 (vocabulary and ownership) | ADR-0004 records the decisions in §9 |
+| **WP-EXT-VECFIX** ✅ | Fix F1 and F2 in the seam: `LoopPlan` scores become a `LET`; pre-search filters merge into one; correct the golden | The seam's vector query runs on a flagged server, with and without the score, on `COLLECTION` and `LABEL` classes |
+| **WP-EXT-SAFE** | Refuse unregistered IRIs in `fn:` and `geof:` (F11) | "Did you mean `fn:matchesText`?" instead of a nonsense query; other unknown IRIs behave as before |
+| **WP-EXT-CI** ✅ (with WP-EXT-VECFIX) | A second ArangoDB started with `--vector-index`: compose profile `vector`, also used by CI, because GitHub `services:` cannot pass server arguments | Vector tests run on every PR, never silently skipped |
+| **WP-EXT-DATA** | The "field service" fixture, its loader and the scale-set generator (§8.1) | Loads in both layouts and in pyoxigraph with equal counts |
+
+### Phase 1 — Geo
+
+| WP | Change | Done when |
+| --- | --- | --- |
+| **WP-EXT-GEO-WKT** | New `translate/geometry.py`: WKT literal → GeoJSON (POINT, LINESTRING, POLYGON and their MULTI forms). No new dependency | Bad WKT, other CRS and out-of-range coordinates are refused with the offending text |
+| **WP-EXT-GEO-FN** | New `translate/geo_functions.py`, called from `translate_function`, with the null-safe shape from F3–F5 | Goldens; answers equal pyoxigraph's; the plan contains an `IndexNode` |
+| **WP-EXT-GEO-MAP** | Read `geometry` from the mapping: `encoding`, `fields`, `model`, `srid`. GeoJSON, `[lon, lat]` and separate latitude/longitude fields run; WKT and planar are refused | Reader accepts the key **before** the analyzer writes it (§7) |
+| **WP-EXT-GEO-OUT** | Return geometries as `geo:geoJSONLiteral` in JSON, XML, CSV and TSV | Round-trip tests per format |
+
+### Phase 2 — Text for everyone
+
+| WP | Change | Done when |
+| --- | --- | --- |
+| **WP-EXT-CATALOG** | New `schema/search_catalog.py`: which `Class.property` supports text, geo or vector, through which index. Geo and vector index entries come from the mapping bundle where recorded; views and analyzers need the analyzer (§7) | One catalog feeds the translator, editor and NL prompt, so they cannot disagree |
+| **WP-EXT-SERVICE** | Register handlers in **both** resolver paths: `service/mapping.py` (RPC) and `routes/protocol.py` (`/sparql`); add `sd:extensionFunction` and `sd:propertyFeature` to the Service Description | The same query gives the same AQL on `/translate`, `/execute` and `/sparql` |
+| **WP-EXT-CLI** | CLI takes a search-index config file | Text query translates offline |
+| **WP-EXT-TEXT-PLUS** | *Optional:* `fn:matchesPhrase`, `fn:matchesAny` | Live tests with stemming |
+
+### Phase 3 — Editor (§6)
+
+WP-EXT-ED-VOCAB, WP-EXT-ED-CORE, WP-EXT-ED-UI.
+
+### Phase 4 — Vector
+
+| WP | Change | Done when |
+| --- | --- | --- |
+| **WP-EXT-VEC** | `near_text_handler(indexes, embed)` beside the text handler: cosine, L2 and inner product with the right sort direction, and `nProbe`. The caller supplies `embed`, so the translator never calls a model provider itself | Exact top-k match on the fixture; recall@10 ≥ 0.9 on the scale set at the documented `nProbe` |
+| **WP-EXT-EMBED** | Service embedding provider: model per embedding space, timeout, cache, dimension check | A wrong model or dimension is refused; provider failure is a typed error, not a 500 |
+| **WP-EXT-PRIVACY** | PRD §17: query text now goes to an embedding provider. Off by default, opt-in per deployment | Privacy tests extended; vectors and query text stay out of logs |
+
+### Phase 5 — Natural language
+
+| WP | Change | Done when |
+| --- | --- | --- |
+| **WP-EXT-NL-PROMPT** | Use arango-query-core's existing `HostExtensions` / `HostPredicate`, filled from the catalog. Reword the "no vendor extensions" rule so it permits listed predicates only | With no search index, the prompt is byte-identical to today's |
+| **WP-EXT-NL-EVAL** | A separate search corpus with its own gate; few-shot examples kept disjoint from it | No regression on the existing baseline; false use of search predicates is measured |
+
+### Later, on demand
+
+- Hybrid text + vector ranking. Reciprocal rank fusion worked in one AQL query in
+  the probe, but it needs a new `LoopPlan` form.
+- Spatial joins, "near this entity", more than one search per query, and search
+  over sharded classes or triples tables.
+
+**Order.** Phase 0 comes first. Phases 1 and 2 are independent. Phase 3 needs
+WP-EXT-CATALOG. Phase 4 needs Phase 0 and the catalog. Phase 5 follows whichever
+predicates have shipped. This matches ADR-0013's order: text, then geo, then vector.
+
+**Size limits.** `visitor.py` is 4,888 lines against a 1,500-line cap, so new logic
+goes in new modules and the visitor only gains dispatch calls.
+
+---
+
+## 5. Spec changes
+
+| PRD section | Change |
+| --- | --- |
+| §2 Non-goals | State that search extensions are in scope while `SERVICE` stays out |
+| §5.1, §5.2 | New error codes; Service Description entries; the approximate flag |
+| §6.2 | `phys:` annotations and CSI keys for geometry and embeddings |
+| §6.6 | A status row per function and predicate |
+| **§6.9 (new)** | Normative: vocabulary, argument shapes, null handling, top-k order, refusals |
+| §7.2, §7.4 | NL prompt section and search corpus |
+| §8.6, §17 | Threat model and privacy: embedding provider; a search match discloses data |
+| §10.2, §10.2.1 | Editor vocabulary v2 and completion rules |
+| §12.1, §13.1, §16.7 | Upstream keys; test tiers; the ArangoDB versions and flag each feature needs |
+| App. A, App. B | New settings; ADR-0004 |
+
+Also update `docs/SPARQL_SUPPORT_SCORECARD.md`, a new `docs/howto/` page on creating
+the indexes, and `README.md`.
+
+---
+
+## 6. Syntax-directed editor
+
+**Today:** nothing completes after `fn:` or `geof:`. Inside `(:` the editor offers
+every property and class. The formatter already handles both new forms.
+
+The rules live in the shared core (`arango_sparql/editor/sparql_editor_core.js`), which
+CDF's editor also runs.
+
+### 6.1 Vocabulary v2 (WP-EXT-ED-VOCAB)
+
+`EditorVocabV1` forbids extra keys, so this is a new contract,
+`editor-vocabulary/v2`: version 1 plus
+
+```json
+"extensions": [{
+  "name": "matchesText", "prefix": "fn", "iri": "urn:arango-sparql:fn#",
+  "kind": "predicate", "appliesTo": ["Ticket.body"],
+  "signature": "(?entity ?score) fn:matchesText (:property \"words\" limit?)",
+  "insert": "fn:matchesText (:body \"\")", "caret": 23,
+  "doc": "Every word must occur. A limit keeps the best matches."
+}]
+```
+
+The core accepts both versions. The service sends v2 in a **new** response field, so
+an older UI keeps working. CDF adopts it through its pin and its M9 spec §3.1.
+
+### 6.2 Behaviour
+
+| Where the caret is | What the editor does | WP |
+| --- | --- | --- |
+| After `?t` where `?t` is a `:Ticket` | Offers `fn:matchesText`, only if `Ticket` has an indexed property | ED-CORE |
+| After `fn:` or `geof:` | Offers predicates or functions, each with its signature | ED-CORE |
+| First item in `fn:matchesText (` | Offers only searchable properties of that class | ED-CORE |
+| Accepting a completion | Inserts the template, places the caret, and adds a missing `PREFIX` | ED-CORE, ED-UI |
+| Third argument of `geof:distance` | Offers `uom:metre` | ED-CORE |
+| Hovering | Shows signature, meaning and limits (top-k order, approximate) | ED-UI |
+| Mistakes | Underlines: property not indexed, missing `k`, missing class pattern, unknown `fn:` name | ED-CORE (`diagnose`), ED-UI |
+
+Tests: `tests/editor/` runs the core under node, vitest covers the CodeMirror glue,
+and a parity test checks that every template the editor inserts also translates.
+
+---
+
+## 7. Upstream work
+
+Per *fix upstream, don't fork*, detection belongs to the analyzer.
+
+| Repository | Need | State |
+| --- | --- | --- |
+| `arango-schema-analyzer` | `geometry` and `embedding` keys on a property mapping, detected from indexes | Issue #45, **open** |
+| `arango-schema-analyzer` | ArangoSearch views: view, analyzer, indexed fields | **Not covered by #45**; file an issue |
+| `arango-query-core` | `HostExtensions` for the prompt | Shipped, in our installed 0.3.1 |
+| CDF | Adopt vocabulary v2; register `cdf:nearText` | After our release; CDF's vector work also waits on its ADR-0012 |
+
+CSI property mappings are strict: our reader refuses unknown keys. So **our reader
+ships first**, then the analyzer starts writing them. Until then, hand-written
+`phys:` annotations and a config file let every phase proceed.
+
+`arango-cypher-py` already has `arango.geo_*`, `arango.bm25` and vector functions, but
+they pass arguments straight through to AQL, so F3 may affect it as well. Worth a check
+and an issue there. Sharing geometry code through query-core is worth it only if both
+projects need it.
+
+---
+
+## 8. Test data and questions
+
+### 8.1 Data (WP-EXT-DATA, built with Phase 0)
+
+**Fixture: "field service"** in `tests/fixtures/field_service/`, about 60 documents,
+small enough to check answers by hand. Stored as `COLLECTION` and `LABEL` layouts, plus
+Turtle for pyoxigraph.
+
+| Class | Count | Search property | Deliberate traps |
+| --- | --- | --- | --- |
+| `Site` | 12 | `location` (GeoJSON) | No location; on a polygon's boundary; just inside and outside 5 km; either side of the antimeridian; latitude and longitude swapped |
+| `Ticket` | 40 | `body` (text), `bodyEmbedding` | No body; stem variants (*deliver*, *delivery*, *delivered*); empty string; accents; a synonym with no shared word |
+| `Customer` | 8 | none | A search here must be refused |
+| `Note` | 5 | `text`, in the same view as `Ticket` | Must never appear in a ticket search |
+
+Relations: `Ticket –atSite→ Site`, `Ticket –raisedBy→ Customer`.
+
+**Embeddings** are 8-dimension vectors committed to the repo, built on topic axes
+(delay, price, praise, …). Neighbours are known in advance and tests need no model or
+network. Tests inject a fake `embed` that maps each query to a fixed vector.
+
+**Scale set:** a seeded generator for 20,000 documents, to check index use and
+recall. Generated at run time, not committed.
+
+### 8.2 Questions
+
+Each question is reused as a golden, a live test, an NL eval case and, for the starred
+ones, a workbench sample.
+
+| # | Question | Exercises |
+| --- | --- | --- |
+| T1★ | Which tickets mention a late delivery? | All words, stemming |
+| T2 | The five best matches for "renewal price", with scores | Score, limit |
+| T3★ | Which customers raised tickets about late delivery? | Search, then a join |
+| T4 | Tickets matching "?" | No usable words → no rows |
+| T5 | How many tickets per site mention "refund"? | Search with aggregation |
+| T6 | Customers matching "acme" by text | Refused: no index |
+| G1★ | Which sites are within 5 km of the depot? | Distance filter; the site with no location is absent |
+| G2★ | The three sites nearest the depot | Distance order |
+| G3 | Which sites are inside this district? | `sfWithin`, boundary |
+| G4 | Sites within 5 km, with the distance in results | `BIND` reused in `FILTER` |
+| G5 | Sites near a point beside the antimeridian | Spherical distance |
+| G6 | Sites *not* within 5 km | Negation: no location is an error, so still absent |
+| G7 | Sites touching the district | Refused: `sfTouches` |
+| V1★ | Tickets that sound like the customer is frustrated | Nearest neighbours; finds the no-shared-word ticket |
+| V2 | Same, but only open tickets | Top-k before the filter; may return fewer |
+| V3 | Same, for one labelled class | One merged `FILTER` (F2) |
+| V4 | Same, on a server without the flag | Refused by name (F8) |
+| X1★ | Tickets mentioning "late delivery" at sites within 5 km of the depot | Text and geo together |
+| X2 | Tickets similar to a phrase, at sites in the district | Vector and geo together |
+| N1 | Which tickets are open? | NL must **not** use a search predicate |
+
+### 8.3 How answers are checked
+
+| Feature | Ground truth |
+| --- | --- |
+| Geo | pyoxigraph on the same data, with a small distance tolerance. Boundary cases are stated by hand (F6) |
+| Text | Answers stated by hand, as in `test_predicates_live.py` |
+| Vector | Exact order from `COSINE_SIMILARITY` over the same vectors; recall on the scale set |
+| Index use | `EXPLAIN` must show `IndexNode`, `EnumerateViewNode` or `EnumerateNearVectorNode` |
+| Null handling | Every geo test runs **with and without** the index and must agree (F3) |
+
+`tests/helpers/aql_interp.py` does not learn these functions: a hand-written
+imitation of a search engine would prove nothing.
+
+---
+
+## 9. Decisions
+
+Accepted by Arthur Keen, 2026-12-25, as recommended:
+
+1. **Namespace** for the service's text and vector predicates: `urn:arango-sparql:fn#`,
+   matching our existing `urn:arango-sparql:` IRIs.
+2. **Vector search in version 1** takes query text only, as ADR-0013 decided. A raw
+   vector is not accepted.
+3. **A geo filter with no index behind it** runs, with an advisory, since the answer is
+   still right. (CDF refuses it.)
+4. **`sfWithin` on the boundary (F6):** ArangoDB's answer is accepted and documented.
+5. **The service's embedding provider** is off by default and enabled per deployment,
+   because query text leaves the service.
+
+---
+
+## 10. Risks
+
+| Risk | Mitigation |
+| --- | --- |
+| The analyzer work arrives late | Annotations and a config file cover every phase |
+| ArangoDB draws polygon edges as geodesics; pyoxigraph may treat them as straight lines | Small test polygons; state the difference in the spec |
+| The `arangodb:3.12` image tag moves, and vector rules changed within 3.12 | Pin the patch version for vector tests; record the tested minimum in §16.7 |
+| NL starts using search where `=` was right | N1-style negative cases are part of the gate |
+| Users read top-k followed by a filter as wrong | Stated in the spec, the hover text and an advisory |
+| A mapping change alters existing translations | Goldens for queries without extensions must not change |
