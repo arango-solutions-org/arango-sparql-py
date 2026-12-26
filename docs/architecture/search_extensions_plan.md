@@ -270,7 +270,7 @@ Per *fix upstream, don't fork*, detection belongs to the analyzer.
 | `arango-schema-analyzer` | `geometry` and `embedding` keys on a property mapping, detected from indexes | Issue #45, **open** |
 | `arango-schema-analyzer` | ArangoSearch views: view, analyzer, indexed fields | **Not covered by #45**; file an issue |
 | `arango-query-core` | `HostExtensions` for the prompt | Shipped, in our installed 0.3.1 |
-| `arango-query-core` | `geometry`: checked WKT and GeoJSON constants | Written on its branch `feat/geometry`; needs a pull request and a 0.3.x release before WP-EXT-GEO-FN |
+| `arango-query-core` | `geometry`: checked WKT and GeoJSON constants | Pull request arango-query-core #48, **open**; needs a 0.3.x release before WP-EXT-GEO-FN |
 | CDF | Adopt vocabulary v2; register `cdf:nearText` | After our release; CDF's vector work also waits on its ADR-0012 |
 
 CSI property mappings are strict: our reader refuses unknown keys. So **our reader
