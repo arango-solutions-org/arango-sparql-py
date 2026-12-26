@@ -83,14 +83,42 @@ fi
 # names, so it would happily let PYPI_TOKEN through. PACKAGE_ENV_FILE overrides
 # the source (default: repo-root .env) so you can bake a deploy-specific file.
 ENV_SRC="${PACKAGE_ENV_FILE:-${REPO_ROOT}/.env}"
-# ARANGO_* = connection + ARANGO_SPARQL_* service config; the rest are
-# CORS / session / LLM / uvicorn. (ROOT_PATH is appended below, not from here.)
-BAKE_ALLOW='^(export +)?(ARANGO_[A-Z0-9_]*|CORS_ALLOWED_ORIGINS|SESSION_TTL_SECONDS|MAX_SESSIONS|OPENAI_API_KEY|ANTHROPIC_API_KEY|OPENROUTER_API_KEY|LLM_PROVIDER|PORT|HOST)='
+# Every setting the service reads must be here, because the platform drops app env
+# at deploy time: one left out is lost with the operator none the wiser.
+# tests/test_byoc_package.py compares this list with what the code reads and names
+# the few left out on purpose (ROOT_PATH is appended below, not from here).
+BAKE_NAMES=(
+    'ARANGO_[A-Z0-9_]*'                  # connection + ARANGO_SPARQL_* service config
+    HOST PORT BACKEND_PORT FORWARDED_ALLOW_IPS
+    CONTROL_PLANE_URL CONTROL_PLANE_HOME
+    CORS_ALLOWED_ORIGINS SESSION_TTL_SECONDS MAX_SESSIONS
+    COMPUTE_RATE_LIMIT_PER_MINUTE NL_RATE_LIMIT_PER_MINUTE
+    SPARQL_PROTOCOL_TIMEOUT_SECONDS SPARQL_PROTOCOL_MAX_BODY_BYTES
+    EXECUTE_RESULT_TRUNCATE_ROWS MAPPING_IMPORT_MAX_BYTES MAPPING_IMPORT_MAX_TRIPLES
+    SCHEMA_ANALYZER_REQUIRED SCHEMA_ANALYZER_PROVIDER SCHEMA_ANALYZER_MODEL
+    SCHEMA_ANALYZER_TIMEOUT_MS SCHEMA_MAPPING_CACHE_TTL_SECONDS
+    OPENAI_API_KEY ANTHROPIC_API_KEY OPENROUTER_API_KEY LLM_PROVIDER
+    OPENAI_MODEL ANTHROPIC_MODEL OPENROUTER_MODEL
+    NL2SPARQL_PROVIDER NL2SPARQL_MODEL NL2SPARQL_BASE_URL NL2SPARQL_TIMEOUT
+    NL2SPARQL_MAX_REPAIRS NL2SPARQL_MAX_REPAIRS_CAP
+    METRICS_ENABLED METRICS_PORT METRICS_NAMESPACE METRICS_LABEL_TENANT
+    LLM_HOURLY_BUDGET_USD
+)
+BAKE_ALLOW="^(export +)?($(IFS='|'; echo "${BAKE_NAMES[*]}"))="
 if [[ "${PACKAGE_INCLUDE_ENV:-0}" == "1" ]]; then
     if [[ -f "${ENV_SRC}" ]]; then
         grep -E "${BAKE_ALLOW}" "${ENV_SRC}" > "${ROOTDIR}/.env" || true
         echo "==> Baked a SANITIZED .env from ${ENV_SRC} (service keys only; PYPI_*/RUN_* excluded)."
         echo "    Keys baked: $(cut -d= -f1 "${ROOTDIR}/.env" | sed -E 's/^export +//' | tr '\n' ' ')"
+        # Name what was left out, so a dropped setting is seen here and not after
+        # the deploy. Names only, never values; upper-case names only, so a line
+        # inside a multi-line value (a PEM key's base64) is not printed as one.
+        SKIPPED="$(grep -vE "${BAKE_ALLOW}" "${ENV_SRC}" \
+            | sed -nE 's/^[[:space:]]*(export[[:space:]]+)?([A-Z][A-Z0-9_]*)[[:space:]]*=.*/\2/p' \
+            | tr '\n' ' ' || true)"
+        if [[ -n "${SKIPPED}" ]]; then
+            echo "==> NOT baked (not a service setting, or not written NAME=value at the start of a line): ${SKIPPED}" >&2
+        fi
     else
         echo "==> PACKAGE_INCLUDE_ENV=1 but no env file at ${ENV_SRC} — nothing bundled." >&2
     fi

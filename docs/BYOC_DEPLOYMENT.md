@@ -52,6 +52,8 @@ PACKAGE_NO_UI=1 bash scripts/package_arango_manual.sh
 # without pasting them into the Container Manager UI). OFF by default — the .env
 # holds secrets. (Every bundle still carries a .env with the packager's own
 # deployment settings: ARANGO_SPARQL_LOG_JSON=1, and ROOT_PATH when set.)
+# The script prints the names it baked and the names it left out; check the
+# second list for a setting you meant to deploy.
 PACKAGE_INCLUDE_ENV=1 bash scripts/package_arango_manual.sh
 ```
 
@@ -128,6 +130,11 @@ Beyond the `ARANGO_*` connection vars above: `ARANGO_SPARQL_PUBLIC_MODE`,
 `MAX_SESSIONS`, `OPENAI_API_KEY`/`ANTHROPIC_API_KEY` (NL), `ROOT_PATH` (above),
 and `ARANGO_SPARQL_UI_DIR` (set automatically by `entrypoint` to the bundled
 `ui/dist`; the service serves the SPA only when this points at a real bundle).
+PRD Appendix A lists every setting. `PACKAGE_INCLUDE_ENV=1` bakes every one the
+service reads except: `ROOT_PATH` (pass `SERVICE_ROOT_PATH`); `NL2SPARQL_API_KEY`
+(use the provider's own key variable, or set it in Container Manager); the proxy
+variables (`HTTPS_PROXY` and its variants), which belong to the machine and can
+hold a password; and `INTEGRATION_HTTP_ADDRESS*`, which the platform injects.
 
 **Behind the gateway, set `FORWARDED_ALLOW_IPS`** to the gateway's address or
 CIDR (comma-separated for several). uvicorn believes `X-Forwarded-For` only
