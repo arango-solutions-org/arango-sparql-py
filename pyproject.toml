@@ -136,7 +136,7 @@ nl = [
   # local_name / USAGE_KEYS exports).
   # Bump the lower bound deliberately (CC-9: consumers re-run goldens); the
   # <0.4.0 ceiling holds the semver-minor compatibility band.
-  "arango-query-core>=0.3.0,<0.4.0",
+  "arango-query-core>=0.3.2,<0.4.0",
 ]
 # Torch-free-by-default packaging (D-05 packaging discretion, Phase 7 07-03):
 # a plain `pip install '.[nl]'` never pulls sentence-transformers/torch — the
@@ -146,7 +146,7 @@ nl = [
 # extra (sentence-transformers) on top of `[nl]`'s deps.
 dense = [
   "arango-sparql-py[nl]",
-  "arango-query-core[dense]>=0.3.0,<0.4.0",
+  "arango-query-core[dense]>=0.3.2,<0.4.0",
 ]
 dev = [
   "pytest>=8.0.0",

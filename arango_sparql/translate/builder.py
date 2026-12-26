@@ -649,6 +649,17 @@ class AqlQueryBuilder:
         """
         return tuple(self._scanned_aliases)
 
+    def outermost_scan(self) -> str | None:
+        """Alias of the document the whole query's first loop scans, the one
+        loop that runs once; ``None`` in a subquery, or where the query starts
+        with another kind of loop (a traversal, ``VALUES`` rows, a union, a
+        search)."""
+        if self._is_child or not self._scanned_aliases:
+            return None
+        alias = self._scanned_aliases[0]
+        first = next(clause for clause in self._body_clauses if clause.kind == _ClauseKind.FOR)
+        return alias if re.fullmatch(rf"FOR {alias} IN @@\w+", first.text) else None
+
     def declare_traversal_vertices(
         self,
         collections: Iterable[str],

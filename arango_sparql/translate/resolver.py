@@ -35,7 +35,7 @@ from __future__ import annotations
 import json
 import re
 import warnings
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, get_args
 from urllib.parse import quote
@@ -46,6 +46,7 @@ from rdflib.collection import Collection
 from ..errors import SchemaResolutionError
 from .advisories import AdvisoryLog
 from .builder import parse_flag
+from .index_records import GeoIndexes, UriIndexes, analyze_geo_indexes, analyze_uri_indexes
 from .mapping import MappingError, RelationshipStyle, property_field_path
 from .predicates import PredicateHandler
 
@@ -444,6 +445,11 @@ class SchemaResolver(AdvisoryLog):
     when the mapping records no indexes (a hand-written ontology or
     mapping): nothing is warned."""
 
+    geo_indexes: GeoIndexes | None = None
+    """The geo indexes the schema analysis records
+    (:func:`analyze_geo_indexes`), for ``W_SCHEMA_GEO_INDEX_MISSING``.
+    ``None``, as for :attr:`uri_indexes`, when it records none."""
+
     _class_cache: dict[str, ResolvedClass] = field(default_factory=dict)
     _property_cache: dict[str, ResolvedProperty] = field(default_factory=dict)
     _attribute_uri_map: dict[str, str] | None = field(default=None)
@@ -598,6 +604,7 @@ class SchemaResolver(AdvisoryLog):
             permissive_class_resolution=permissive_class_resolution,
             predicates=dict(predicates or {}),
             uri_indexes=uri_indexes,
+            geo_indexes=analyze_geo_indexes(bundle),
             detected_triples_tables=triples_tables(bundle),
         )
 
@@ -1130,6 +1137,22 @@ class SchemaResolver(AdvisoryLog):
             collection=collection,
         )
 
+    def warn_unindexed_geometry(self, collection: str, attribute: str) -> None:
+        """Warn that a geo FILTER on *attribute* scans *collection*, which has
+        no geo index on it (PRD §6.9.2)."""
+        self._warn_schema(
+            code="W_SCHEMA_GEO_INDEX_MISSING",
+            message=(
+                f"collection {collection!r} has no geo index on {attribute!r}; the geo filter tests "
+                f"every document of it. Add a geo index with geoJson: true on {attribute!r} to "
+                f"{collection!r}, then refresh the schema analysis "
+                f"(/schema/introspect?force=true), which is cached"
+            ),
+            iri=f"{collection}/{attribute}",
+            collection=collection,
+            attribute=attribute,
+        )
+
     def triple_store_class(self) -> ResolvedClass | None:
         """The triples table, when the whole mapping is one triple store.
 
@@ -1590,93 +1613,6 @@ _BUNDLE_RELATIONSHIP_ANNOTATIONS: tuple[tuple[str, str], ...] = (
     ("typeValue", "typeValue"),
     ("triplesCollection", "triplesCollection"),
 )
-
-
-#: Index types an equality FILTER on their first field is served by. A sparse
-#: one serves it too: the copy check also filters ``_uri != null``.
-_EQUALITY_INDEX_TYPES = frozenset({"persistent", "hash", "skiplist"})
-
-
-@dataclass(frozen=True)
-class UriIndexes:
-    """What a schema analysis records about ``_uri`` and its indexes, by
-    collection (:attr:`SchemaResolver.uri_indexes`, :func:`analyze_uri_indexes`).
-
-    ``collections`` are the collections the analysis describes; ``carrying``
-    those whose documents hold ``_uri``; ``indexed`` those with an equality
-    index whose first field is ``_uri``."""
-
-    collections: frozenset[str] = frozenset()
-    carrying: frozenset[str] = frozenset()
-    indexed: frozenset[str] = frozenset()
-
-    def scanned(self, earlier: str, later: Iterable[str]) -> bool:
-        """Whether the copy check that looks in *earlier* for the rows of the
-        *later* members scans it: the analysis knows *earlier*, finds no
-        usable index on it, and a later member's documents carry ``_uri``
-        (only such a row starts the lookup). A collection the analysis does
-        not describe is not judged."""
-        return (
-            earlier in self.collections
-            and earlier not in self.indexed
-            and any(c in self.carrying for c in later)
-        )
-
-
-def _records_indexes(bundle: MappingBundle) -> bool:
-    """Whether *bundle* comes from a schema analysis of the database, which
-    lists every non-primary index (so a collection without ``indexes`` has
-    none): the service's own analysis, or a CSI the schema analyzer wrote in
-    reverse. A hand-written or forward-produced mapping records no indexes."""
-    if bundle.source is not None and bundle.source.kind == "analyzer":
-        return True
-    provenance = bundle.metadata.get("csiProvenance") if isinstance(bundle.metadata, dict) else None
-    return (
-        isinstance(provenance, dict)
-        and provenance.get("producer") == "arango-schema-analyzer"
-        and provenance.get("direction") == "reverse"
-    )
-
-
-def analyze_uri_indexes(bundle: MappingBundle | None) -> UriIndexes | None:
-    """What *bundle*'s physical mapping records about ``_uri`` and its
-    indexes, or ``None`` when it records no indexes (:func:`_records_indexes`).
-
-    A collection carries ``_uri`` when an entity mapped to it maps a property
-    to the ``_uri`` field (the schema analyzer lists every observed field).
-    It is indexed when an entity on it lists an index of an equality type
-    whose first field is ``_uri``. The analyzer writes ``indexes`` only for a
-    collection that has a non-primary index, so an entity without the key
-    has none. Malformed entries are skipped, as :func:`_project_shard_families`
-    skips them.
-    """
-    if bundle is None or not _records_indexes(bundle):
-        return None
-    entities = bundle.physical_mapping.get("entities") if bundle.physical_mapping else None
-    if not isinstance(entities, dict):
-        return UriIndexes()
-    collections: set[str] = set()
-    carrying: set[str] = set()
-    indexed: set[str] = set()
-    for entity in entities.values():
-        if not isinstance(entity, dict):
-            continue
-        collection = entity.get("collectionName")
-        if not isinstance(collection, str) or not collection:
-            continue
-        collections.add(collection)
-        properties = entity.get("properties")
-        if isinstance(properties, dict) and any(
-            isinstance(p, dict) and p.get("field") == "_uri" for p in properties.values()
-        ):
-            carrying.add(collection)
-        for index in entity.get("indexes") or []:
-            if not isinstance(index, dict) or index.get("type") not in _EQUALITY_INDEX_TYPES:
-                continue
-            fields = index.get("fields")
-            if isinstance(fields, list) and fields and fields[0] == "_uri":
-                indexed.add(collection)
-    return UriIndexes(frozenset(collections), frozenset(carrying), frozenset(indexed))
 
 
 def _project_shard_families(

@@ -25,6 +25,8 @@ from typing import Any
 from rdflib import Variable
 from rdflib.term import Identifier
 
+from .geo_functions import is_geo_function
+
 #: Functions that read an unbound argument without raising (§17.4.1).
 _ERROR_TOLERANT = frozenset({"Builtin_BOUND", "Builtin_EXISTS", "Builtin_NOTEXISTS"})
 _ALL_OPERANDS = frozenset({"ConditionalAndExpression", "ConditionalOrExpression", "Builtin_COALESCE"})
@@ -165,7 +167,7 @@ def can_be_null(node: Any, maybe_unbound: Callable[[str], bool]) -> bool:
     can a builtin or cast, which is null when an argument is
     (:func:`three_valued.strict_call`, #255), except ``BOUND`` and ``EXISTS``
     and a ``COALESCE`` with an operand that cannot. Arithmetic always can: a
-    non-numeric operand makes it null.
+    non-numeric operand makes it null. So can a GeoSPARQL function.
 
     A function given a bound value of the wrong type is an error in SPARQL
     that its AQL may answer as a value instead (``REGEX`` on a number); that
@@ -183,4 +185,5 @@ def can_be_null(node: Any, maybe_unbound: Callable[[str], bool]) -> bool:
     args = list(_operands(node))
     if name == "Builtin_COALESCE":
         return all(can_be_null(o, maybe_unbound) for o in args)
-    return name in _ARITHMETIC or any(can_be_null(o, maybe_unbound) for o in args)
+    # A geo function has no value for a stored value that is no geometry.
+    return name in _ARITHMETIC or is_geo_function(node) or any(can_be_null(o, maybe_unbound) for o in args)

@@ -67,11 +67,11 @@ dependencies = [
 
 [[package]]
 name = "arango-query-core"
-version = "0.3.1"
+version = "0.3.2"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/c5/84/59e87a50b13eda357d5dd566bd767a968456db3dbd42c2c9c772087fda27/arango_query_core-0.3.1.tar.gz", hash = "sha256:4bf206ac7b0e52117deb7fc6ba9eef3c87c0045091459c2c8a5d27fd6f5694bb", size = 149779, upload-time = "2026-12-12T00:47:34.722Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ce/67/92eca2199c0de60589c20e21c37d9a291951bb74d3e6a3f8081a8f323652/arango_query_core-0.3.2.tar.gz", hash = "sha256:802396e65fed9d888599209597451384bbca10ba777421775c2074de20124cdd", size = 163757, upload-time = "2026-12-26T02:14:20.533Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/73/55/077ecf8c12925f5ad7d7face115c8987f20aace547086751ade9bad12ab6/arango_query_core-0.3.1-py3-none-any.whl", hash = "sha256:d341ef15ccf564037f2f094ebc2d01536b61ec434ead1d3404220d5d827d89cd", size = 77252, upload-time = "2026-12-12T00:47:33.48Z" },
+    { url = "https://files.pythonhosted.org/packages/55/b1/08f7b7336311e5cc6f392c95ea9ed3597dee25963a54de0ed3dd34e429b2/arango_query_core-0.3.2-py3-none-any.whl", hash = "sha256:2bd0b556968bf0ba512a0f1e184ed8b6e3fa3d8eb2ed880c9dafdccad03bb042", size = 86182, upload-time = "2026-12-26T02:14:19.332Z" },
 ]
 
 [package.optional-dependencies]
@@ -145,8 +145,8 @@ deploy = [
 [package.metadata]
 requires-dist = [
     { name = "anthropic", marker = "extra == 'nl'", specifier = ">=0.20.0" },
-    { name = "arango-query-core", marker = "extra == 'nl'", specifier = ">=0.3.0,<0.4.0" },
-    { name = "arango-query-core", extras = ["dense"], marker = "extra == 'dense'", specifier = ">=0.3.0,<0.4.0" },
+    { name = "arango-query-core", marker = "extra == 'nl'", specifier = ">=0.3.2,<0.4.0" },
+    { name = "arango-query-core", extras = ["dense"], marker = "extra == 'dense'", specifier = ">=0.3.2,<0.4.0" },
     { name = "arango-sparql-py", extras = ["analyzer"], marker = "extra == 'dev'" },
     { name = "arango-sparql-py", extras = ["analyzer"], marker = "extra == 'service'" },
     { name = "arango-sparql-py", extras = ["nl"], marker = "extra == 'dense'" },
