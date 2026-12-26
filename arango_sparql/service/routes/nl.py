@@ -171,6 +171,8 @@ def _resolver_or_422(req: Any, *, analyzer_bundle: Any | None = None) -> Any:
     """
     try:
         return _resolver_from_request(req, analyzer_bundle=analyzer_bundle)
+    except HTTPException:
+        raise  # a refusal with its own status and code, not a parse failure
     except Exception as exc:
         raise HTTPException(
             status_code=422,

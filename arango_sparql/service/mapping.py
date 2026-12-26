@@ -31,6 +31,11 @@ physical mapping into the inline ontology by local name (see
 declared but did not annotate still gets the discovered
 ``phys:collectionName`` rather than the local-name fallback.
 
+A project's mapping that declares tenant fields (a session holds one only
+under a governance control plane, PRD §8.7) is the exception to all of this:
+it alone resolves the request, and an ontology that says anything else is
+refused (:func:`_refuse_additions`).
+
 Returns an *empty* resolver (graph with no triples) when neither
 field is set. The resolver's unmapped-property fallback degrades any
 bare URI to its local-name attribute, so simple SELECT queries
@@ -44,7 +49,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from rdflib import OWL, RDF, Graph, Literal, URIRef
+from fastapi import HTTPException
+from rdflib import OWL, RDF, BNode, Graph, Literal, URIRef
 
 from ..translate.mapping import MappingBundle
 from ..translate.resolver import (
@@ -193,6 +199,39 @@ def _is_imported_ontology(bundle: MappingBundle | None) -> bool:
     return bool(bundle is not None and bundle.owl_turtle and getattr(source, "kind", None) == "imported_owl")
 
 
+def _declares_tenant_field(graph: Graph) -> bool:
+    """Whether *graph* keeps any class's rows to one tenant (PRD §6.5.1)."""
+    return any((None, ns["tenantField"], None) in graph for ns in _PHYS_NAMESPACES)
+
+
+def _statements(graph: Graph) -> set[tuple[Any, ...]]:
+    """*graph*'s triples with every blank node as ``None``: their labels differ
+    between two parses of one document."""
+    return {tuple(None if isinstance(t, BNode) else t for t in triple) for triple in graph}
+
+
+def _refuse_additions(asked: Graph, project: Graph) -> None:
+    """Refuse (403) a request ontology that states what the project's does not.
+
+    The refusal is for the user's sake, so an edit is not silently ignored; it
+    may miss one made only of blank nodes. The tenant filter does not rest on
+    it: the caller resolves in *project* whatever was *asked*.
+    """
+    if _statements(asked) <= _statements(project):
+        return
+    raise HTTPException(
+        status_code=403,
+        detail={
+            "error": (
+                "The ontology sent with this request differs from the project's mapping, which decides "
+                "which tenant's rows a query reads. Refresh the schema to use the project's mapping, or "
+                "change the mapping in the project."
+            ),
+            "code": "E_ONTOLOGY_NOT_PROJECTS",
+        },
+    )
+
+
 def _resolver_from_request(req: Any, *, analyzer_bundle: MappingBundle | None = None) -> SchemaResolver:
     """Build a :class:`SchemaResolver` from the request envelope.
 
@@ -215,13 +254,25 @@ def _resolver_from_request(req: Any, *, analyzer_bundle: MappingBundle | None = 
     bare-URI predicates degrade to local-name attributes) when neither
     field is supplied, matching the legacy behaviour of the original
     ``_resolver_from_ttl`` helper that this function replaces.
+
+    When *analyzer_bundle* is a project's mapping with a ``phys:tenantField``
+    (PRD §8.7), the request is resolved in it alone: an inline ontology could
+    otherwise map another class to the same collection and drop the tenant
+    filter (#299). One that adds to it raises ``HTTPException`` 403
+    ``E_ONTOLOGY_NOT_PROJECTS``.
     """
     graph = _graph_from_request(req)
-    if not len(graph) and _is_imported_ontology(analyzer_bundle):
+    if _is_imported_ontology(analyzer_bundle):
         # The session's schema *is* an ontology (a project's, under a governance control
-        # plane, PRD §8.7): a request that brings none is asked in that ontology's terms.
+        # plane, PRD §8.7): a request that brings none is asked in that ontology's terms,
+        # and so is every request when it says which rows are whose.
         assert analyzer_bundle is not None and analyzer_bundle.owl_turtle
-        graph.parse(data=analyzer_bundle.owl_turtle, format="turtle")
+        project = Graph().parse(data=analyzer_bundle.owl_turtle, format="turtle")
+        if not len(graph):
+            graph = project
+        elif _declares_tenant_field(project):
+            _refuse_additions(graph, project)
+            graph = project
     if analyzer_bundle is not None:
         _enrich_graph_with_bundle(graph, analyzer_bundle)
     # The live service runs against a real customer database with no
