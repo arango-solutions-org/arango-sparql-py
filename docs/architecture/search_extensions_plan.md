@@ -392,6 +392,10 @@ Accepted by Arthur Keen, 2026-12-25, as recommended:
 4. **`sfWithin` on the boundary (F6):** ArangoDB's answer is accepted and documented.
 5. **The service's embedding provider** is off by default and enabled per deployment,
    because query text leaves the service.
+6. **Cypher syntax (§7.1):** text and vector search are procedures,
+   `CALL arango.search_text(…)` and `CALL arango.search_vector(…)`, each with
+   `YIELD node, score`. The `arango.*` search functions that cannot run where they are
+   written are refused, naming the procedure.
 
 ---
 
