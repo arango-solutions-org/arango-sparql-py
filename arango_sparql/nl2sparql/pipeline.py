@@ -140,9 +140,12 @@ class NlPipeline:
         schema_summary: str = "",
         postconditions: Sequence[Postcondition] = (),
         max_execution_retries: int | None = None,
+        tenant_id: str | None = None,
     ) -> None:
         self.client = client
         self.resolver = resolver
+        # The caller's tenant (PRD §6.5.1), for every translation of this request.
+        self.tenant_id = tenant_id
         self.ontology_ttl = ontology_ttl
         self.schema_summary = schema_summary
         self.repair_loop = RepairLoop(max_repairs=max_repairs)
@@ -205,6 +208,7 @@ class NlPipeline:
             grounding_index=self.grounding_index,
             predicate_index=self.predicate_index,
             path_index=self.path_index,
+            tenant_id=self.tenant_id,
         )
         engine = NLQueryEngine(
             provider=bridge,
@@ -268,7 +272,7 @@ class NlPipeline:
         # out of run() (preserving the pipeline's never-raise contract).
         try:
             translate_result: TranslateResult = _translate(
-                result.query, resolver=self.resolver, params=params
+                result.query, resolver=self.resolver, params=params, tenant_id=self.tenant_id
             )
         except (SparqlError, ValueError) as exc:
             return self._failure_outcome(
@@ -363,7 +367,7 @@ class NlPipeline:
         """SPARQL-in / AQL-out without an LLM call (used by ``/nl-explain`` SPARQL path)."""
         t0 = time.perf_counter()
         try:
-            tr = _translate(sparql, resolver=self.resolver, params=params)
+            tr = _translate(sparql, resolver=self.resolver, params=params, tenant_id=self.tenant_id)
         except SparqlError as exc:
             return PipelineOutcome(
                 nl="",

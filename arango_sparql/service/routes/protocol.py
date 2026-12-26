@@ -777,7 +777,10 @@ def _execute_protocol_query(request: Request, query: str) -> Response:
     # class declares ``phys:tenantField``) ignore this entirely; tenant-
     # scoped ontologies whose request lacks a tenant context surface
     # ``CrossTenantJoinError`` from the visitor — caught below.
-    tenant_id = resolve_tenant_id(request)
+    try:
+        tenant_id = resolve_tenant_id(request)
+    except HTTPException as exc:
+        return _http_exception_to_flat_response(exc)
     try:
         # A SELECT's rows keep their boxed constants, which the serialiser
         # renders as their exact terms (#233 part 2, phase 2).

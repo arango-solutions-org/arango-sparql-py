@@ -172,8 +172,11 @@ class CorrelationIdMiddleware:
 
 def _tenant_from_headers(headers: dict[bytes, bytes]) -> str | None:
     """The tenant :func:`.tenant.resolve_tenant_id` resolves for these headers."""
+    from . import control_plane
     from .tenant import TENANT_DEFAULT_ENV, TENANT_HEADER
 
+    if control_plane.mode():
+        return control_plane.row_tenant() or None
     raw = headers.get(TENANT_HEADER.lower().encode("latin-1"))
     if raw is not None:
         stripped = raw.decode("latin-1").strip()

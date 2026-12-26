@@ -272,8 +272,11 @@ class SparqlAdapter:
         predicate_index: PredicateIndex | None = None,
         path_index: ClassPathIndex | None = None,
         schema_summary: str = "",
+        tenant_id: str | None = None,
     ) -> None:
         self.resolver = resolver
+        # The caller's tenant (PRD §6.5.1): a candidate is validated as it will run.
+        self.tenant_id = tenant_id
         self.ontology_ttl = ontology_ttl
         # Classes + their data properties from the analyzer's mapping
         # (nl2sparql/schema_summary.py) — the OWL alone carries no fields.
@@ -318,7 +321,7 @@ class SparqlAdapter:
         # pipeline's final re-translate uses — never one rebuilt from
         # ``ontology_ttl`` (which may be empty for mapping-JSON requests).
         try:
-            result = _api_translate(query, resolver=self.resolver)
+            result = _api_translate(query, resolver=self.resolver, tenant_id=self.tenant_id)
         except SparqlError as exc:
             return ValidationResult(ok=False, error=str(exc), code=getattr(exc, "code", ""))
         misprefixed = _misprefixed_properties(result.warnings)
