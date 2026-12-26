@@ -148,7 +148,7 @@ jobs:
       ARANGO_USER: root
       ARANGO_PASSWORD: openSesame
       RUN_INTEGRATION: "1"
-      # Set, so test_vector_predicates_live.py fails rather than skips without it.
+      # Set, so the vector tests fail rather than skip without it.
       ARANGO_VECTOR_URL: http://localhost:18532
     steps:
       - uses: actions/checkout@v4

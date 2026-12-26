@@ -133,7 +133,7 @@ Each row is one small pull request that ships with its spec text and tests.
 | **WP-EXT-VECFIX** ✅ | Fix F1 and F2 in the seam: `LoopPlan` scores become a `LET`; pre-search filters merge into one; correct the golden | The seam's vector query runs on a flagged server, with and without the score, on `COLLECTION` and `LABEL` classes |
 | **WP-EXT-SAFE** ✅ | Refuse unregistered IRIs in `fn:` and `geof:` (F11), and a registered predicate inside a property path, which had the same fault | "Did you mean `fn:matchesText`?" instead of a nonsense query; other unknown IRIs behave as before |
 | **WP-EXT-CI** ✅ (with WP-EXT-VECFIX) | A second ArangoDB started with `--vector-index`: compose profile `vector`, also used by CI, because GitHub `services:` cannot pass server arguments | Vector tests run on every PR, never silently skipped |
-| **WP-EXT-DATA** | The "field service" fixture, its loader and the scale-set generator (§8.1) | Loads in both layouts and in pyoxigraph with equal counts |
+| **WP-EXT-DATA** ✅ | The "field service" fixture, its loader and the scale-set generator (§8.1) | Loads in both layouts and in pyoxigraph with equal counts |
 
 ### Phase 1 — Geo
 
@@ -280,16 +280,17 @@ projects need it.
 
 ### 8.1 Data (WP-EXT-DATA, built with Phase 0)
 
-**Fixture: "field service"** in `tests/fixtures/field_service/`, about 60 documents,
-small enough to check answers by hand. Stored as `COLLECTION` and `LABEL` layouts, plus
-Turtle for pyoxigraph.
+**Fixture: "field service"** in `tests/fixtures/field_service/`, 65 documents,
+small enough to check answers by hand. One file holds each record once;
+`tests/helpers/field_service.py` derives the `COLLECTION` and `LABEL` layouts and the
+Turtle for pyoxigraph from it. Its README lists every trap.
 
 | Class | Count | Search property | Deliberate traps |
 | --- | --- | --- | --- |
 | `Site` | 12 | `location` (GeoJSON) | No location; one site stored as a polygon and one as a line (F13); on a polygon's boundary; just inside and outside 5 km; either side of the antimeridian; latitude and longitude swapped |
 | `Ticket` | 40 | `body` (text), `bodyEmbedding` | No body; stem variants (*deliver*, *delivery*, *delivered*); empty string; accents; a synonym with no shared word |
 | `Customer` | 8 | none | A search here must be refused |
-| `Note` | 5 | `text`, in the same view as `Ticket` | Must never appear in a ticket search |
+| `Note` | 5 | `body` and `bodyEmbedding`, in the same view as `Ticket` and, in the `LABEL` layout, the same collection | Matches the ticket questions better than any ticket; must never appear in a ticket search |
 
 Relations: `Ticket –atSite→ Site`, `Ticket –raisedBy→ Customer`.
 
@@ -298,17 +299,20 @@ Relations: `Ticket –atSite→ Site`, `Ticket –raisedBy→ Customer`.
 network. Tests inject a fake `embed` that maps each query to a fixed vector.
 
 **Scale set:** a seeded generator for 20,000 documents, to check index use and
-recall. Generated at run time, not committed.
+recall. Generated at run time, not committed. With 100 lists, recall@10 was 0.61 at
+`nProbe` 1, 0.97 at 5 and 1.0 at 20, so it can tell a poor setting from a good one.
 
 ### 8.2 Questions
 
 Each question is reused as a golden, a live test, an NL eval case and, for the starred
-ones, a workbench sample.
+ones, a workbench sample. `questions.yml` in the fixture holds their SPARQL and answers.
+V3 and V4 have no entry: they are V1 in the `LABEL` layout and on a server without the
+flag.
 
 | # | Question | Exercises |
 | --- | --- | --- |
 | T1★ | Which tickets mention a late delivery? | All words, stemming |
-| T2 | The five best matches for "renewal price", with scores | Score, limit |
+| T2 | The two best matches for "renewal price", with scores | Score, limit |
 | T3★ | Which customers raised tickets about late delivery? | Search, then a join |
 | T4 | Tickets matching "?" | No usable words → no rows |
 | T5 | How many tickets per site mention "refund"? | Search with aggregation |
@@ -320,13 +324,14 @@ ones, a workbench sample.
 | G5 | Sites near a point beside the antimeridian | Spherical distance |
 | G6 | Sites *not* within 5 km | Negation: no location is an error, so still absent |
 | G7 | Sites touching the district | Refused: `sfTouches` |
+| G8 | Sites *not* inside the district | Negation of `sfWithin`, which lets in a site with no location unless guarded (F17) |
 | V1★ | Tickets that sound like the customer is frustrated | Nearest neighbours; finds the no-shared-word ticket |
 | V2 | Same, but only open tickets | Top-k before the filter; may return fewer |
 | V3 | Same, for one labelled class | One merged `FILTER` (F2) |
 | V4 | Same, on a server without the flag | Refused by name (F8) |
 | X1★ | Tickets mentioning "late delivery" at sites within 5 km of the depot | Text and geo together |
 | X2 | Tickets similar to a phrase, at sites in the district | Vector and geo together |
-| N1 | Which tickets are open? | NL must **not** use a search predicate |
+| N1 | Which tickets are closed? | NL must **not** use a search predicate |
 
 ### 8.3 How answers are checked
 
