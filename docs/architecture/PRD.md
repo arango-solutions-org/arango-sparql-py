@@ -1297,7 +1297,7 @@ Mirrors the sister project's `arango_cypher.service.routes.schema` and
 | Method | Path | Request | Response | Notes |
 | --- | --- | --- | --- | --- |
 | `GET` | `/schema/introspect` | query: `?force=<bool>`, `?strategy=<auto|analyzer|heuristic>` | `MappingBundle` JSON + summary block + `editor_vocab` (editor vocabulary v1, §10.2.1) | Live acquisition; respects cache unless `force=true`. `editor_vocab` is `null` while pending or when the bundle's ontology names no default `:` namespace (a heuristic bundle carries no OWL); the workbench rebases its `base` onto the ontology it sends with NL requests, which the NL route reads first (§7.2) |
-| `GET` | `/schema/properties` | — | `{<collection>: {<attr>: {type, sample}}}` | Per-collection inferred property catalog (samples 20 docs) |
+| `GET` | `/schema/properties` | — | `{<collection>: {<attr>: {type, sample}}}` | Per-collection inferred property catalog (samples `sample_size` docs: 100 by default, at most 1000). `sample` is a stored value, left out under a control plane (§8.7) |
 | `GET` | `/schema/summary` | body: `{mapping}` (no DB access) | conceptual summary | Used by the UI when it already has a mapping in hand |
 | `GET` | `/schema/statistics` | — | `metadata.statistics` block | Cardinality, in/out degree, selectivity per relationship |
 | `GET` | `/schema/status` | — | `{status, unchanged, needs_full_rebuild, current, cached, last_acquired_at}` | Schema-drift report; cheap. Live vs stored live fingerprints (§6.3.3); `status ∈ {unchanged, stats_only, shape_changed, no_cache}` |
@@ -2548,6 +2548,10 @@ applies and the service is unchanged.
   route left unclassified is refused. `/execute-aql` is refused: caller-written AQL can change
   the data. SPARQL Update is 405 as everywhere (§5.2). The schema cache stays in memory: its
   persistent copy (§6.4) is neither created, written nor deleted in a project's database.
+- **The property catalog shows no stored values** (#299). `/schema/properties` reads the first
+  documents of any collection it is given, with no tenant filter (§6.5.1), so in this mode it
+  leaves out `sample`, the stored value it otherwise returns for each property. Property names,
+  types and `required` still come from every tenant's documents.
 - **No credential in the access log.** The values of `ctx`, `session` and `token` query
   parameters are redacted in uvicorn's access log, in every mode: a tool's first link carries
   `?ctx=`, and `/sparql` takes `?session=` off a control plane.
