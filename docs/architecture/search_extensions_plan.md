@@ -2,8 +2,8 @@
 
 **Status:** Accepted 2026-12-25 (decisions in §9); in progress
 **Date:** 2026-12-25
-**Will implement:** a new [`PRD.md`](./PRD.md) §6.9 (written in WP-EXT-SPEC)
-**Work packages:** `WP-EXT-*` (to be tracked in [`implementation_plan.md`](./implementation_plan.md))
+**Implements:** [`PRD.md`](./PRD.md) §6.9, the contract, and ADR-0004 (Appendix B.4). Where this plan and §6.9 differ, §6.9 wins
+**Work packages:** `WP-EXT-*` (tracked in [`implementation_plan.md`](./implementation_plan.md))
 **Follows:** contextual-data-fabric (CDF) ADR-0013, accepted 2026-10-30, which
 fixes the vocabulary and says which repository owns which part
 
@@ -46,13 +46,20 @@ becomes a live regression test.
 | F3 | **`GEO_DISTANCE(p, null) <= r` is true.** Without a geo index, a site with no location is "within 5 km". With the index it is left out, so the answer depends on the plan | Always emit `x != null AND x <= r`. It still uses the index |
 | F4 | A ternary null guard (`d.loc == null ? null : …`), and arithmetic on the distance (`/ 1000`), both lose the geo index **and** bring back F3 | Do not reuse `_strict_call`'s guard; convert units on the constant, not on the distance |
 | F5 | `SORT GEO_DISTANCE(…)` without an index puts documents with no location **first** | Nearest-first queries need the same null guard |
-| F6 | `GEO_CONTAINS(polygon, point)` is true for a point on the boundary checked; OGC `sfWithin` is false there | Document it; pin with a test (decision 4) |
+| F6 | `GEO_CONTAINS(polygon, point)` on a square's boundary is true on the west and north edges and false on the east one; OGC `sfWithin` is false on all. Squares that share only an edge do not intersect; in OGC they do | Document it; pin with a test (decision 4) |
 | F7 | A WKT string stored in a document gives distance `null` and a warning, not an error | Refuse a property declared as WKT |
 | F8 | Vector indexes need the server flag `--vector-index`. Without it, `APPROX_NEAR_COSINE` is an *unknown function* | Detect it and refuse by name; CI needs a flagged server |
 | F9 | With default `nProbe` = 1, recall@10 was 0.2; 0.8 at 5 and 1.0 at 20 (20 lists; random vectors are a hard case) | `nProbe` is configurable, and recall is tested |
 | F10 | A non-sparse vector index rejects a document without an embedding | Fixtures and docs must say so |
 | F11 | **An unregistered extension IRI is translated as an ordinary predicate**: seven loops over a `Document` collection instead of an error | Refuse reserved namespaces (WP-EXT-SAFE) |
 | F12 | `pyoxigraph` 0.5.9, our pinned oracle, evaluates `geof:distance` and `geof:sfWithin` | Geo gets a real ground truth |
+| F13 | **`GEO_DISTANCE` measures between centroids.** A point inside a polygon was 33 km from it, and a point on a line 34 km. `pyoxigraph` gives no value for either | Distance between points only: `loc.type == "Point"` as a conjunct keeps the index, as a ternary it does not |
+| F14 | **A clockwise ring means everything outside it.** `sfWithin` with a clockwise polygon returned the far site and dropped the near one. `pyoxigraph` ignores direction, as WKT does | Write outer rings counter-clockwise |
+| F15 | ArangoDB answers null for a ring that is open or crosses itself, so the query comes back empty; it accepts latitude 91. An edge from 179° to -179° is 2° wide to ArangoDB and 358° to `pyoxigraph` | Check constants when translating, and refuse all three |
+| F16 | `GEO_INTERSECTS` between points and lines is false for a point on the line, and with an index the whole query fails (HTTP 501) | `sfIntersects` takes only polygon constants, which worked against every stored type |
+| F17 | `NOT GEO_CONTAINS(p, null)` is true. A geo index serves `GEO_CONTAINS(const, d.loc)` and `GEO_INTERSECTS(const, d.loc)` as `FILTER` conjuncts, but not `GEO_CONTAINS(d.loc, const)`, nor a containment test read through a `LET` | Null-test the result under negation; constant first; `sfContains` has no index |
+
+F13–F17 were measured in WP-EXT-SPEC, on the same version.
 
 ---
 
@@ -76,10 +83,10 @@ SELECT ?site ?d WHERE {
 
 | Function | AQL | Version 1 |
 | --- | --- | --- |
-| `geof:distance(?g, literal, uom:metre)` | `GEO_DISTANCE` | ✅ in `FILTER` (`<`, `<=`), `BIND`, `ORDER BY` |
-| `geof:sfWithin(?g, literal)` | `GEO_CONTAINS(literal, ?g)` (arguments swap) | ✅ |
-| `geof:sfContains(?g, literal)` | `GEO_CONTAINS(?g, literal)` | ✅ |
-| `geof:sfIntersects(?g, literal)` | `GEO_INTERSECTS` | ✅ |
+| `geof:distance(?g, literal, uom:metre)` | `GEO_DISTANCE` | ✅ between points (F13), wherever a number may stand; the index serves `<`, `<=` and nearest-first |
+| `geof:sfWithin(?g, literal)` | `GEO_CONTAINS(literal, ?g)` (arguments swap) | ✅ polygon literals |
+| `geof:sfContains(?g, literal)` | `GEO_CONTAINS(?g, literal)` | ✅ for stored polygons, without an index (F17) |
+| `geof:sfIntersects(?g, literal)` | `GEO_INTERSECTS(literal, ?g)` | ✅ polygon literals (F16) |
 | `sfTouches`, `sfCrosses`, `sfOverlaps`, `buffer`, … | no AQL equivalent found | ❌ refused by name |
 | Two variables (a spatial join) | possible, but can be quadratic | ❌ refused in version 1, as in ADR-0013 |
 
@@ -122,7 +129,7 @@ Each row is one small pull request that ships with its spec text and tests.
 
 | WP | Change | Done when |
 | --- | --- | --- |
-| **WP-EXT-SPEC** | PRD changes (§5) and ADR-0004 (vocabulary and ownership) | ADR-0004 records the decisions in §9 |
+| **WP-EXT-SPEC** ✅ | PRD §6.9 and ADR-0004 (vocabulary and ownership); §5 says which other sections wait for their feature | ADR-0004 records the decisions in §9 |
 | **WP-EXT-VECFIX** ✅ | Fix F1 and F2 in the seam: `LoopPlan` scores become a `LET`; pre-search filters merge into one; correct the golden | The seam's vector query runs on a flagged server, with and without the score, on `COLLECTION` and `LABEL` classes |
 | **WP-EXT-SAFE** ✅ | Refuse unregistered IRIs in `fn:` and `geof:` (F11), and a registered predicate inside a property path, which had the same fault | "Did you mean `fn:matchesText`?" instead of a nonsense query; other unknown IRIs behave as before |
 | **WP-EXT-CI** ✅ (with WP-EXT-VECFIX) | A second ArangoDB started with `--vector-index`: compose profile `vector`, also used by CI, because GitHub `services:` cannot pass server arguments | Vector tests run on every PR, never silently skipped |
@@ -132,8 +139,8 @@ Each row is one small pull request that ships with its spec text and tests.
 
 | WP | Change | Done when |
 | --- | --- | --- |
-| **WP-EXT-GEO-WKT** | New `translate/geometry.py`: WKT literal → GeoJSON (POINT, LINESTRING, POLYGON and their MULTI forms). No new dependency | Bad WKT, other CRS and out-of-range coordinates are refused with the offending text |
-| **WP-EXT-GEO-FN** | New `translate/geo_functions.py`, called from `translate_function`, with the null-safe shape from F3–F5 | Goldens; answers equal pyoxigraph's; the plan contains an `IndexNode` |
+| **WP-EXT-GEO-WKT** | New `translate/geometry.py`: WKT literal → GeoJSON (POINT, LINESTRING, POLYGON and their MULTI forms). No new dependency | Bad WKT, other CRS, out-of-range coordinates and the rings of F15 are refused with the offending text; either ring direction gives one answer (F14) |
+| **WP-EXT-GEO-FN** | New `translate/geo_functions.py`, called from `translate_function`, with the null-safe shapes from F3–F5, F13 and F17 | Goldens; answers equal pyoxigraph's; the plan contains an `IndexNode` |
 | **WP-EXT-GEO-MAP** | Read `geometry` from the mapping: `encoding`, `fields`, `model`, `srid`. GeoJSON, `[lon, lat]` and separate latitude/longitude fields run; WKT and planar are refused | Reader accepts the key **before** the analyzer writes it (§7) |
 | **WP-EXT-GEO-OUT** | Return geometries as `geo:geoJSONLiteral` in JSON, XML, CSV and TSV | Round-trip tests per format |
 
@@ -183,20 +190,23 @@ goes in new modules and the visitor only gains dispatch calls.
 
 ## 5. Spec changes
 
-| PRD section | Change |
-| --- | --- |
-| §2 Non-goals | State that search extensions are in scope while `SERVICE` stays out |
-| §5.1, §5.2 | New error codes; Service Description entries; the approximate flag |
-| §6.2 | `phys:` annotations and CSI keys for geometry and embeddings |
-| §6.6 | A status row per function and predicate |
-| **§6.9 (new)** | Normative: vocabulary, argument shapes, null handling, top-k order, refusals |
-| §7.2, §7.4 | NL prompt section and search corpus |
-| §8.6, §17 | Threat model and privacy: embedding provider; a search match discloses data |
-| §10.2, §10.2.1 | Editor vocabulary v2 and completion rules |
-| §12.1, §13.1, §16.7 | Upstream keys; test tiers; the ArangoDB versions and flag each feature needs |
-| App. A, App. B | New settings; ADR-0004 |
+§6.9 states the whole contract, with a status on each row. The other sections
+describe what exists, so each changes in the pull request that ships the feature.
 
-Also update `docs/SPARQL_SUPPORT_SCORECARD.md`, a new `docs/howto/` page on creating
+| PRD section | Change | With |
+| --- | --- | --- |
+| **§6.9 (new)**, App. B | The contract: vocabulary, argument shapes, null handling, top-k order, refusals; ADR-0004 | WP-EXT-SPEC ✅ |
+| §2 Non-goals | Search extensions are in scope while `SERVICE` stays out | WP-EXT-SPEC ✅ |
+| §12.1, §13.1, §16.7 | Upstream keys; the vector test tier; the ArangoDB version and flag vector search needs | WP-EXT-SPEC ✅ |
+| §17.4 | The rules an embedding provider must meet | WP-EXT-SPEC ✅; its settings with WP-EXT-PRIVACY |
+| §5.1, §5.2 | New error codes; Service Description entries; the approximate and limit-first advisories | WP-EXT-SERVICE, WP-EXT-EMBED |
+| §6.2, §6.7 | `phys:` annotations and CSI keys for geometry and embeddings; the missing-index advisory | WP-EXT-GEO-MAP, WP-EXT-GEO-FN, WP-EXT-VEC |
+| §7.2, §7.4 | NL prompt section and search corpus | WP-EXT-NL-* |
+| §8.6 | Threat model rows: embedding provider; a search match discloses data | WP-EXT-PRIVACY |
+| §10.2, §10.2.1 | Editor vocabulary v2 and completion rules | WP-EXT-ED-* |
+| App. A | New settings | the work package that reads each one |
+
+As features ship, also update `docs/SPARQL_SUPPORT_SCORECARD.md`, a new `docs/howto/` page on creating
 the indexes, and `README.md`.
 
 ---
@@ -276,7 +286,7 @@ Turtle for pyoxigraph.
 
 | Class | Count | Search property | Deliberate traps |
 | --- | --- | --- | --- |
-| `Site` | 12 | `location` (GeoJSON) | No location; on a polygon's boundary; just inside and outside 5 km; either side of the antimeridian; latitude and longitude swapped |
+| `Site` | 12 | `location` (GeoJSON) | No location; one site stored as a polygon and one as a line (F13); on a polygon's boundary; just inside and outside 5 km; either side of the antimeridian; latitude and longitude swapped |
 | `Ticket` | 40 | `body` (text), `bodyEmbedding` | No body; stem variants (*deliver*, *delivery*, *delivered*); empty string; accents; a synonym with no shared word |
 | `Customer` | 8 | none | A search here must be refused |
 | `Note` | 5 | `text`, in the same view as `Ticket` | Must never appear in a ticket search |
@@ -305,7 +315,7 @@ ones, a workbench sample.
 | T6 | Customers matching "acme" by text | Refused: no index |
 | G1★ | Which sites are within 5 km of the depot? | Distance filter; the site with no location is absent |
 | G2★ | The three sites nearest the depot | Distance order |
-| G3 | Which sites are inside this district? | `sfWithin`, boundary |
+| G3 | Which sites are inside this district? | `sfWithin`, boundary; the district written in both directions (F14) |
 | G4 | Sites within 5 km, with the distance in results | `BIND` reused in `FILTER` |
 | G5 | Sites near a point beside the antimeridian | Spherical distance |
 | G6 | Sites *not* within 5 km | Negation: no location is an error, so still absent |
@@ -354,7 +364,7 @@ Accepted by Arthur Keen, 2026-12-25, as recommended:
 | Risk | Mitigation |
 | --- | --- |
 | The analyzer work arrives late | Annotations and a config file cover every phase |
-| ArangoDB draws polygon edges as geodesics; pyoxigraph may treat them as straight lines | Small test polygons; state the difference in the spec |
+| ArangoDB draws polygon edges as geodesics; pyoxigraph draws straight lines | Small test polygons; stated in §6.9.2 |
 | The `arangodb:3.12` image tag moves, and vector rules changed within 3.12 | Pin the patch version for vector tests; record the tested minimum in §16.7 |
 | NL starts using search where `=` was right | N1-style negative cases are part of the gate |
 | Users read top-k followed by a filter as wrong | Stated in the spec, the hover text and an advisory |
