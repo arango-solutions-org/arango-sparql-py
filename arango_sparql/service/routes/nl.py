@@ -54,6 +54,7 @@ from ..security import (
     _translate_errors,
     _typed_422,
 )
+from ..tenant import resolve_tenant_id
 
 logger = _log.getLogger("arango_sparql.service.routes.nl")
 
@@ -115,6 +116,7 @@ def _pipeline_for(
     req: Any,
     max_repairs: int,
     session: _Session | None = None,
+    tenant_id: str | None = None,
 ) -> Any:
     """Construct an :class:`NlPipeline` for the given request.
 
@@ -154,6 +156,7 @@ def _pipeline_for(
         ontology_ttl=getattr(req, "ontology_ttl", None) or getattr(pinned, "owl_turtle", None) or "",
         max_repairs=max_repairs,
         schema_summary=_schema_summary_for(req, bundle),
+        tenant_id=tenant_id,
     )
 
 
@@ -277,6 +280,7 @@ def _log_outcome(endpoint: str, outcome: Any) -> None:
 @app.post("/nl-translate", response_model=NlTranslateResponse)
 def nl_translate_endpoint(
     req: NlTranslateRequest,
+    request: Request,
     _: None = Depends(_check_nl_rate_limit),
     client: Any = Depends(_llm_client_factory),
     session: _Session | None = Depends(_get_optional_session),
@@ -288,7 +292,13 @@ def nl_translate_endpoint(
     transpiler. A repair loop fires up to ``max_repairs`` times if
     the transpiler rejects the LLM's output.
     """
-    pipeline = _pipeline_for(client=client, req=req, max_repairs=req.max_repairs, session=session)
+    pipeline = _pipeline_for(
+        client=client,
+        req=req,
+        max_repairs=req.max_repairs,
+        session=session,
+        tenant_id=resolve_tenant_id(request),
+    )
     t0 = time.perf_counter()
     outcome = pipeline.run(req.nl)
     # Pipeline already records its own latency; ``t0`` is for tests
@@ -326,6 +336,7 @@ def nl_translate_endpoint(
 @app.post("/nl-explain", response_model=NlExplainResponse)
 def nl_explain_endpoint(
     req: NlExplainRequest,
+    request: Request,
     _: None = Depends(_check_nl_rate_limit),
     client: Any = Depends(_llm_client_factory),
     session: _Session | None = Depends(_get_optional_session),
@@ -345,7 +356,13 @@ def nl_explain_endpoint(
             },
         )
 
-    pipeline = _pipeline_for(client=client, req=req, max_repairs=req.max_repairs, session=session)
+    pipeline = _pipeline_for(
+        client=client,
+        req=req,
+        max_repairs=req.max_repairs,
+        session=session,
+        tenant_id=resolve_tenant_id(request),
+    )
     try:
         outcome = pipeline.explain(nl=req.nl, sparql=req.sparql)
     except SparqlError as exc:
@@ -402,7 +419,13 @@ def nl_execute_endpoint(
     expensive translate leg and the compute bucket bounds the
     cursor-materialisation cost. Same auth posture as ``/execute``.
     """
-    pipeline = _pipeline_for(client=client, req=req, max_repairs=req.max_repairs, session=session)
+    pipeline = _pipeline_for(
+        client=client,
+        req=req,
+        max_repairs=req.max_repairs,
+        session=session,
+        tenant_id=resolve_tenant_id(request),
+    )
     outcome = pipeline.run(req.nl)
     # Before executing, so the LLM calls are logged and counted even when the
     # AQL then fails or times out.

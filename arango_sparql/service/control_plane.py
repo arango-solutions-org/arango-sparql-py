@@ -13,6 +13,8 @@ short-lived context token for one user in one project, and the page sends it on 
   (``ARANGO_SPARQL_SOURCE``, the control plane's id for the ArangoDB deployment that
   credential reaches); a context for another tenant is refused, and a binding on another
   source is never served from this one;
+* the row-level tenant filter takes that tenant's value (:func:`row_tenant`), never one a
+  caller sends (``tenant.py``);
 * querying reads: a route that runs caller-written AQL, or shows or changes how the service
   connects, is refused, and a route not classified below is refused until it is;
 * each question that runs is recorded in the project's history (:func:`record_question`):
@@ -155,6 +157,14 @@ def mode() -> bool:
 
 def tenant() -> str:
     return os.environ.get("ARANGO_SPARQL_TENANT", "").strip()
+
+
+def row_tenant() -> str:
+    """The value the project databases' rows carry for :func:`tenant` in their
+    ``phys:tenantField`` (PRD §6.5.1): the tenant's own id, unless
+    ``ARANGO_SPARQL_ROW_TENANT`` names another. The one value a tenant filter takes in this
+    mode: a verified context is always for :func:`tenant`."""
+    return os.environ.get("ARANGO_SPARQL_ROW_TENANT", "").strip() or tenant()
 
 
 def source() -> str:
