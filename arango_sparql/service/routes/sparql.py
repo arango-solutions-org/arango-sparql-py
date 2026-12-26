@@ -99,6 +99,8 @@ def _resolver_or_422(req: Any, *, analyzer_bundle: Any | None = None) -> Any:
     """
     try:
         return _resolver_from_request(req, analyzer_bundle=analyzer_bundle)
+    except HTTPException:
+        raise  # a refusal with its own status and code, not a parse failure
     except Exception as exc:
         raise HTTPException(
             status_code=422,
@@ -135,7 +137,9 @@ def _analyzer_bundle_for_session(session: _Session | None) -> Any | None:
         return bundle
     except Exception as exc:  # noqa: BLE001 — enrichment is strictly optional
         logger.debug("analyzer enrichment skipped: %s", exc)
-        return None
+        # A project's mapping is not enrichment: it says which rows are whose
+        # (PRD §8.7), so losing it here would let the request's ontology decide.
+        return getattr(session, "project_mapping", None)
 
 
 @app.post("/translate", response_model=TranslateResponse)
