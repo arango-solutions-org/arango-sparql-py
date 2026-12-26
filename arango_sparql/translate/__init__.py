@@ -10,6 +10,7 @@ Submodules:
 - :mod:`.csi`      — ``CSI v1`` interchange → ``MappingBundle`` adapter.
 - :mod:`.predicates` — caller-registered predicates (magic properties), and an
   ArangoSearch full-text handler for them.
+- :mod:`.extension_iris` — refuses a search or GeoSPARQL name nothing answers.
 """
 
 from __future__ import annotations

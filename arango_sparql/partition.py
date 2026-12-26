@@ -46,6 +46,7 @@ from rdflib import Literal, URIRef
 
 from .errors import UnsupportedSparqlError
 from .translate.builder import AqlQueryBuilder
+from .translate.extension_iris import check_extension_iris
 from .translate.parser import parse_sparql
 from .translate.resolver import SchemaResolver
 from .translate.term_joins import check_term_joins
@@ -145,6 +146,7 @@ def translate_partition(
             "DESCRIBE legs are not part of the WP-C2 contract"
         )
 
+    check_extension_iris(parsed.algebra, resolver.predicates)
     term_plan = check_term_joins(parsed.algebra, resolver.ontology)  # #233, as in api.translate
     key_vars = [k.lstrip("?") for k in canonical_keys]
     builder = AqlQueryBuilder()
