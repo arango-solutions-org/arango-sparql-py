@@ -31,7 +31,7 @@ behavioural rules (the rest is architecture description).
 | 3  | [Success criteria (v1.0 acceptance)](#3-success-criteria-v10-acceptance) | ✅ |
 | 4  | [Architecture overview](#4-architecture-overview)      |            |
 | 5  | [HTTP surface](#5-http-surface)                        | ✅ (5.1, 5.2) |
-| 6  | [Schema model & physical layouts](#6-schema-model--physical-layouts) | ✅ (6.2, 6.5) |
+| 6  | [Schema model & physical layouts](#6-schema-model--physical-layouts) | ✅ (6.2, 6.5, 6.9) |
 | 7  | [NL → SPARQL pipeline](#7-nl--sparql-pipeline)         |            |
 | 8  | [Multitenancy & security](#8-multitenancy--security)   | ✅ (8.6) |
 | 9  | [Observability](#9-observability)                      | ✅ (9.4–9.7) |
@@ -98,7 +98,8 @@ service with a standalone Python microservice that:
 - **Federated query (`SERVICE` keyword)** — out of scope for v1. The W3C
   Service Description response will advertise `sd:Feature` without
   `sd:BasicFederatedQuery`. Cross-Arango-database federation may land in v2
-  if there is demand.
+  if there is demand. Text, geospatial and vector search are **in** scope
+  and do not use `SERVICE` (§6.9).
 - **Inferencing / reasoning** — `arango-sparql-py` does not perform RDFS or
   OWL entailment over the loaded ontology. The ontology is mapping metadata,
   not a reasoning surface. Customers needing OWL reasoning should pre-
@@ -337,7 +338,7 @@ codes are stable strings from `arango_sparql.errors`:
 | `E_SPARQL_PARSE` | `SparqlParseError` | rdflib rejected the query string |
 | `E_SPARQL_UNSUPPORTED` | `UnsupportedSparqlError` | Translator reached an Algebra node it doesn't yet emit AQL for |
 | `E_PREDICATE` | `UnsupportedSparqlError` | A search predicate (§6.6, caller-registered predicates) is unknown, or is used in a way it cannot answer |
-| `E_GEO` | `UnsupportedSparqlError` | A GeoSPARQL function is not supported |
+| `E_GEO` | `UnsupportedSparqlError` | A GeoSPARQL function is not supported (§6.9.6, which also lists the search codes still to come) |
 | `E_SCHEMA_RESOLVE` | `SchemaResolutionError` | An IRI couldn't be mapped to a physical collection / property |
 | `E_AQL_EMIT` | `AqlEmitError` | Builder produced no FOR clause, or a structurally invalid plan |
 | `E_SPARQL` | `SparqlError` | Catch-all base; should never appear unaltered in production |
@@ -1585,7 +1586,7 @@ the collections it read.
 | **Aggregates and solution modifiers** — `COUNT(expr)` counts only the solutions where `expr` has a value (SPARQL 1.1 §18.5.1.2). AQL's `COUNT` and `COUNT_DISTINCT` count null, and an unbound variable is null, so `COUNT(expr)` emits `SUM(expr != null ? 1 : 0)` (read as `NOT_NULL(a, 0)` when ungrouped) and `COUNT(DISTINCT expr)` emits `UNIQUE(expr)` read as `LENGTH(REMOVE_VALUE(a, null))`; `COLLECT … WITH COUNT INTO` is kept only when every row binds the argument (`COUNT(*)`, or the identity of a document scanned at the top level). Aggregate arguments read the pre-COLLECT bindings (a COLLECT key alias is not visible inside `AGGREGATE`). `COUNT(DISTINCT *)` raises `UnsupportedSparqlError`. `DISTINCT` is applied before `LIMIT`/`OFFSET` at every level (`Slice(Distinct(…))`): a `RETURN DISTINCT` with a `LIMIT` is de-duplicated in a subquery and sliced outside it. Ungrouped `SUM`/`AVG` are read as 0 when the group has no rows (one `COUNT(1)` beside them): SPARQL's Sum and Avg of an empty group are 0, AQL's are null (#49). Over rows, AQL's `SUM`/`AVG` are null when a value is not a number, as SPARQL's are an error, so that null is not read as 0 and the result can be unbound, joined and compared as such (#237). A Sample is a COLLECT key only when it samples a GROUP BY variable; an explicit `SAMPLE` of anything else is an aggregate (`MAX`, which skips null as SPARQL's Sample skips an unbound value) (#58). Every GROUP BY term is a COLLECT key, projected or not: rdflib synthesises a Sample only for the GROUP BY variables a query projects, so an unprojected variable or an expression (`GROUP BY STR(?d)`) gets a key of its own, translated before the COLLECT; dropping it merges groups the query keeps apart (LDBC IC5). An unbound value inside a `SUM`/`AVG`/`MIN`/`MAX`/`GROUP_CONCAT` group is an error that makes the result unbound (SPARQL 1.1 §18.5.1): for an argument that can be unbound — an OPTIONAL binding, a UNION arm's gap, a VALUES `UNDEF`, a sub-select column, or an expression whose AQL can be null (one over such a value, or arithmetic, which `1/0` or a non-number makes null, #237) — the group's nulls are counted beside the aggregate and the read is null when there are any; a required triple's stored `null` is no triple and is still skipped (#59). After the COLLECT only its keys and aggregates are in scope (§18.2.4.1): a trailing `VALUES` on a pattern variable that is no key joins every solution, one per VALUES row, as pyoxigraph reads it (#116). | ✅ shipped (#39, #46, #49, #58, #59, #116, #237) | `tests/translate/aggregate.yml`, `bgp_select.yml`, `order_by.yml`, `subselect.yml`; cross `tests/cross/test_bgp_select_cross.py`; live `tests/integration/test_count_bound_values_live.py`, `tests/integration/test_distinct_limit_live.py`, `tests/integration/test_group_by_keys_live.py`, `tests/integration/test_aggregate_errors_live.py`; cross `tests/cross/test_aggregate_errors_cross.py`; interpreter `tests/helpers/test_aql_interp_aggregates.py` |
 | **BNode existential substitution** — SPARQL 1.1 §17.4.1.10 / §18.5: blank nodes in query patterns are existentially-quantified variables scoped to the BGP. rdflib does not auto-substitute these; `visit_BGP` does the rewrite before triple emission, mapping each unique BNode label within the BGP to a freshly-minted internal `Variable` (`_bn_<bgp_id>_<label>`). Scope is per-BGP via a `bgp_counter` on `_BindingState`: same label in different BGPs (e.g. across UNION arms) gets distinct internal names so cross-BGP joins do NOT fire. Predicate-position BNodes are left alone (invalid SPARQL grammar). | ✅ shipped | Bundled with the FILTER builtins goldens above. |
 | **Named-graph dispatch** — `GRAPH <iri> { … }` and `GRAPH ?g { … }` are supported through a per-document `_graph` attribute convention. `visit_Graph` pushes the named-graph term (constant `URIRef` or `Variable`) onto a `graph_scope` stack on `_BindingState`; every FOR opened inside the scope consults `_apply_graph_scope`, which attaches `FILTER alias.<graph_field> == @g` for constant IRIs or binds `?g` to `alias.<graph_field>` for variables (sibling FORs in the same scope inherit the binding and emit equality filters, so SPARQL's "same graph variable means same graph" semantics is preserved). A document read outside a `GRAPH` scope is not reused inside it, nor one read inside it outside (#119): one IRI is a document per graph, so a subject crossing the boundary keeps its value and is joined on its IRI under the scope it is read in (`:s :name ?n . GRAPH :g { :s :name ?m }` reads `?m` from `:g`'s copy). A subject whose property declares no domain is re-read in the collection its outer document is in, not the default collection, which may not hold it; that home does not stop a routed read of every store on a mapping with a triples table (#191), so `?c a :Company GRAPH :g2 { ?c :email ?m }` also reads `:g2`'s triples-table rows (#90); UNION arms, OPTIONAL bodies and probes opened inside a scope see only its documents. `GRAPH ?g` ranges over the named graphs only (SPARQL 1.1 §13.3): a document whose `_graph` is null is in the default graph, so inside `GRAPH ?g` the scan that first binds `?g` filters it out (`FILTER alias.<graph_field> != null`); later scans join on that graph (`alias.<graph_field> == <?g>`). Before #195 the default graph's documents matched with `?g` unbound (#106 reported the same). `GRAPH <iri>` needed no change, since its equality filter never matches null. What the scope reaches: every collection scan (`_open_collection`: type patterns, attribute reads, triples-table reads), the far vertex of an edge walk, the copy lookups of an IRI stored as several documents, DESCRIBE, UNION arms, a MINUS / EXISTS probe, an OPTIONAL body (inline, as a correlated subquery, or as the triples-table scan) and a sub-SELECT. Before #195 the probe, the triples-table OPTIONAL scan and the sub-SELECT read every graph, and the OPTIONAL subquery read any named graph (it hid `?g` from the body as an unshared variable, #125's rule; review of #198), so `GRAPH ?g { ?s :email ?e FILTER EXISTS { ?s :name ?n } }` passed on a `:name` stored in another graph. A `?g` that an OPTIONAL or VALUES `UNDEF` *outside* the GRAPH can leave unbound joins any named graph and takes it (SPARQL 1.1 §18.3). A sub-SELECT inside `GRAPH ?g` is matched in the graph under an internal variable (`_graph_<n>`), so a `?g` of its own stays its own (W3C `subquery/sq03`) and a projected one joins the graph (`sq02`): after a pattern that binds `?g` it is correlated with that graph, so its LIMIT or GROUP BY runs per graph; first in the group it projects the graph each row came from, which binds `?g` (`sq01`–`sq05`). This follows SPARQL 1.1 §18.6, which evaluates the group once per named graph, as rdflib does; pyoxigraph evaluates a sub-SELECT in `GRAPH ?g` over all named graphs at once and joins afterwards, so rdflib is the oracle for these cases. Refused (`E_SPARQL_UNSUPPORTED`) rather than answered wrongly, since each would need the list of named graphs or a per-graph evaluation the translation does not do: a `GRAPH ?g` group that binds `?g` only inside an OPTIONAL or not at all (a group of OPTIONAL, FILTER, BIND or a nested `GRAPH <iri>`), one whose OPTIONAL binds `?g` before its first required pattern (`GRAPH ?g { OPTIONAL { ?s :knows ?x } ?s :email ?e }`; inside a sub-SELECT first in the group as well), an OPTIONAL before the group's first required pattern when `?g` could be unbound on entry (after `VALUES ?g { UNDEF }` or an OPTIONAL outside that binds `?g`; a required pattern first is answered), a sub-SELECT with LIMIT, OFFSET or an aggregate before any pattern of the group binds `?g`, and an OPTIONAL over a triples table before `?g` is bound. Known limits: with `?g` already bound, an OPTIONAL first in the group leaves its subject unbound where it has no match, and the PG/LPG join of an unbound subject is #193's (`VALUES ?g { :g1 :g3 } GRAPH ?g { OPTIONAL { ?s :knows ?x } ?s :email ?e }` loses the `:g3` row there; RPT answers it); a graph that is not in the dataset still gives a row where the group needs none from the data (`GRAPH :nope { OPTIONAL { :a :email ?e } }`, or `VALUES ?g { :nope }` before such a group, return one row instead of none; it needs the list of named graphs, and was so before #195); an edge document's own `_graph` is not tested, only the vertices', and `?s ?p ?o` inside GRAPH does not test the far vertex of an edge it walks; a group holding only an OPTIONAL (`{ ?s :email ?e } { OPTIONAL { ?s :name ?n } }`, inside or outside GRAPH) is translated as a left join of the outer pattern rather than evaluated on its own (#194). Storage knobs on `SchemaResolver`: `graph_field` (default `"_graph"`) renames the per-document attribute; `default_graph_includes_named` (default `True` for v0.9 backward-compat) flips between lax (no filter outside a GRAPH wrapper) and strict (`FILTER alias.<graph_field> == null` outside). The wildcard-predicate skip list at `variable_predicates.SYSTEM_ATTRIBUTES_TO_SKIP` is dynamically extended with `resolver.graph_field` so `?s ?p ?o` never surfaces the named-graph IRI as a triple predicate. Layout-uniform — the same code path serves PG, LPG, and RPT collections because the layout-specific work already lives in the resolver. Storage-model rationale, alternatives considered (per-collection mapping, deferred design doc), and reversibility analysis are captured in [`docs/architecture/decisions/0001-named-graphs-per-document.md`](./decisions/0001-named-graphs-per-document.md). | ✅ shipped | `tests/translate/named_graphs.yml` (7 YAML cases covering constant/variable IRIs, multi-triple subject reuse, implicit graph joins across subjects, inside/outside mixing under lax mode, GRAPH inside sub-SELECT, and wildcard-predicate skip-list cooperation) + `tests/translate/test_translate_named_graphs_goldens.py` (3 Python interaction cases — strict-mode null filter, strict-mode no-double-filter inside GRAPH, custom-`graph_field` dual-propagation into filter AND skip list); the refusals in `tests/translate/test_graph_scope.py`. **Binding parity** on PG, LPG and RPT (the default graph plus named graphs, and one IRI's triples split across graphs) vs pyoxigraph, or rdflib for a sub-SELECT inside `GRAPH ?g`, in `tests/cross/test_named_graph_scope_cross.py` and live on ArangoDB in `tests/integration/test_named_graph_scope_live.py`; #106's cases (`graph_var_type`, `graph_exists_inside_graph`, `ng_graph_var_reverse`) in `tests/cross/test_multi_document_iri_cross.py` and its live twin. |
-| **Caller-registered predicates (magic properties)** (issue #102) — a caller registers a handler per predicate IRI (`SchemaResolver(predicates={iri: handler})`); the library knows no such namespace. Jena's list shape is read on both sides, `(?entity ?score) <p> (:property "terms" 10)`; the blank-node `rdf:first` / `rdf:rest` cells are collected back before blank nodes become variables. The handler receives the subject list, the arguments, the entity's class and collection, and the searched property's physical mapping, and returns a `LoopPlan`: the entity's loop may iterate another source (an ArangoSearch view) with `SEARCH` / `OPTIONS`, add `SORT` and `LIMIT` (applied right after the loop opens, so they count the entity's own matches; refused unless it is the query's first loop), and bind its subject-list variables. A sorted loop is written in the one form ArangoDB serves from a vector index: the tests on the entity's document (class discriminator, graph and tenant scope) are one `FILTER` before the `SORT`, and a score that is both sorted by and bound is one `LET`; ArangoDB fails any other form (ERR 1554). A loop over another source than the class's collection (a view can link several) is held to that collection by the seam itself (`IS_SAME_COLLECTION`, before the plan's `SORT` / `LIMIT`), whatever the handler restricts; on the collection itself nothing is added, so a vector index still serves its `SORT`. Everything goes through bind parameters (`LoopEmitter`). The entity must be opened by a type pattern of a collection-mapped class in the same group; anything else raises `E_PREDICATE`. An unregistered IRI is an ordinary predicate, except in two reserved namespaces, where no stored property belongs and a misspelt name used to scan a collection per list cell and answer nothing: `urn:arango-sparql:fn#`, this project's search predicates (`E_PREDICATE`, naming the closest registered one), and `http://www.opengis.net/def/function/geosparql/`, GeoSPARQL's functions, none of which is supported (`E_GEO`). Such a name is refused as a predicate, in a property path or called as a function, anywhere in the query except a `CONSTRUCT` template (`translate/extension_iris.py`). A registered predicate inside a property path is refused too (`E_PREDICATE`): a path reads stored attributes, so the handler would never see it. `text_match_handler(indexes)` is a ready handler: every term, tokenized by the view's analyzer, must occur in the searched property's field, and terms the analyzer keeps no token of (`?`, an emoji, `²`) match nothing rather than every document (issue #159; a guard in `SEARCH`, since only the analyzer can say which terms those are); `?score` is BM25; a limit keeps the best-scored matches. Implemented in `translate/predicates.py`. | ✅ shipped | `tests/translate/test_extension_iris.py` (reserved names, in every position); `tests/translate/test_predicates.py` (the text handler and a nearest-neighbour handler written as a caller would, whole AQL and bind variables pinned, every refusal); live on ArangoDB in `tests/integration/test_predicates_live.py` (every term required, stemming and case folding, the search stays in its entity's collection, empty result, terms with no token match nothing with or without a limit, BM25 ordering, limit, join with the rest of the pattern) and, on a server with vector indexes, `tests/integration/test_vector_predicates_live.py` (the nearest-neighbour handler: scores, class and graph scope, index use) |
+| **Caller-registered predicates (magic properties)** (issue #102) — a caller registers a handler per predicate IRI (`SchemaResolver(predicates={iri: handler})`); the library knows no such namespace. Jena's list shape is read on both sides, `(?entity ?score) <p> (:property "terms" 10)`; the blank-node `rdf:first` / `rdf:rest` cells are collected back before blank nodes become variables. The handler receives the subject list, the arguments, the entity's class and collection, and the searched property's physical mapping, and returns a `LoopPlan`: the entity's loop may iterate another source (an ArangoSearch view) with `SEARCH` / `OPTIONS`, add `SORT` and `LIMIT` (applied right after the loop opens, so they count the entity's own matches; refused unless it is the query's first loop), and bind its subject-list variables. A sorted loop is written in the one form ArangoDB serves from a vector index: the tests on the entity's document (class discriminator, graph and tenant scope) are one `FILTER` before the `SORT`, and a score that is both sorted by and bound is one `LET`; ArangoDB fails any other form (ERR 1554). A loop over another source than the class's collection (a view can link several) is held to that collection by the seam itself (`IS_SAME_COLLECTION`, before the plan's `SORT` / `LIMIT`), whatever the handler restricts; on the collection itself nothing is added, so a vector index still serves its `SORT`. Everything goes through bind parameters (`LoopEmitter`). The entity must be opened by a type pattern of a collection-mapped class in the same group; anything else raises `E_PREDICATE`. An unregistered IRI is an ordinary predicate, except in two reserved namespaces, where no stored property belongs and a misspelt name used to scan a collection per list cell and answer nothing: `urn:arango-sparql:fn#`, this project's search predicates (`E_PREDICATE`, naming the closest registered one), and `http://www.opengis.net/def/function/geosparql/`, GeoSPARQL's functions, none of which is supported yet (`E_GEO`; §6.9 specifies the ones that will be). Such a name is refused as a predicate, in a property path or called as a function, anywhere in the query except a `CONSTRUCT` template (`translate/extension_iris.py`). A registered predicate inside a property path is refused too (`E_PREDICATE`): a path reads stored attributes, so the handler would never see it. `text_match_handler(indexes)` is a ready handler: every term, tokenized by the view's analyzer, must occur in the searched property's field, and terms the analyzer keeps no token of (`?`, an emoji, `²`) match nothing rather than every document (issue #159; a guard in `SEARCH`, since only the analyzer can say which terms those are); `?score` is BM25; a limit keeps the best-scored matches. Implemented in `translate/predicates.py`. | ✅ shipped | `tests/translate/test_extension_iris.py` (reserved names, in every position); `tests/translate/test_predicates.py` (the text handler and a nearest-neighbour handler written as a caller would, whole AQL and bind variables pinned, every refusal); live on ArangoDB in `tests/integration/test_predicates_live.py` (every term required, stemming and case folding, the search stays in its entity's collection, empty result, terms with no token match nothing with or without a limit, BM25 ordering, limit, join with the rest of the pattern) and, on a server with vector indexes, `tests/integration/test_vector_predicates_live.py` (the nearest-neighbour handler: scores, class and graph scope, index use) |
 | **Federated `SERVICE`** — out of scope (see §2) | ❌ won't fix in v1 | — |
 
 #### 6.6.1 Names in emitted AQL
@@ -1705,6 +1706,192 @@ slot and drift fingerprint.
 header (mirrors `TenantSelector`): "All collections" plus one entry per
 named graph with its vertex/edge counts. Selecting one calls
 `POST /session/graph` then re-acquires the (now scoped) schema (§10.13).
+
+### 6.9 Search extensions: text, geospatial and vector
+
+A query can ask for three things SPARQL 1.1 has no words for, each answered
+by an ArangoDB index: tickets that *mention* a late delivery (text), sites
+*within 5 km* of a depot (geo), tickets that *sound like* a phrase (vector).
+This section is the contract for how they are written, what they mean and when
+they are refused. ADR-0004 (Appendix B.4) says why it has this shape;
+[`search_extensions_plan.md`](search_extensions_plan.md) holds the
+measurements behind it and the order of work.
+
+**Status.** Much of this section is specified before it is built. Each table
+has a **Status** column: ✅ shipped, or the work package that will ship it. The
+prose rules bind that work package. Until it lands, the name is refused
+(§6.9.6) and never answered in part.
+
+#### 6.9.1 Vocabulary
+
+| Prefix | IRI | Holds |
+| --- | --- | --- |
+| `geo:` | `http://www.opengis.net/ont/geosparql#` | GeoSPARQL's datatypes: `geo:wktLiteral`, `geo:geoJSONLiteral` |
+| `geof:` | `http://www.opengis.net/def/function/geosparql/` | GeoSPARQL's functions, called in an expression |
+| `uom:` | `http://www.opengis.net/def/uom/OGC/1.0/` | Units: `uom:metre` |
+| `fn:` | `urn:arango-sparql:fn#` | This project's search predicates, used as triple patterns |
+
+Geo uses the OGC standard. No standard covers text or vector search, so those
+are predicates in this project's namespace, in Jena's list shape. All of it is
+ordinary SPARQL 1.1 syntax, which rdflib parses unchanged.
+
+`geof:` and `fn:` are reserved: a name in either that nothing answers is
+refused wherever it is written (§6.6, caller-registered predicates). The
+library registers no `fn:` predicate itself. The service will (WP-EXT-SERVICE),
+and an application that uses the library may register the same handlers under
+names of its own, as contextual-data-fabric does with `cdf:matchesText`.
+
+#### 6.9.2 GeoSPARQL functions
+
+```sparql
+SELECT ?site ?d WHERE {
+  ?site a :Site ; :location ?loc .
+  BIND(geof:distance(?loc, "POINT(13.40 52.50)"^^geo:wktLiteral, uom:metre) AS ?d)
+  FILTER(?d <= 5000)
+} ORDER BY ?d LIMIT 10
+```
+
+In version 1 the first argument is a variable bound to a stored geometry and
+the second a constant in the query.
+
+| Function | Constant | Stored geometry | AQL | Geo index serves | Status |
+| --- | --- | --- | --- | --- | --- |
+| `geof:distance(?g, c, uom:metre)` | `POINT` | a point; any other has no distance | `GEO_DISTANCE(c, g)` | `<` and `<=` a number, and nearest-first order | WP-EXT-GEO-FN |
+| `geof:sfWithin(?g, c)` | `POLYGON`, `MULTIPOLYGON` | any | `GEO_CONTAINS(c, g)` | a required match | WP-EXT-GEO-FN |
+| `geof:sfIntersects(?g, c)` | `POLYGON`, `MULTIPOLYGON` | any | `GEO_INTERSECTS(c, g)` | a required match | WP-EXT-GEO-FN |
+| `geof:sfContains(?g, c)` | any (§6.9.3) | a polygon; any other has no answer | `GEO_CONTAINS(g, c)` | never | WP-EXT-GEO-FN |
+| Every other `geof:` function; two variables (a spatial join); any other unit | — | — | — | — | refused, `E_GEO` |
+
+- **`geof:distance` is a number** (`xsd:double`) and MAY be used wherever a
+  number may: `FILTER`, `BIND`, `ORDER BY`, arithmetic. It is the great-circle
+  distance on ArangoDB's sphere, which can differ from the distance on the
+  WGS 84 ellipsoid by about 0.5 %.
+- **Only points have a distance.** GeoSPARQL's distance is the shortest one
+  between two shapes; `GEO_DISTANCE` measures from the *centroid* of each. A
+  point inside a stored polygon measured 33 km from it. The constant MUST be a
+  `POINT`, and a stored geometry of another type MUST give no value rather than
+  its centroid's distance.
+- **No geometry, no answer.** Where the stored value is missing, null, not a
+  geometry, or of a type the table excludes, the function has no value: an
+  error in SPARQL's terms (SPARQL 1.1 §17.2). A `FILTER` drops the row, *under
+  a negation too*, and `BIND` leaves the variable unbound. AQL does not do this
+  by itself: `null <= 5000` and `NOT null` are both true. The translator MUST
+  therefore test for null, and where the table says the index serves the query,
+  the test MUST keep it. A ternary around the call and arithmetic on the
+  distance both lose it.
+- **Same answer with and without an index.** An index changes the cost and
+  never the rows. A geo filter with no index behind it runs, with the advisory
+  `W_SCHEMA_GEO_INDEX_MISSING` (WP-EXT-GEO-FN).
+- **Boundaries.** A point exactly on a polygon's boundary may be reported
+  inside or outside: ArangoDB counts some edges of a polygon in and others out,
+  and polygons that only touch may be reported as not intersecting. OGC
+  excludes the boundary from `sfWithin` and counts touching as intersecting.
+  This difference is accepted (ADR-0004).
+- **Edges are geodesics,** the shortest path on the sphere, not straight lines
+  on a longitude/latitude map. For a polygon a few kilometres wide the
+  difference is negligible. On a 20°-wide box at 60° N the top edge passes
+  north of 60.2° at its middle.
+
+#### 6.9.3 WKT constants
+
+A constant is a `geo:wktLiteral`. It becomes a GeoJSON bind value when the
+query is translated, so a bad one is refused before anything runs. Every
+refusal is `E_GEO` and names the offending text. Status: WP-EXT-GEO-WKT.
+
+| Input | Rule |
+| --- | --- |
+| Geometry types | `POINT`, `LINESTRING`, `POLYGON` and their `MULTI` forms. `GEOMETRYCOLLECTION`, `EMPTY`, and Z or M coordinates are refused |
+| Coordinates | Longitude, then latitude, in degrees (CRS84). A longitude beyond ±180 or a latitude beyond ±90 is refused; ArangoDB would accept a latitude of 91 |
+| A CRS prefix | `<http://www.opengis.net/def/crs/OGC/1.3/CRS84>` is accepted and means the default. Any other is refused: EPSG:4326 puts latitude first, so ignoring it would search the wrong place |
+| Ring direction | Either direction means the same polygon, as WKT defines no direction. The translator MUST write outer rings counter-clockwise and holes clockwise: ArangoDB reads a clockwise ring as *everything outside it* |
+| Rings | A ring that is not closed, has fewer than four positions or crosses itself is refused. ArangoDB would answer null for every document, and the query would come back empty |
+| The antimeridian | An edge whose ends are more than 180° of longitude apart is refused: planar WKT and a sphere disagree about which way round it goes. The message says to cut the polygon at the antimeridian into a `MULTIPOLYGON` (as RFC 7946 §3.1.9 does) |
+
+A geometry in the **results** is a `geo:geoJSONLiteral` (GeoSPARQL 1.1), not an
+untyped object. CSV carries its text alone, as it does for every datatype
+(WP-EXT-GEO-OUT).
+
+#### 6.9.4 Text and vector predicates
+
+```sparql
+(?ticket ?score) fn:matchesText (:body "late delivery" 10) .
+(?ticket ?score) fn:nearText    (:body "the customer is frustrated" 20) .
+```
+
+| Predicate | Subject list | Object list | Library | Service |
+| --- | --- | --- | --- | --- |
+| `fn:matchesText` | the entity; optionally `?score` (BM25, higher is better) | the property, the words, optionally a limit | ✅ `text_match_handler` | WP-EXT-SERVICE |
+| `fn:nearText` | the entity; optionally `?score` | the property, the text, `k` (required) | WP-EXT-VEC, `near_text_handler` | WP-EXT-EMBED |
+
+- **The property is the text**, the one a reader would name (`:body`), never
+  the attribute that holds the embedding. The mapping says which embedding and
+  which model stand behind it (§6.9.5).
+- **`fn:matchesText`**: every word must occur, after the analyzer of the
+  property's view has tokenized both sides. Words that leave no token match
+  nothing (issue #159).
+- **`fn:nearText`**: the `k` entities whose embeddings are nearest the text's.
+  `?score` is the index's own metric: cosine similarity and inner product rise
+  with nearness, L2 distance falls, and "nearest" MUST follow the metric. A raw
+  vector is not accepted in version 1.
+- **The text is embedded with the model that made the stored embeddings.** A
+  different model, or a different number of dimensions, MUST be refused. The
+  translator never calls a model provider: its caller supplies the embedding
+  function.
+- **The limit and `k` come first.** They count the entity's own matches, before
+  the rest of the pattern. "The 10 nearest tickets, open ones only" takes the
+  10 nearest and then drops the closed ones, so it can return fewer than 10. A
+  query that does this carries the advisory `W_SEARCH_LIMIT_FIRST`
+  (WP-EXT-SERVICE).
+- **Scope comes before the limit.** The class discriminator, the tenant scope
+  (§6.5.1) and the graph scope restrict the search *before* its limit or `k`
+  is taken, so another tenant's rows neither appear nor use up places.
+- **Vector results are approximate**: the index looks in some of its cells
+  (`nProbe`), so a near neighbour can be missed. The response MUST say so with
+  `W_SEARCH_APPROXIMATE`, in `warnings` on the RPC routes and as a `Warning: 299`
+  header on `/sparql`, as `W_RESULT_TRUNCATED` is (WP-EXT-EMBED).
+- **Scores are not comparable** across predicates, properties or engines. The
+  library never adds or compares them.
+- One search with a limit or `k` per query in version 1, and the entity's
+  loop must be the query's first (§6.6).
+
+#### 6.9.5 Which properties can be searched
+
+The mapping says so; it is never guessed from the shape of a document. The
+keys on a CSI property mapping are those proposed in arango-schema-analyzer
+#45:
+
+| Key | Content | Status |
+| --- | --- | --- |
+| `geometry` | `encoding` (`geojson`, `latLonPair` with its two `fields`, `lonLatArray`, or `wkt`), `model` (`geography` or `planar`), `srid` | WP-EXT-GEO-MAP |
+| `embedding` | `dimensions`, `metric`, `index`, `space` (which model) | WP-EXT-VEC |
+| Text views: view, analyzer, indexed fields | Not in #45, so configured by the caller (`TextIndex`) | ✅ library; WP-EXT-CATALOG for the service |
+
+- The reader accepts a key **before** any producer writes it: a CSI property
+  mapping is strict (§6.2), so a producer that went first would have every
+  document refused.
+- GeoJSON, a `[longitude, latitude]` array and a latitude/longitude pair are
+  answered. A property stored as WKT text is refused, because ArangoDB answers
+  null for it. So is one with `model: planar` or an SRID other than 4326, whose
+  coordinates are not longitudes and latitudes. A geometry held in a triples
+  table (`RPT`) is refused: its value is a string.
+- A property used in a `geof:` function with no `geometry` declaration is read
+  as GeoJSON, so that a mapping written before this section works. An array
+  there has no value: nothing says which coordinate comes first, and ArangoDB
+  would take it as longitude, latitude.
+- One catalog (WP-EXT-CATALOG) tells the translator, the editor and the NL
+  prompt what is searchable, so that they cannot disagree.
+
+#### 6.9.6 Refusals
+
+| Code | When | Status |
+| --- | --- | --- |
+| `E_PREDICATE` | An unknown `fn:` name; a search predicate used as a function or in a property path; wrong arguments; an entity the seam cannot shape (§6.6) | ✅ |
+| `E_GEO` | Any `geof:` function until WP-EXT-GEO-FN; then an unsupported function, unit, argument, constant (§6.9.3) or stored encoding (§6.9.5) | ✅ for every function; the rest with its work package |
+| `E_SEARCH_INDEX_MISSING` | The service has no text or vector index for the property, or the server was started without vector indexes. The message names the property and the kind of index to create. A handler registered directly through the library keeps `E_PREDICATE` | WP-EXT-SERVICE, WP-EXT-VEC |
+| `E_EMBEDDING_UNAVAILABLE` | No embedding provider is enabled, it timed out or failed, or its model or dimensions do not match the property's | WP-EXT-EMBED |
+
+A search never falls back to something weaker, such as a `CONTAINS` scan in
+place of a missing text index.
 
 ---
 
@@ -3377,6 +3564,11 @@ Already covered in §6.3; restated here for the integration map:
   changes `physicalMapping` shape, our `mapping_from_wire_dict`
   changes in the same release window. The CI pipeline runs against
   both the floor and the ceiling of the analyzer pin.
+- **Requested upstream for search (§6.9.5)**: the `geometry` and `embedding`
+  keys on a property mapping, detected from geo and vector indexes
+  (arango-schema-analyzer #45, open). This project's reader accepts them
+  first; the analyzer writes them after that release. ArangoSearch views are
+  not part of #45.
 
 ### 12.2 `arango-ontoextract` (downstream — it depends on us)
 
@@ -3455,6 +3647,7 @@ developmentally a sister:
 | Security testing (each row corresponds to a §8.6 STRIDE row) | `security` | ~ 30 s | per-PR (CI-blocking) |
 | Dependency CVE scan (`pip-audit`, `npm audit --omit=dev`) | n/a (CI step) | < 60 s | `scripts/audit_dependencies.sh` in `.github/workflows/dependency-audit.yml` (pull requests, `main`, weekly); §8.6 T17 |
 | NL eval | `eval` | minutes | gated on `RUN_EVAL=1`; baseline-comparison CI-blocking once it lands |
+| Vector search live (`arangodb-vector`: a second ArangoDB started with `--vector-index`; compose profile `vector`) | `integration` | < 30 s | per-PR (CI-blocking; fails rather than skips when `ARANGO_VECTOR_URL` is set and the server is unusable) |
 | LDBC SNB ledger ratchet (translation tier, no data; §13.6) | `ldbc` | < 5 s | per-PR (CI-blocking once WP-LDBC-CORPUS lands) |
 | LDBC SNB execution vs oracles (SF0.1, three layouts, Docker; §13.6) | `ldbc` + `integration` | minutes | nightly + on-demand (non-blocking; feeds the ledger) |
 
@@ -4789,6 +4982,7 @@ See §12.1 — the analyzer pin is a hard dependency. Upgrade order:
 | Component | v1.0 supported range | Notes |
 | --- | --- | --- |
 | **ArangoDB** | 3.11 LTS, 3.12 (default), 3.13 (when GA) | CI matrix includes 3.11 and 3.12 |
+| **ArangoDB, vector search** (§6.9.4) | Tested on 3.12.12, started with `--vector-index` | Without the flag the server has no `APPROX_NEAR_*` functions. The patch version is pinned in the tests because the rules for using a vector index changed within 3.12 |
 | **Python** | 3.11, 3.12 (default), 3.13 | CI matrix on all three |
 | **Node.js** (UI build only) | 20 LTS, 22 LTS | UI build artefact is what ships |
 | **`arangodb-schema-analyzer`** | Declared in `pyproject.toml` | Band invariant in §12.1 — must stay aligned with `arango-cypher-py` |
@@ -4908,6 +5102,16 @@ a literal is flagged.
   `contextual-data-fabric` (M5 FR-24), behind its own `CDF_NL_VALUES`
   operator setting, off by default.
 
+**Vector search (§6.9.4) will add a second destination: an embedding
+provider.** It is not built yet (WP-EXT-EMBED, WP-EXT-PRIVACY). When it is:
+* the service sends the provider the search text of an `fn:nearText` pattern,
+  and nothing else;
+* it is off by default and enabled per deployment by an operator setting of
+  its own, separate from the NL one. Until it is enabled, `fn:nearText` is
+  refused;
+* the search text and its embedding stay out of logs and metrics, as query
+  bodies do (§17.3).
+
 Operator obligations when enabling NL:
 * Choose a provider whose data-handling policy matches the operator's
   jurisdiction (provider names + URLs to their DPAs ship in
@@ -4983,6 +5187,7 @@ Terms are alphabetised; reference the section where each first appears.
 | **`fingerprint_physical_shape`** | Cheap structural fingerprint (collections + index digests) — invalidates the mapping cache when topology changes |
 | **`fingerprint_physical_counts`** | Shape fingerprint extended with per-collection `count()` — distinguishes "same schema, different volume" from "schema unchanged" |
 | **GDPR Art. 17** | EU [General Data Protection Regulation Article 17](https://gdpr-info.eu/art-17-gdpr/) — the "right to erasure" / "right to be forgotten". §17.5 documents how operators satisfy it: delete tenant DB → cascading L2-cache + log purge. |
+| **GeoSPARQL** | The OGC standard for geospatial data in SPARQL. Its filter functions (`geof:`) are how a query here asks about distance and containment (§6.9.2). |
 | **Helm chart** | Package format for Kubernetes deployments. v1.0 ships `ops/helm/arango-sparql-py/` as the source-of-truth for production deployments (§15.1); raw `ops/k8s/*.yaml` manifests are generated from it. |
 | **HIPAA Security Rule §164.312** | US healthcare-data security regulation. v1.0 ships a compliance-mapping document (§17.6) tying our concrete commitments to its implementation specifications. |
 | **Hybrid schema** | An ArangoDB schema that uses two or more of the physical models (`COLLECTION` / `LABEL` / `RPT` / `DOCUMENT`) at the same time. *Not* a fifth model — just the case where the bundle's `physicalMapping.entities[*].style` values are mixed. |
@@ -4992,6 +5197,7 @@ Terms are alphabetised; reference the section where each first appears.
 | **Lighthouse CI** | [Google's automated web-performance testing tool](https://github.com/GoogleChrome/lighthouse-ci). Drives §10.11 UI performance budget enforcement. |
 | **LPG** | Labeled Property Graph — physical model where one shared collection holds multiple OWL classes, discriminated by a `typeField`. OWL annotation: `phys:mappingStyle "LABEL"`. |
 | **LRU** | Least-Recently-Used cache eviction policy. Used by the L1 in-process schema cache (§15.5) and by the session table when `MAX_SESSIONS` overflows (§8.1). |
+| **magic property** | A predicate that runs a search instead of matching stored triples, such as `fn:matchesText` (§6.9.4). Registered by a caller, never built into the library. |
 | **`MappingBundle`** | The wire-format dict returned by both the heuristic detector and the analyzer: `{conceptualSchema, physicalMapping, metadata, owl_turtle?}`. The `arango_sparql.translate.resolver.SchemaResolver` consumes the `physicalMapping` half. |
 | **`mapping_from_wire_dict`** | Spelling normaliser (snake_case ↔ camelCase) shared with the sister project. Single entry-point for parsing analyzer output and OWL-derived mappings. |
 | **Microsoft Fabric IQ** | Microsoft's enterprise data-fabric ontology platform; targets RDF/XML as its OWL serialisation. The Microsoft Ontology Playground is a Microsoft-maintained reference / learning app for Fabric IQ ontologies. |
@@ -5026,6 +5232,7 @@ Terms are alphabetised; reference the section where each first appears.
 | **TCK** | Test Compatibility Kit — the openCypher equivalent of DAWG, used by the sister project `arango-cypher-py` |
 | **TopBraid Composer** | Commercial OWL editor by TopQuadrant — listed as the parity target for AOE's *own* built-in ontology editor (not as an `arango-sparql-py` direct target). Treated as a best-effort SPARQL client at v1.0; promoted to verified at v1.1. |
 | **WCAG 2.1 AA** | [W3C Web Content Accessibility Guidelines](https://www.w3.org/TR/WCAG21/) version 2.1, conformance level AA. The v1.0 UI accessibility commitment (§10.10). |
+| **WKT** | Well-Known Text, the OGC notation for a geometry (`POINT(13.4 52.5)`). How a constant geometry is written in a query (§6.9.3). |
 | **YASGUI** | Browser-based SPARQL query editor; embeddable JS widget. Verified-compatible at v1.0 (CORS-tuned). |
 
 ---
@@ -5527,6 +5734,82 @@ place to record the retirement rather than describe an unbuilt harness.
   waived per ADR-0003; §13.4 body replaced with a short historical note
   pointing at this ADR and at §13.5 (W3C DAWG coverage) as the sole
   correctness gate.
+
+### B.4 ADR-0004 — Search extensions: standard GeoSPARQL, and registered predicates for text and vector
+
+- **Status:** Accepted — **Date:** 2026-12-25 — **Owner:** arango-sparql-py
+- **Specifies:** §6.9
+- **Follows:** contextual-data-fabric (CDF) ADR-0013, *Text, vector and
+  geospatial search predicates*, accepted 2026-10-30
+
+#### Context
+
+ArangoDB has full-text, geospatial and vector indexes, and SPARQL 1.1 has no
+way to ask for them. CDF decided how its conceptual SPARQL names these
+searches, and which repository owns which part: GeoSPARQL and a hook for
+registered predicates belong here, the keys that describe a geometry or an
+embedding belong in `arango-schema-analyzer`, and the `cdf:` predicates belong
+in CDF. The hook shipped first (issue #102). What was left to decide is what
+this project's own users write, in the workbench, over `/sparql` and through
+the NL pipeline, and what the answers mean.
+
+#### Decision
+
+1. **Geo is OGC GeoSPARQL**, as filter functions. No geo names of our own.
+2. **Text and vector are predicates under `urn:arango-sparql:fn#`**, matching
+   the project's existing `urn:arango-sparql:` IRIs, with the shapes and local
+   names of CDF's `cdf:matchesText` and `cdf:nearText`. The library reserves
+   the namespace but registers nothing in it; the service does.
+3. **Vector search takes the text of the question only** in version 1, not a
+   raw vector.
+4. **A geo filter with no index behind it runs, with an advisory.** The answer
+   is still right, only slower. CDF refuses this case, since an unindexed scan
+   across a federation is its concern (its CC-11).
+5. **ArangoDB's treatment of a polygon's boundary is accepted** and documented,
+   rather than corrected at the cost of the index.
+6. **The service's embedding provider is off by default** and enabled per
+   deployment, because a question's text then leaves the service (§17.4).
+7. **Where ArangoDB's function means something else than the standard's, the
+   difference is closed or refused**, never passed on. Measured on ArangoDB
+   3.12.12, this covers distance to anything but a point, the direction of a
+   polygon's ring, and a missing geometry (§6.9.2, §6.9.3). Decision 5 and the
+   geodesic edges are the two accepted exceptions.
+
+#### Considered alternatives
+
+- **Functions named after AQL's** (`fn:geoDistance`), as `arango-cypher-py`
+  offers. *Rejected:* a standard exists, other tools already write it, and
+  `pyoxigraph` evaluates part of it, which gives the tests a ground truth.
+- **Text and vector as `FILTER` functions.** *Rejected:* an index search
+  replaces the entity's loop and binds a score. A function that returns a
+  boolean can do neither.
+- **`SERVICE` with a search IRI,** as Stardog offers. *Rejected:* `SERVICE` is
+  out of scope (§2), and refusing it is part of the threat model (§8.6, T9).
+- **Adopting CDF's `cdf:` names.** *Rejected:* that namespace names the
+  fabric's concepts, and this project does not know them.
+- **Passing AQL's geo functions through unchanged.** *Rejected:* decision 7.
+
+#### Consequences
+
+- **Positive:** geo queries are portable, and a query moves between CDF and this
+  service by changing one prefix.
+- **Positive:** a misspelt or unsupported name is refused instead of running as
+  a query over stored attributes.
+- **Negative:** version 1 is narrower than ArangoDB. Distance to a polygon,
+  spatial joins, and searching by an entity's own vector are refused.
+- **Negative:** three repositories have to move in order. This project reads the
+  new CSI keys before the analyzer writes them.
+- **Neutral:** near a polygon's boundary, answers can differ from another
+  GeoSPARQL engine's.
+
+#### Implementation notes & references
+
+- The plan, its measurements (F1–F17) and work packages:
+  [`search_extensions_plan.md`](search_extensions_plan.md).
+- Shipped so far: `translate/predicates.py` (the hook and the text handler) and
+  `translate/extension_iris.py` (the reserved names).
+- OGC GeoSPARQL 1.0 and 1.1; RFC 7946 (GeoJSON); SPARQL 1.1 §17.2 and §17.6
+  (errors in filters; extension functions).
 
 ---
 
