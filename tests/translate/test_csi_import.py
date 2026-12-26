@@ -10,6 +10,8 @@ from __future__ import annotations
 import pytest
 from rdflib import URIRef
 
+from arango_sparql.api import translate
+from arango_sparql.errors import SchemaResolutionError
 from arango_sparql.translate.csi import CSI_SOURCE_KIND, mapping_bundle_from_csi
 from arango_sparql.translate.mapping import MappingBundle, MappingError
 from arango_sparql.translate.resolver import (
@@ -127,6 +129,67 @@ def test_relationship_without_conceptual_entry_omits_endpoints():
     assert "fromEntity" not in rel
     assert "toEntity" not in rel
     assert rel["edgeCollectionName"] == "placed_by"
+
+
+# --- a relationship the physical mapping does not map (#321) ------------------
+
+_C = "PREFIX c: <urn:arango-sparql:concept#> "
+
+
+def _unmapped_csi(**order: object) -> dict:
+    csi = _forward_csi()
+    csi["arangoPhysicalMapping"]["relationships"] = {}
+    csi["conceptualModel"]["entities"][1].update(order)
+    return csi
+
+
+def _aql(csi: dict, query: str):
+    return translate(_C + query, resolver=SchemaResolver.from_mapping_bundle(mapping_bundle_from_csi(csi)))
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        # Read from a collection named Document, which need not exist (ERR 1203).
+        "SELECT ?u WHERE { ?o c:placed_by ?u }",
+        # Read an attribute no document holds: a silent empty answer.
+        "SELECT ?u WHERE { ?o a c:Order ; c:placed_by ?u }",
+        "SELECT ?n WHERE { ?o a c:Order ; c:placed_by ?u . ?u a c:User ; c:name ?n }",
+        "SELECT ?o WHERE { ?o c:placed_by <urn:x:u1> }",
+        "SELECT ?u WHERE { <urn:x:o1> c:placed_by ?u }",
+        "SELECT ?o ?u WHERE { ?o a c:Order OPTIONAL { ?o c:placed_by ?u } }",
+        "SELECT ?o WHERE { ?u a c:User ; ^c:placed_by ?o }",
+        "SELECT ?u WHERE { ?o a c:Order ; c:placed_by+ ?u }",
+        "SELECT ?u WHERE { ?o a c:Order ; c:placed_by* ?u }",
+        "SELECT ?n WHERE { ?o a c:Order ; c:placed_by/c:name ?n }",
+        "SELECT ?o WHERE { ?o a c:Order FILTER NOT EXISTS { ?o c:placed_by ?u } }",
+        "SELECT ?o WHERE { ?o a c:Order MINUS { ?o c:placed_by ?u } }",
+        "SELECT ?u WHERE { { ?o c:placed_by ?u } UNION { ?u a c:User } }",
+        "ASK { ?o c:placed_by ?u }",
+    ],
+)
+def test_a_relationship_with_no_physical_mapping_is_refused_by_name(query: str) -> None:
+    with pytest.raises(SchemaResolutionError, match="relationship 'placed_by'.* names no edge collection"):
+        _aql(_unmapped_csi(), query)
+
+
+def test_the_same_relationship_translates_once_it_is_mapped() -> None:
+    result = _aql(_forward_csi(), "SELECT ?u WHERE { ?o a c:Order ; c:placed_by ?u }")
+    assert "placed_by" in result.bind_vars.values()
+
+
+def test_a_name_an_entity_declares_as_a_property_stays_that_property() -> None:
+    conceptual = _unmapped_csi(properties=[{"name": "placed_by"}])
+    physical = _unmapped_csi()
+    physical["arangoPhysicalMapping"]["entities"]["Order"]["properties"] = {"placed_by": {"field": "user_id"}}
+    query = "SELECT ?u WHERE { ?o a c:Order ; c:placed_by ?u }"
+    assert ".placed_by" in _aql(conceptual, query).aql
+    assert ".user_id" in _aql(physical, query).aql
+
+
+def test_a_variable_predicate_still_reads_what_the_documents_hold() -> None:
+    assert _aql(_unmapped_csi(), "SELECT ?p ?v WHERE { ?o a c:Order ; ?p ?v }").aql
+    assert _aql(_unmapped_csi(), "SELECT ?v WHERE { ?o a c:Order ; !c:placed_by ?v }").aql
 
 
 @pytest.mark.parametrize("bad_version", ["2", "1.3", 1, 1.1, 1.2, None, ""])

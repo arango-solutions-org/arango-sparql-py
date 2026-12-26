@@ -1467,6 +1467,22 @@ class SchemaResolver(AdvisoryLog):
             )
         return tuple(t for t in self.detected_triples_tables if t not in served)
 
+    def no_edge_collection_message(self, prop: ResolvedProperty, *, where: str = "") -> str:
+        """The refusal for a relationship with no edge collection to walk. One
+        named by a mapping, not an ontology, is named as the mapping names it:
+        its author, or a model repairing its query, has no annotation to add."""
+        if is_synthetic_iri(prop.iri):
+            return (
+                f"relationship {local_name(prop.iri)!r}{where} is declared in the schema mapping, "
+                f"but its physical mapping names no edge collection, so there are no "
+                f"edges to read for it; do not use {prop.iri!r} in the query"
+            )
+        return (
+            f"object property {prop.iri!r}{where} has no phys:edgeCollectionName "
+            f"annotation; the OWL ontology must declare which ArangoDB "
+            f"edge collection backs this relationship (PRD §6.2)"
+        )
+
     def _undeclared_class_message(self, key: str) -> str:
         """The refusal for a class IRI the ontology does not declare; when the
         database holds triples no declared class reads, say what to supply."""
@@ -1859,5 +1875,20 @@ def _synthesize_graph_from_bundle(bundle: MappingBundle) -> Graph:
             if value is None:
                 continue
             g.add((iri, _SYNTHETIC_PHYS_NS[phys_local], Literal(str(value))))
+
+    # A relationship only the conceptual schema declares has nothing stored
+    # behind it. Undeclared here, its predicate read as an attribute of that
+    # name, from ``Document`` when the subject had no class: ERR 1203, or a
+    # silent empty answer (#321). As an object property with no edge
+    # collection it is refused where it is read. A name an entity also
+    # declares as a property stays that property.
+    for rtype, ends in endpoints.items():
+        iri = _synthetic_iri(rtype)
+        if rtype in bundle.relationships() or (iri, RDF.type, OWL.DatatypeProperty) in g:
+            continue
+        g.add((iri, RDF.type, OWL.ObjectProperty))
+        for axiom, end in zip((RDFS.domain, RDFS.range), ends, strict=True):
+            if isinstance(end, str) and end:
+                g.add((iri, axiom, _synthetic_iri(end)))
 
     return g
