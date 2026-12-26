@@ -1798,14 +1798,20 @@ A constant is a `geo:wktLiteral`. It becomes a GeoJSON bind value when the
 query is translated, so a bad one is refused before anything runs. Every
 refusal is `E_GEO` and names the offending text. Status: WP-EXT-GEO-WKT.
 
+`arango-query-core` holds these rules (`geometry_from_wkt`), because
+`arango-cypher-py` needs the same ones for its `arango.geo_*` functions. The
+translator turns its `GeometryError` into `E_GEO`.
+
 | Input | Rule |
 | --- | --- |
 | Geometry types | `POINT`, `LINESTRING`, `POLYGON` and their `MULTI` forms. `GEOMETRYCOLLECTION`, `EMPTY`, and Z or M coordinates are refused |
 | Coordinates | Longitude, then latitude, in degrees (CRS84). A longitude beyond ±180 or a latitude beyond ±90 is refused; ArangoDB would accept a latitude of 91 |
 | A CRS prefix | `<http://www.opengis.net/def/crs/OGC/1.3/CRS84>` is accepted and means the default. Any other is refused: EPSG:4326 puts latitude first, so ignoring it would search the wrong place |
-| Ring direction | Either direction means the same polygon, as WKT defines no direction. The translator MUST write outer rings counter-clockwise and holes clockwise: ArangoDB reads a clockwise ring as *everything outside it* |
-| Rings | A ring that is not closed, has fewer than four positions or crosses itself is refused. ArangoDB would answer null for every document, and the query would come back empty |
-| The antimeridian | An edge whose ends are more than 180° of longitude apart is refused: planar WKT and a sphere disagree about which way round it goes. The message says to cut the polygon at the antimeridian into a `MULTIPOLYGON` (as RFC 7946 §3.1.9 does) |
+| Ring direction | Either direction means the same polygon, as WKT defines no direction. The translator MUST write outer rings counter-clockwise and holes clockwise: ArangoDB reads a clockwise ring as *everything outside it*. The direction MUST be judged on the sphere, since a thin ring with long edges can run the other way round on a flat map |
+| Rings | A ring that is not closed, has fewer than four positions, or crosses or touches itself is refused. ArangoDB would answer null for every document, and the query would come back empty |
+| Several rings | A hole MUST lie inside its outer ring and in no other hole, and the polygons of a `MULTIPOLYGON` MUST NOT overlap, though one may lie in another's hole. Two rings may share a position but not an edge. For a polygon inside another, or a hole inside a hole, ArangoDB would answer *wrongly*, not null |
+| The antimeridian | An edge whose ends are 180° of longitude or more apart is refused: planar WKT and a sphere disagree about which way round it goes. So is an edge from one pole to the other. The message says to cut the shape at the antimeridian into its `MULTI` form (as RFC 7946 §3.1.9 does) or, if it is really that wide, to add positions along the edge |
+| Size | At most 5,000 positions. Checking costs more than linear time, and a query may come from anyone |
 
 A geometry in the **results** is a `geo:geoJSONLiteral` (GeoSPARQL 1.1), not an
 untyped object. CSV carries its text alone, as it does for every datatype
