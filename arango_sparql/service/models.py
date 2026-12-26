@@ -482,7 +482,8 @@ class SchemaPropertiesResponse(BaseModel):
     """Response body for ``GET /schema/properties`` (PRD §6.4 row 2).
 
     ``properties`` is keyed by attribute name; each value is
-    ``{field, type, sample, required}`` per the inferred shape.
+    ``{field, type, sample, required}`` per the inferred shape;
+    ``sample``, a stored value, is absent under a control plane (PRD §8.7).
     ``collection`` is echoed so a multi-call UI can correlate the
     response to the originating request when calls fan out.
     """

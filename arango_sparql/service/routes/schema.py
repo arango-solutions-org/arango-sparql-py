@@ -850,7 +850,11 @@ def schema_properties(
 ) -> SchemaPropertiesResponse:
     """Per-collection inferred property catalog. Samples up to
     *sample_size* documents (capped at 1000) and returns
-    ``{<attr>: {field, type, required}}``.
+    ``{<attr>: {field, type, required, sample}}``.
+
+    ``sample`` is a stored value from whatever document comes first, read with
+    no tenant filter, so it is left out under a control plane, where every user
+    reads with the deployment's credential (PRD §8.7, #299).
     """
 
     if not collection or not isinstance(collection, str):
@@ -864,7 +868,7 @@ def schema_properties(
     capped = max(1, min(sample_size, _PROPERTIES_SAMPLE_HARD_CAP))
 
     t0 = time.perf_counter()
-    properties = _sample_properties(session.db, collection, capped)
+    properties = _sample_properties(session.db, collection, capped, include_values=not control_plane.mode())
     log_endpoint_timing(
         "/schema/properties",
         round((time.perf_counter() - t0) * 1000, 1),
@@ -879,9 +883,12 @@ def schema_properties(
     )
 
 
-def _sample_properties(db: Any, collection_name: str, sample_size: int) -> dict[str, dict[str, Any]]:
+def _sample_properties(
+    db: Any, collection_name: str, sample_size: int, *, include_values: bool = True
+) -> dict[str, dict[str, Any]]:
     """Sample documents from *collection_name* and infer property
-    name + dominant type + required-flag.
+    name + dominant type + required-flag, with one stored value per
+    property (``sample``) unless *include_values* is false.
 
     Mirrors the sister project's helper. Underscore-prefixed
     fields (``_key``, ``_id``, ``_rev``, ``_from``, ``_to``) are
@@ -926,8 +933,9 @@ def _sample_properties(db: Any, collection_name: str, sample_size: int) -> dict[
             "field": name,
             "type": dominant,
             "required": presence.get(name, 0) == total,
-            "sample": samples.get(name),
         }
+        if include_values:
+            out[name]["sample"] = samples.get(name)
     return out
 
 
