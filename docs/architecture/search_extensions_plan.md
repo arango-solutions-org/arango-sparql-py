@@ -158,7 +158,7 @@ Each row is one small pull request that ships with its spec text and tests.
 
 | WP | Change | Done when |
 | --- | --- | --- |
-| **WP-EXT-CATALOG** ✅ | `arango_query_core.search_catalog`, needing a release after 0.3.2: which `Class.property` supports text, geo or vector, through which index, and the reading of views, analyzers and index details from the database. Here: `schema/search_catalog.py`, the analysis records what it reads, the live fingerprint notices a changed view, and `text_match_handler` takes several views per collection | What it records is what a search on the server finds, for each way a view can index a field; an analysed field service database answers the text questions from the catalog. Its users are WP-EXT-SERVICE, WP-ED-VOCAB and WP-EXT-NL-PROMPT |
+| **WP-EXT-CATALOG** ✅ | `arango_query_core.search_catalog`, released in 0.3.3: which `Class.property` supports text, geo or vector, through which index, and the reading of views, analyzers and index details from the database. Here: `schema/search_catalog.py`, the analysis records what it reads, the live fingerprint notices a changed view, and `text_match_handler` takes several views per collection | What it records is what a search on the server finds, for each way a view can index a field; an analysed field service database answers the text questions from the catalog. Its users are WP-EXT-SERVICE, WP-ED-VOCAB and WP-EXT-NL-PROMPT |
 | **WP-EXT-SERVICE** | Register handlers in **both** resolver paths: `service/mapping.py` (RPC) and `routes/protocol.py` (`/sparql`); add `sd:extensionFunction` and `sd:propertyFeature` to the Service Description | The same query gives the same AQL on `/translate`, `/execute` and `/sparql` |
 | **WP-EXT-CLI** | CLI takes a search-index config file | Text query translates offline |
 | **WP-EXT-TEXT-PLUS** | *Optional:* `fn:matchesPhrase`, `fn:matchesAny` | Live tests with stemming |
@@ -272,9 +272,9 @@ Per *fix upstream, don't fork*, detection belongs to the analyzer.
 | --- | --- | --- |
 | `arango-schema-analyzer` | `geometry` and `embedding` keys on a property mapping, detected from indexes; `geoJson` on each geo index entry (F25), and in the shape fingerprint, which today misses an index replaced by one with another flag | Issue #45, **open**; `arango_query_core.search_catalog` fills in the flag, and a vector index's metric and dimension, until then |
 | `arango-schema-analyzer` | ArangoSearch views: view, analyzer, indexed fields; views in the shape fingerprint | **Not covered by #45**. `arango_query_core.search_catalog` reads them for both services, whose heuristic paths do not run the analyzer. An issue is needed only for other users of the analyzer |
-| `arango-query-core` | `search_catalog`: the catalog and its reading of the database | Built; release needed, then the floor here |
+| `arango-query-core` | `search_catalog`: the catalog and its reading of the database | Shipped in 0.3.3 (2026-12-27, arango-query-core #53), the floor here |
 | `arango-query-core` | `HostExtensions` for the prompt | Shipped, in 0.3.1 |
-| `arango-query-core` | `geometry`: checked WKT and GeoJSON constants | Shipped in 0.3.2 (2026-12-26, arango-query-core #48), the floor here |
+| `arango-query-core` | `geometry`: checked WKT and GeoJSON constants | Shipped in 0.3.2 (2026-12-26, arango-query-core #48) |
 | CDF | Adopt vocabulary v2; register `cdf:nearText` | After our release; CDF's vector work also waits on its ADR-0012 |
 
 CSI property mappings are strict: our reader refuses unknown keys. So **our reader

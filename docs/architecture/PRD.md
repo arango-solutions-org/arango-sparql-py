@@ -3784,9 +3784,9 @@ Not a dependency in either direction. Both depend on the shared
   workbench so a developer fluent in one is immediately productive
   in the other.
 - **Shared core** (`arango-query-core`, on PyPI, a core dependency here): the NL
-  engine, its postconditions and few-shot retrieval, the conceptual mapping model
-  and the WKT rules of §6.9.3 live there. The translator imports those rules when
-  it loads. Translating MUST need no extra; `[nl]` adds only what the NL engine
+  engine, its postconditions and few-shot retrieval, the conceptual mapping model,
+  the WKT rules of §6.9.3 and the search catalog of §6.9.5 live there. The
+  translator imports the WKT rules when it loads. Translating MUST need no extra; `[nl]` adds only what the NL engine
   needs. The resolver, the schema cache, the fingerprint policy and the analyzer
   integration are still separate in each project; moving them is a v1.x
   carve-out, not a v1.0 deliverable.
