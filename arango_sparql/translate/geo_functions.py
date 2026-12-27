@@ -44,6 +44,7 @@ from rdflib import RDF, Literal, URIRef, Variable
 from rdflib.plugins.sparql.parserutils import CompValue
 
 from ..errors import SchemaResolutionError, UnsupportedSparqlError
+from ..geometry_terms import JSON_DATATYPES, WKT_LITERAL
 from .paths import path_iris
 from .stored_geometry import GEO_ERROR, StoredPoint
 
@@ -52,7 +53,6 @@ if TYPE_CHECKING:
     from .visitor import AlgebraVisitor
 
 GEOSPARQL_FUNCTION_NAMESPACE = "http://www.opengis.net/def/function/geosparql/"
-WKT_LITERAL = "http://www.opengis.net/ont/geosparql#wktLiteral"
 METRE = "http://www.opengis.net/def/uom/OGC/1.0/metre"
 
 #: Positions allowed in all the geometry constants of one query. Checking them
@@ -116,6 +116,29 @@ def check_geo_functions(algebra: Any, resolver: SchemaResolver) -> None:
     origins = _origins(algebra)
     for node in calls:
         _check_stored(node, resolver, triples, origins)
+
+
+def check_geojson_constants(algebra: Any, resolver: SchemaResolver) -> None:
+    """Refuse (``E_GEO``) a JSON constant compared with stored data, such as a
+    geometry pasted back from a result. The store holds an object and the
+    constant is text, so it would match nothing and not say why. One in
+    ``VALUES`` is judged where it is joined (:mod:`.term_joins`)."""
+    if resolver.triple_store_class() is not None:
+        return  # a triples table holds a geometry as text
+    compared = [end for s, _, o in _triples(algebra) for end in (s, o)]
+    for node in _nodes(algebra):
+        if node.name == "RelationalExpression":
+            others = node.other if isinstance(node.other, (list, tuple)) else [node.other]
+            compared += [node.expr, *others]
+        elif node.name == "Builtin_sameTerm":
+            compared += [node.arg1, node.arg2]
+    for term in compared:
+        if isinstance(term, Literal) and str(term.datatype) in JSON_DATATYPES:
+            raise UnsupportedSparqlError(
+                f"the constant {term.n3()} cannot be compared with a stored geometry; test where it "
+                "is with a geof: function, or name the resource it belongs to",
+                code=GEO_ERROR,
+            )
 
 
 def _triples(algebra: Any) -> Iterator[tuple[Any, Any, Any]]:
@@ -549,6 +572,7 @@ __all__ = [
     "GEO_ERROR",
     "GeoScope",
     "check_geo_functions",
+    "check_geojson_constants",
     "filter_conditions",
     "is_geo_function",
     "order_key",
