@@ -20,7 +20,10 @@ forward producer in r2g (``src/r2g/csi.py``).
 Versions: ``"1"``, ``"1.1"`` and ``"1.2"``. 1.1 adds ``path`` to a property
 mapping (a value inside a nested object, issue #72); 1.2 adds ``multiValued``
 (the attribute holds a list, one value per element; CDF #220). A producer
-writes each only for a document that uses it. Property mappings are strict in
+writes each only for a document that uses it. ``geometry`` (how a stored
+geometry is encoded, arango-schema-analyzer #45) is read in every version: the
+reader takes it before any producer writes it, and #45 has not said which
+version will carry it. Property mappings are strict in
 every version: a key this reader does not know is refused, since it could
 change where or how a value is read.
 """
@@ -60,7 +63,8 @@ _MULTI_VALUED_VERSIONS = ("1.2",)
 # write today (arango-schema-analyzer: indexed, unique; arango-cypher-py's
 # acquisition: type, role, required, sentinelValues, numericLike,
 # sampleValues), and ``multiValued``, which changes how a value is read (one
-# per list element) and so is checked against the version. A key starting with
+# per list element) and so is checked against the version. ``geometry`` changes
+# it too, and its content is checked by ``mapping.property_geometry``. A key starting with
 # ``x-`` is an explicitly ignorable extra.
 _PROPERTY_LOCATION_KEYS = ("field", "path")
 _PROPERTY_DESCRIPTIVE_KEYS = (
@@ -73,6 +77,7 @@ _PROPERTY_DESCRIPTIVE_KEYS = (
     "numericLike",
     "sampleValues",
     "multiValued",
+    "geometry",
 )
 _PROPERTY_EXTENSION_PREFIX = "x-"
 

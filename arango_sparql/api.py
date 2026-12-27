@@ -133,7 +133,7 @@ def translate(
         Generated AQL plus bind variables and any non-fatal warnings.
     """
     parsed = parse_sparql(sparql, values, bindings)
-    check_extension_iris(parsed.algebra, resolver.predicates)
+    check_extension_iris(parsed.algebra, resolver)
     # A join on terms its AQL would compare by value alone is answered with
     # the constants it needs boxed, or refused (#233).
     term_plan = check_term_joins(parsed.algebra, resolver.ontology)

@@ -242,6 +242,8 @@ def text_match_handler(indexes: Mapping[str, TextIndex]) -> PredicateHandler:
             raise call.refuse(f"collection {call.collection!r} has no text index")
         if call.searched is None:
             raise call.refuse(f"{prop_iri.n3()} is not a mapped datatype property of {call.class_iri}")
+        if call.searched.is_field_pair:
+            raise call.refuse(f"{prop_iri.n3()} is a point stored in two fields, not text")
         path = call.searched.field_path
         if ".".join(path) not in index.fields:
             raise call.refuse(f"view {index.view!r} does not index {call.collection}.{'.'.join(path)}")

@@ -31,6 +31,7 @@ from rdflib import Literal, URIRef, Variable
 
 from ..errors import AqlEmitError, UnsupportedSparqlError
 from .builder import attribute_ref, subject_ref, triple_object_is_iri, triple_object_ref
+from .stored_geometry import scanned_value
 
 if TYPE_CHECKING:
     from .builder import AqlQueryBuilder
@@ -68,8 +69,8 @@ def refuse_nested_attribute_scan(visitor: AlgebraVisitor, what: str) -> None:
     if nested:
         shown = ", ".join(nested[:3]) + (", …" if len(nested) > 3 else "")
         raise UnsupportedSparqlError(
-            f"{what} is not yet supported when a property is stored inside a nested object "
-            f"({shown}): it lists a document's top-level attributes and would leave those "
+            f"{what} is not yet supported when a property is stored inside a nested object or in "
+            f"two fields ({shown}): it lists a document's top-level attributes and would leave those "
             f"values out (issue #72)"
         )
 
@@ -290,7 +291,7 @@ def _emit_attributes_branch(
     # membership tests (mirrors Case 2 exactly). Without it, only the
     # attributes declared multi-valued do, decided per key at run time
     # (:func:`_list_test`, CDF #220).
-    value_expr = f"{subject_alias}[{key_alias}]"
+    value_expr = scanned_value(visitor, visitor.builder, subject_alias, key_alias)
     if isinstance(obj, Variable):
         o_name = str(obj)
         existing = visitor.state.var_to_expr.get(o_name)
@@ -419,7 +420,7 @@ def attribute_triple_loop(
     else:
         predicate_expr = key_alias
 
-    value_expr = f"{subject_alias}[{key_alias}]"
+    value_expr = scanned_value(visitor, builder, subject_alias, key_alias)
     lists = _list_test(visitor, builder, key_alias)
     if visitor.resolver.fan_out_list_values or lists is not None:
         value_alias = builder.fresh_alias(prefix="lv")

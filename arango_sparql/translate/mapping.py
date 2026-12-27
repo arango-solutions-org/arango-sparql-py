@@ -154,6 +154,110 @@ def property_field_path(prop_name: str, prop_spec: object) -> tuple[str, ...] | 
     return tuple(raw_path)
 
 
+#: How a property mapping's ``geometry`` may say the value is stored.
+GEOMETRY_ENCODINGS = ("geojson", "latLonPair", "lonLatArray", "wkt")
+_GEOMETRY_MODELS = ("geography", "planar")
+_GEOMETRY_KEYS = ("encoding", "fields", "model", "srid")
+
+#: The spatial reference of longitudes and latitudes in degrees (WGS 84).
+WGS84_SRID = 4326
+
+
+@dataclass(frozen=True)
+class GeometryMapping:
+    """A property mapping's ``geometry``: how a stored geometry is encoded
+    (PRD §6.9.5, arango-schema-analyzer #45)."""
+
+    encoding: str = "geojson"
+    fields: tuple[tuple[str, ...], ...] = ()
+    """``latLonPair`` only: where the latitude and the longitude are stored,
+    in that order, one name per level."""
+    model: str = "geography"
+    srid: int = WGS84_SRID
+
+    @property
+    def unanswerable(self) -> str | None:
+        """Why ArangoDB's geo functions cannot read the value, or ``None``."""
+        if self.model == "planar":
+            return "its coordinates are planar, not longitudes and latitudes (model: planar)"
+        if self.srid != WGS84_SRID:
+            return f"its coordinates are in SRID {self.srid}, not longitudes and latitudes ({WGS84_SRID})"
+        if self.encoding == "wkt":
+            return "it is stored as WKT text, which ArangoDB's geo functions do not read"
+        return None
+
+    @property
+    def is_point_of_numbers(self) -> bool:
+        """Whether the value is a longitude and a latitude stored as bare
+        numbers, which a read turns into a GeoJSON point."""
+        return self.encoding == "latLonPair" or (self.encoding == "lonLatArray" and self.unanswerable is None)
+
+
+def property_geometry(prop_name: str, prop_spec: object) -> GeometryMapping | None:
+    """Return the ``geometry`` of one property mapping, or ``None``.
+
+    ``{"encoding": "latLonPair", "fields": ["lat", "lon"]}`` names the
+    latitude's field, then the longitude's. Each is one literal name, as
+    ``field`` is, or a list with one name per level, as ``path`` is.
+    ``model`` and ``srid`` may be left out: longitudes and latitudes on the
+    sphere.
+
+    Raises:
+        MappingError: when the declaration is malformed or contradicts the
+            rest of the property mapping. Ignoring it would read the wrong
+            place, or swap the axes, and answer without a warning.
+    """
+    if not isinstance(prop_spec, dict) or "geometry" not in prop_spec:
+        return None
+    where = f"property {prop_name!r} 'geometry'"
+    raw = prop_spec["geometry"]
+    if not isinstance(raw, dict):
+        raise MappingError(f"{where} must be an object, got {type(raw).__name__!r}")
+    unknown = sorted(str(key) for key in raw if key not in _GEOMETRY_KEYS and not str(key).startswith("x-"))
+    if unknown:
+        raise MappingError(f"{where} has unknown key(s) {unknown}: it may hold {list(_GEOMETRY_KEYS)}")
+    encoding = raw.get("encoding")
+    if encoding not in GEOMETRY_ENCODINGS:
+        raise MappingError(f"{where} has encoding {encoding!r}; expected one of {list(GEOMETRY_ENCODINGS)}")
+    model = raw.get("model", "geography")
+    if model not in _GEOMETRY_MODELS:
+        raise MappingError(f"{where} has model {model!r}; expected one of {list(_GEOMETRY_MODELS)}")
+    srid = raw.get("srid", WGS84_SRID)
+    if not isinstance(srid, int) or isinstance(srid, bool):
+        raise MappingError(f"{where} has srid {srid!r}; expected an integer such as {WGS84_SRID}")
+    if encoding in ("latLonPair", "lonLatArray") and prop_spec.get("multiValued") is True:
+        # A list of numbers could be one position or several values.
+        raise MappingError(f"{where}: encoding {encoding!r} cannot be combined with 'multiValued'")
+    fields = _latitude_longitude_fields(where, prop_name, prop_spec, raw, encoding)
+    return GeometryMapping(encoding=encoding, fields=fields, model=model, srid=srid)
+
+
+def _latitude_longitude_fields(
+    where: str, prop_name: str, prop_spec: dict[str, Any], raw: dict[str, Any], encoding: str
+) -> tuple[tuple[str, ...], ...]:
+    """The two locations of a ``latLonPair``; empty for any other encoding."""
+    if encoding != "latLonPair":
+        if "fields" in raw:
+            raise MappingError(f"{where}: 'fields' belongs to encoding 'latLonPair', not {encoding!r}")
+        return ()
+    if any(prop_spec.get(key) is not None for key in ("field", "path")):
+        raise MappingError(
+            f"{where}: a 'latLonPair' is stored in its two 'fields', so the property takes no "
+            f"'field' or 'path'"
+        )
+    names = raw.get("fields")
+    if not isinstance(names, list) or len(names) != 2:
+        raise MappingError(f"{where}: a 'latLonPair' needs 'fields': the latitude's, then the longitude's")
+    paths = []
+    for name in names:
+        path = property_field_path(prop_name, {"path": name if isinstance(name, list) else [name]})
+        assert path is not None  # a path was given
+        paths.append(path)
+    if paths[0] == paths[1]:
+        raise MappingError(f"{where}: the latitude and the longitude are the same field {names[0]!r}")
+    return tuple(paths)
+
+
 # ---------------------------------------------------------------------------
 # Enumerations
 # ---------------------------------------------------------------------------
@@ -371,6 +475,7 @@ def _normalise_spec(spec: Any, *, label: str, where: str) -> dict[str, Any]:
     if not is_relationship and isinstance(properties, dict):
         for prop_name, prop_spec in properties.items():
             property_field_path(str(prop_name), prop_spec)
+            property_geometry(str(prop_name), prop_spec)
     return out
 
 
@@ -498,6 +603,8 @@ def mapping_to_wire_dict(bundle: MappingBundle) -> dict[str, Any]:
 
 __all__ = [
     "EntityStyle",
+    "GEOMETRY_ENCODINGS",
+    "GeometryMapping",
     "MappingBundle",
     "MappingError",
     "MappingSource",
@@ -508,4 +615,5 @@ __all__ = [
     "mapping_from_wire_dict",
     "mapping_to_wire_dict",
     "property_field_path",
+    "property_geometry",
 ]

@@ -69,7 +69,6 @@ from rdflib import OWL, RDF, Literal, URIRef, Variable
 
 from ..errors import UnsupportedSparqlError
 from .builder import (
-    attribute_path_ref,
     attribute_ref,
     subject_matches,
     subject_matches_value,
@@ -78,6 +77,7 @@ from .builder import (
     triple_object_ref,
 )
 from .resolver import ResolvedClass
+from .stored_geometry import stored_exists, stored_value
 from .tenant_scope import enforce_classes_tenant_scope
 from .union_paths import _spawn_child
 from .variable_predicates import attribute_triple_loop, document_triple_arms, refuse_nested_attribute_scan
@@ -428,8 +428,8 @@ def _document_arm(
         return [("s", subject_ref(doc)), ("p", predicate_value), ("o", value), _graph_field(arm, doc)]
 
     prop = arm.resolver.resolve_property(predicate)
-    path = attribute_path_ref(doc, prop.field_path)
-    builder.filter_raw(builder.attribute_exists(doc, prop.field_path))
+    path = stored_value(doc, prop)
+    builder.filter_raw(stored_exists(builder, doc, prop))
     fan_out = arm.resolver.fans_out(prop)
     value = path
     if fan_out and isinstance(obj, Variable):

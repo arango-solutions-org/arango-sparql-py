@@ -40,20 +40,20 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
 from arango_query_core import GeometryError, geometry_from_wkt
-from rdflib import Literal, URIRef, Variable
+from rdflib import RDF, Literal, URIRef, Variable
 from rdflib.plugins.sparql.parserutils import CompValue
 
-from ..errors import UnsupportedSparqlError
+from ..errors import SchemaResolutionError, UnsupportedSparqlError
+from .paths import path_iris
+from .stored_geometry import GEO_ERROR, StoredPoint
 
 if TYPE_CHECKING:
+    from .resolver import SchemaResolver
     from .visitor import AlgebraVisitor
 
 GEOSPARQL_FUNCTION_NAMESPACE = "http://www.opengis.net/def/function/geosparql/"
 WKT_LITERAL = "http://www.opengis.net/ont/geosparql#wktLiteral"
 METRE = "http://www.opengis.net/def/uom/OGC/1.0/metre"
-
-#: The error code of a GeoSPARQL refusal.
-GEO_ERROR = "E_GEO"
 
 #: Positions allowed in all the geometry constants of one query. Checking them
 #: costs more than linear time, and a query may come from anyone.
@@ -86,9 +86,10 @@ def result_datatype(node: Any) -> str:
 # -- checks, before translation ------------------------------------------------
 
 
-def check_geo_functions(algebra: Any) -> None:
+def check_geo_functions(algebra: Any, resolver: SchemaResolver) -> None:
     """Refuse (``E_GEO``) the first GeoSPARQL call in *algebra* that cannot be
-    answered: an unknown function, wrong arguments, or a bad constant."""
+    answered: an unknown function, wrong arguments, a bad constant, or a
+    geometry stored in a way ArangoDB's geo functions do not read."""
     calls = [node for node in _nodes(algebra) if is_geo_function(node)]
     if not calls:
         return
@@ -111,6 +112,87 @@ def check_geo_functions(algebra: Any) -> None:
         )
     for node in calls:
         _constant(node)
+    triples = list(_triples(algebra))
+    origins = _origins(algebra)
+    for node in calls:
+        _check_stored(node, resolver, triples, origins)
+
+
+def _triples(algebra: Any) -> Iterator[tuple[Any, Any, Any]]:
+    """Every triple pattern in *algebra*."""
+    for node in _nodes(algebra):
+        for row in vars(node).get("triples", node.get("triples")) or ():
+            # One in an EXISTS pattern may still be as parsed: several, flat.
+            for start in range(0, len(row) - 2, 3):
+                yield row[start], row[start + 1], row[start + 2]
+
+
+def _origins(algebra: Any) -> dict[str, set[str]]:
+    """Variable → the variables its value may be, or be computed from: those
+    of its ``BIND``, ``AS`` or aggregate."""
+    direct: dict[str, set[str]] = {}
+    for node in _nodes(algebra):
+        if node.name in ("Extend", "Bind"):
+            target, source = node.var, node.get("expr")
+        elif node.name.startswith("Aggregate_"):
+            target, source = node.res, node.get("vars")
+        else:
+            continue
+        direct.setdefault(str(target), set()).update(_variables(source))
+    return direct
+
+
+def _variables(node: Any) -> Iterator[str]:
+    if isinstance(node, Variable):
+        yield str(node)
+    elif isinstance(node, (list, tuple)):
+        for item in node:
+            yield from _variables(item)
+    elif isinstance(node, CompValue):
+        for item in node.values():
+            yield from _variables(item)
+
+
+def _check_stored(
+    node: Any, resolver: SchemaResolver, triples: list[tuple[Any, Any, Any]], origins: dict[str, set[str]]
+) -> None:
+    """Refuse the call *node* when its geometry is read, directly or through a
+    ``BIND`` or a sub-select, from a property ArangoDB cannot read as one.
+    Without this the call would have no value for any row, and no message."""
+    variable, _ = _arguments(node)
+    reached = {str(variable)}
+    pending = [str(variable)]
+    while pending:
+        new = origins.get(pending.pop(), set()) - reached
+        reached |= new
+        pending.extend(new)
+    for subject, predicate, obj in triples:
+        if not isinstance(obj, Variable) or str(obj) not in reached:
+            continue
+        # A variable predicate can be any property the mapping declares.
+        named = (
+            resolver.unanswerable_geometries() if isinstance(predicate, Variable) else path_iris(predicate)
+        )
+        for iri in named:
+            geometry = resolver.resolve_property(iri).geometry
+            if geometry is not None and geometry.unanswerable is not None:
+                raise _refused(node, f"?{variable} is read from <{iri}>, and {geometry.unanswerable}")
+        if str(obj) != str(variable) and _in_triples_table(resolver, triples, subject):
+            raise _triples_table(node, variable)
+
+
+def _in_triples_table(resolver: SchemaResolver, triples: list[tuple[Any, Any, Any]], subject: Any) -> bool:
+    """Whether the type patterns put *subject* in a triples table (RPT)."""
+    if resolver.triple_store_class() is not None:
+        return True
+    for other, predicate, cls in triples:
+        if other == subject and predicate == RDF.type and isinstance(cls, URIRef):
+            try:
+                if resolver.resolve_class(cls).style == "RPT":
+                    return True
+            except SchemaResolutionError:
+                continue  # the translation reports it
+    return False
 
 
 def _nodes(node: Any) -> Iterator[Any]:
@@ -216,6 +298,9 @@ class _GeoCall:
     """Whether the function is defined for the stored value's type."""
     call: str
     """The bare AQL function call. Never compare it, except a distance (F23)."""
+    attributes: tuple[str, ...]
+    """What a geo index would have to cover: the geometry's attribute, or the
+    latitude's and the longitude's."""
 
     @property
     def value(self) -> str:
@@ -229,6 +314,8 @@ class GeoScope:
 
     placeholders: dict[str, str] = field(default_factory=dict)
     """Bind placeholder of each constant, by its JSON text."""
+    stored: dict[str, StoredPoint] = field(default_factory=dict)
+    """The points this scope read from bare numbers, by their AQL value."""
     variables: dict[str, tuple[str, _GeoCall]] = field(default_factory=dict)
     """Variable a ``BIND`` gave a call's value → its AQL alias and the call."""
     points: set[str] = field(default_factory=set)
@@ -247,19 +334,28 @@ def _emit(visitor: AlgebraVisitor, expr: Any, geometry: str) -> _GeoCall:
     _refuse_triples_table(visitor, expr, variable)
     name = _name(expr)
     constant = _bind(visitor, _constant(expr), "geometry")
+    point = visitor.state.geo.stored.get(geometry)
+    if point is not None and name != "sfContains":  # a point contains nothing
+        return _GeoCall(
+            name, geometry, point.present, _aql(name, constant, point.coordinates), point.attributes
+        )
     if name == DISTANCE:
         guard = f"{geometry}.type == {_bind(visitor, 'Point', 'geo_type')}"
-        call = f"GEO_DISTANCE({constant}, {geometry})"
     elif name == "sfContains":
         guard = f"{geometry}.type IN {_bind(visitor, list(_POLYGONS), 'geo_types')}"
-        call = f"GEO_CONTAINS({geometry}, {constant})"
     else:
-        # An array of two numbers is a point to ArangoDB; nothing says which
-        # of them is the longitude (PRD §6.9.5).
+        # An array of two numbers is a point to ArangoDB. Without a mapping
+        # nothing says which of them is the longitude (PRD §6.9.5).
         guard = f"IS_OBJECT({geometry})"
-        function = "GEO_CONTAINS" if name == "sfWithin" else "GEO_INTERSECTS"
-        call = f"{function}({constant}, {geometry})"
-    return _GeoCall(name, geometry, guard, call)
+    return _GeoCall(name, geometry, guard, _aql(name, constant, geometry), (geometry,))
+
+
+def _aql(name: str, constant: str, geometry: str) -> str:
+    """The AQL function call for ``geof:<name>(geometry, constant)``."""
+    if name == "sfContains":
+        return f"GEO_CONTAINS({geometry}, {constant})"
+    function = {DISTANCE: "GEO_DISTANCE", "sfWithin": "GEO_CONTAINS", "sfIntersects": "GEO_INTERSECTS"}[name]
+    return f"{function}({constant}, {geometry})"
 
 
 def _bind(visitor: AlgebraVisitor, value: Any, hint: str) -> str:
@@ -281,11 +377,15 @@ def _refuse_triples_table(visitor: AlgebraVisitor, expr: Any, variable: Variable
             or (isinstance(subject, Variable) and str(subject) in state.var_to_rpt_class)
             or (isinstance(subject, URIRef) and str(subject) in state.const_subject_rpt_class)
         ):
-            raise _refused(
-                expr,
-                f"?{variable} is read from a triples table (RPT), which holds a geometry as text; "
-                "ArangoDB's geo functions need a GeoJSON object",
-            )
+            raise _triples_table(expr, variable)
+
+
+def _triples_table(node: Any, variable: Variable) -> UnsupportedSparqlError:
+    return _refused(
+        node,
+        f"?{variable} is read from a triples table (RPT), which holds a geometry as text; "
+        "ArangoDB's geo functions need a GeoJSON object",
+    )
 
 
 def record_bind(visitor: AlgebraVisitor, name: str, alias: str, expr: Any) -> None:
@@ -388,23 +488,46 @@ _ATTRIBUTE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)((?:\.(?:[A-Za-z_][A-Za-z0-9_]
 
 
 def _index_usable(visitor: AlgebraVisitor, call: _GeoCall) -> bool:
-    """Whether a geo index may serve the geometry: an attribute of the document
-    the query's first loop scans. That loop stays first in every plan, since
-    the condition moves up to it and ArangoDB only swaps loops with nothing in
-    between."""
-    attribute = _ATTRIBUTE.fullmatch(call.geometry)
-    return attribute is not None and attribute[1] == visitor.builder.outermost_scan()
+    """Whether a geo index may serve the geometry: stored on the document the
+    query's first loop scans. That loop stays first in every plan, since the
+    condition moves up to it and ArangoDB only swaps loops with nothing in
+    between.
+
+    Not when the analysis found an index ArangoDB would use and answer wrongly
+    from (:meth:`.index_records.GeoIndexes.misreads`). An array is safe from
+    it: :attr:`.stored_geometry.StoredPoint.coordinates`.
+    """
+    stored = _stored_at(call)
+    if stored is None or stored[0] != visitor.builder.outermost_scan():
+        return False
+    alias, paths = stored
+    indexes, collection = visitor.resolver.geo_indexes, visitor.state.doc_to_collection.get(alias)
+    if indexes is None or collection is None or call.geometry in visitor.state.geo.stored:
+        return True
+    if indexes.misreads(collection, paths[0]):
+        visitor.resolver.warn_unindexed_geometry(collection, paths, latitude_first=True)
+        return False
+    return True
+
+
+def _stored_at(call: _GeoCall) -> tuple[str, tuple[str, ...]] | None:
+    """The document alias and the attribute paths the geometry is read from;
+    ``None`` for a computed one."""
+    found = [_ATTRIBUTE.fullmatch(attribute) for attribute in call.attributes]
+    paths = [m[2].removeprefix(".").replace("`", "") for m in found if m is not None]
+    if found[0] is None or len(paths) != len(found):
+        return None
+    return found[0][1], tuple(paths)
 
 
 def _warn_unindexed(visitor: AlgebraVisitor, call: _GeoCall) -> None:
-    indexes = visitor.resolver.geo_indexes
-    attribute = _ATTRIBUTE.fullmatch(call.geometry)
-    if indexes is None or attribute is None:
+    indexes, stored = visitor.resolver.geo_indexes, _stored_at(call)
+    if indexes is None or stored is None:
         return
-    collection = visitor.state.doc_to_collection.get(attribute[1])
-    path = attribute[2].removeprefix(".").replace("`", "")
-    if collection is not None and indexes.missing(collection, path):
-        visitor.resolver.warn_unindexed_geometry(collection, path)
+    alias, paths = stored
+    collection = visitor.state.doc_to_collection.get(alias)
+    if collection is not None and indexes.missing(collection, paths):
+        visitor.resolver.warn_unindexed_geometry(collection, paths)
 
 
 def order_key(visitor: AlgebraVisitor, node: Any) -> str | None:

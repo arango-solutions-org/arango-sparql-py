@@ -61,12 +61,12 @@ from rdflib.paths import AlternativePath, InvPath, MulPath, Path, SequencePath
 from ..errors import UnsupportedSparqlError
 from .builder import (
     AqlQueryBuilder,
-    attribute_path_ref,
     attribute_ref,
     indent_aql,
     is_aql_identifier,
 )
 from .resolver import ResolvedClass, ResolvedProperty
+from .stored_geometry import stored_exists, stored_value
 from .tenant_scope import enforce_classes_tenant_scope
 
 if TYPE_CHECKING:
@@ -78,9 +78,9 @@ class CopyRow:
     """A union row that stands for every copy of its IRI (``copy_members``)."""
 
     members: dict[str, list[ResolvedClass]]
-    #: The attribute path read from the row's own document before the probe,
+    #: The attribute read from the row's own document before the probe,
     #: which compares it (one at most), and the triple that read it.
-    compared: list[tuple[str, ...]] = field(default_factory=list)
+    compared: list[ResolvedProperty] = field(default_factory=list)
     compared_by: Any = None
     #: Whether the probe is emitted: a read from the own document now would
     #: not be compared, so every later read is from every copy.
@@ -239,6 +239,11 @@ def read_from_own_copy(
     return not domain or set(domain) <= set(members)
 
 
+def _operand(test: str) -> str:
+    """*test* as an operand of ``==``, which binds tighter than ``&&``."""
+    return f"({test})" if " && " in test else test
+
+
 def drop_repeated_copies(visitor: AlgebraVisitor) -> None:
     """Drop a union row whose IRI an earlier member already holds (#124).
 
@@ -291,10 +296,11 @@ def drop_repeated_copies(visitor: AlgebraVisitor) -> None:
                 probe.filter_raw(scope)
             # Class-tested just above: an unlisted class cannot reach the probe.
             enforce_classes_tenant_scope(visitor, other, by_collection[earlier], builder=probe)
-            for path in fields:
+            for prop in fields:
                 probe.filter_raw(
-                    f"{probe.attribute_exists(other, path)} == {probe.attribute_exists(alias, path)}"
-                    f" && {attribute_path_ref(other, path)} == {attribute_path_ref(alias, path)}"
+                    f"{_operand(stored_exists(probe, other, prop))}"
+                    f" == {_operand(stored_exists(probe, alias, prop))}"
+                    f" && {stored_value(other, prop)} == {stored_value(alias, prop)}"
                 )
             probe.limit(1)
             probe.return_scalar("1")
@@ -355,7 +361,7 @@ def emit_attribute_across_copies(
             # (review of #171: ``name "O"`` on Org/s and ``nick`` on Person/s
             # matched no row; ``:name ?a ; :name ?b`` paired only one copy's
             # names). The others are read from every copy.
-            row.compared.append(prop.field_path)
+            row.compared.append(prop)
             row.compared_by = triple
             return False
     builder = visitor.builder
@@ -392,13 +398,10 @@ def emit_attribute_across_copies(
         arms.append(sub.absorb_child(arm))
     copy = sub.fresh_alias()
     sub.for_union(copy, arms, scans_documents=True)
-    sub.filter_raw(sub.attribute_exists(copy, prop.field_path))
-    sub.return_scalar(attribute_path_ref(copy, prop.field_path))
+    sub.filter_raw(stored_exists(sub, copy, prop))
+    sub.return_scalar(stored_value(copy, prop))
     values = builder.fresh_alias(prefix="vals")
-    own = (
-        f"({builder.attribute_exists(alias, prop.field_path)} ? "
-        f"[{attribute_path_ref(alias, prop.field_path)}] : [])"
-    )
+    own = f"({stored_exists(builder, alias, prop)} ? [{stored_value(alias, prop)}] : [])"
     builder.let(
         values, f"({alias}._uri != null) ? UNIQUE((\n{indent_aql(builder.absorb_child(sub))}\n)) : {own}"
     )
@@ -428,7 +431,7 @@ def emit_attribute_across_copies(
 
         bind = builder.bind(
             _term_to_python(obj),
-            hint=prop.field_path[-1] if is_aql_identifier(prop.field_path[-1]) else None,
+            hint=prop.field_name if is_aql_identifier(prop.field_name) else None,
         )
         builder.filter_raw(f"{bind} IN {elements}")
         return True

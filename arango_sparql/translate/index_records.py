@@ -112,39 +112,57 @@ def analyze_uri_indexes(bundle: MappingBundle | None) -> UriIndexes | None:
 class GeoIndexes:
     """The geo indexes a schema analysis records
     (:attr:`SchemaResolver.geo_indexes`, :func:`analyze_geo_indexes`):
-    ``collections`` are those it describes, ``indexed`` each ``(collection,
-    attribute path)`` with a geo index of its own."""
+    ``collections`` are those it describes.
+
+    ``indexed`` holds ``(collection, attribute paths)`` of each index that can
+    serve a query: one path for GeoJSON and ``[longitude, latitude]`` arrays, a
+    latitude's and a longitude's for a pair. ``latitude_first`` holds
+    ``(collection, attribute path)`` of each one-field index made without
+    ``geoJson: true``, which reads ``[latitude, longitude]`` arrays."""
 
     collections: frozenset[str] = frozenset()
-    indexed: frozenset[tuple[str, str]] = frozenset()
+    indexed: frozenset[tuple[str, tuple[str, ...]]] = frozenset()
+    latitude_first: frozenset[tuple[str, str]] = frozenset()
 
-    def missing(self, collection: str, attribute: str) -> bool:
-        """Whether the analysis knows *collection* and finds no geo index on
-        *attribute*. One it does not describe is not judged."""
-        return collection in self.collections and (collection, attribute) not in self.indexed
+    def missing(self, collection: str, attributes: tuple[str, ...]) -> bool:
+        """Whether the analysis knows *collection* and finds no geo index that
+        serves *attributes*. One it does not describe is not judged."""
+        return collection in self.collections and (collection, attributes) not in self.indexed
+
+    def misreads(self, collection: str, attribute: str) -> bool:
+        """Whether a geo index would answer a test on *attribute* wrongly.
+        ArangoDB uses a ``latitude_first`` index for a GeoJSON attribute too,
+        and it finds none of its documents (F25 in
+        ``docs/architecture/search_extensions_plan.md``)."""
+        return (collection, attribute) in self.latitude_first
 
 
 def analyze_geo_indexes(bundle: MappingBundle | None) -> GeoIndexes | None:
     """The geo indexes *bundle* records, or ``None`` when it records no indexes.
 
-    An index on two fields (a latitude and a longitude) does not serve a
-    GeoJSON object, so only those on one count. One field may also be indexed
-    as an array of two numbers (``geoJson: false``), which the analyzer does
-    not tell apart: that one is not warned about.
+    ``geoJson`` is ArangoDB's name for the flag. The analyzer leaves it out, so
+    the service adds it to its own analysis (``schema.acquire``). An index on
+    one field whose record lacks it, as in a CSI the analyzer wrote, is taken to
+    serve it.
     """
     if bundle is None or not _records_indexes(bundle):
         return None
     collections: set[str] = set()
-    indexed: set[tuple[str, str]] = set()
+    indexed: set[tuple[str, tuple[str, ...]]] = set()
+    latitude_first: set[tuple[str, str]] = set()
     for collection, entity in _entities(bundle):
         collections.add(collection)
         for index in entity.get("indexes") or []:
             if not isinstance(index, dict) or index.get("type") != "geo":
                 continue
             fields = index.get("fields")
-            if isinstance(fields, list) and len(fields) == 1 and isinstance(fields[0], str):
-                indexed.add((collection, fields[0]))
-    return GeoIndexes(frozenset(collections), frozenset(indexed))
+            if not isinstance(fields, list) or not all(isinstance(f, str) for f in fields):
+                continue
+            if len(fields) == 1 and index.get("geoJson") is False:
+                latitude_first.add((collection, fields[0]))
+            elif len(fields) in (1, 2):
+                indexed.add((collection, tuple(fields)))
+    return GeoIndexes(frozenset(collections), frozenset(indexed), frozenset(latitude_first))
 
 
 __all__ = [

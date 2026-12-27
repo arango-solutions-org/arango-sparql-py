@@ -66,6 +66,7 @@ from .optional_subquery import needs_subquery as needs_optional_subquery
 from .paths import emit_path_triple
 from .predicates import LoopEmitter, LoopPlan, PredicateCall, extract_predicate_calls, resolve_call
 from .resolver import ResolvedClass, ResolvedProperty, SchemaResolver, is_synthetic_iri
+from .stored_geometry import read_property, stored_exists, stored_point
 from .subselect import emit_to_multiset
 from .tenant_scope import enforce_classes_tenant_scope
 from .term_boxes import BOX_TAG, TermPlan, unbox
@@ -1140,7 +1141,7 @@ class AlgebraVisitor:
                     [(o_name, prop, prop.edge_collection, subject_alias)], [], None
                 )
             else:
-                value_expr = attribute_path_ref(subject_alias, prop.field_path)
+                value_expr = read_property(self, subject_alias, prop)
                 if self.resolver.fans_out(prop):
                     fan_out_vars.add(o_name)
 
@@ -2347,7 +2348,7 @@ class AlgebraVisitor:
                 # that can hold the attribute (:func:`.copies.read_from_own_copy`):
                 # reading another copy here too would repeat its value.
                 alias = self._attribute_source(alias, prop)
-            attr_path = attribute_path_ref(alias, prop.field_path)
+            attr_path = read_property(self, alias, prop)
             if isinstance(o, Variable):
                 # Predicate-existence filter (SPARQL 1.1 §18.5): a
                 # required BGP triple ``?s :p ?o`` only matches when
@@ -2365,7 +2366,7 @@ class AlgebraVisitor:
                 # unbound when missing" semantics. A nested value (issue
                 # #72) checks the same path the read above uses, level by
                 # level; a non-identifier name travels as a bind variable.
-                self.builder.filter_raw(self.builder.attribute_exists(alias, prop.field_path))
+                self.builder.filter_raw(stored_exists(self.builder, alias, prop))
                 existing = self.state.var_to_expr.get(str(o))
                 fan_out = self.resolver.fans_out(prop)
                 if existing is None:
@@ -2392,7 +2393,7 @@ class AlgebraVisitor:
                         read = self.builder.fresh_alias(prefix="lv")
                         self.builder.for_inline(read, self._fan_out_source(attr_path))
                         self._join_maybe_unbound(str(o), existing, read, f"{read} == {existing}")
-                    elif str(o) not in self.state.rarely_unbound:
+                    elif str(o) not in self.state.rarely_unbound or stored_point(alias, prop) is not None:
                         self._join_maybe_unbound(str(o), existing, read, f"{read} == {existing}")
                     else:
                         # A computed value, null only where it errors: split
@@ -2429,7 +2430,7 @@ class AlgebraVisitor:
                     _term_to_python(o),
                     # The hint only decorates the placeholder name; skip it
                     # for a name that is not an identifier (it used to raise).
-                    hint=prop.field_path[-1] if is_aql_identifier(prop.field_path[-1]) else None,
+                    hint=prop.field_name if is_aql_identifier(prop.field_name) else None,
                 )
                 if self.resolver.fans_out(prop):
                     self.builder.filter_raw(self._value_match_expr(attr_path, bind, fan_out=True))
@@ -3528,7 +3529,7 @@ class AlgebraVisitor:
             # would cost a lookup per collection on every row (LDBC's shared
             # ``id`` names ten), for a layout that rarely needs it.
             return alias
-        return self._every_copy(alias, domain, only_outside=True, missing=prop.field_path)
+        return self._every_copy(alias, domain, only_outside=True, missing=prop)
 
     def _doc_collections(self, alias: str) -> frozenset[str]:
         """The collections the document at *alias* is known to be in; empty
@@ -3549,7 +3550,7 @@ class AlgebraVisitor:
         range_iris: tuple[str, ...],
         *,
         only_outside: bool = False,
-        missing: tuple[str, ...] | None = None,
+        missing: ResolvedProperty | None = None,
     ) -> str:
         """The documents carrying the IRI of the document at *alias* that an
         edge can point at, as one alias to walk backwards from (issue #105).
@@ -3572,7 +3573,7 @@ class AlgebraVisitor:
 
         *only_outside* (an attribute read, :meth:`_attribute_source`): the
         bound document always, and its copies only when it is outside the
-        collections (and, given *missing*, an attribute path, lacks that
+        collections (and, given *missing*, a property, lacks that
         attribute); a document inside them is read alone, at no lookup.
 
         With no declared range (the W3C loader's layout, for one) the walk
@@ -3623,7 +3624,7 @@ class AlgebraVisitor:
                 if missing is not None:
                     # Nor for one that carries the attribute itself: reading
                     # its copies too returned its value twice (review of #141).
-                    child.filter_raw(f"!({child.attribute_exists(alias, missing)})")
+                    child.filter_raw(f"!({stored_exists(child, alias, missing)})")
             child.filter_raw(subject_matches_value(inner, subject_ref(alias)))
             scope = in_scope(inner)
             if scope is not None:

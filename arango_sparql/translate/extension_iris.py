@@ -25,23 +25,27 @@ from __future__ import annotations
 
 import difflib
 from collections.abc import Collection, Iterator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from rdflib import URIRef
-from rdflib.paths import Path
 from rdflib.plugins.sparql.parserutils import CompValue
 
 from ..errors import UnsupportedSparqlError
 from .geo_functions import GEO_ERROR, GEOSPARQL_FUNCTION_NAMESPACE, check_geo_functions
+from .paths import path_iris
 from .predicates import PREDICATE_ERROR
+
+if TYPE_CHECKING:
+    from .resolver import SchemaResolver
 
 SEARCH_NAMESPACE = "urn:arango-sparql:fn#"
 
 
-def check_extension_iris(algebra: Any, registered: Collection[str]) -> None:
+def check_extension_iris(algebra: Any, resolver: SchemaResolver) -> None:
     """Raise :class:`~arango_sparql.errors.UnsupportedSparqlError` for the first
     reserved IRI in *algebra* that nothing answers, or registered predicate
-    inside a property path. *registered* holds the registered predicates' IRIs."""
+    inside a property path, and for a GeoSPARQL call nothing can answer."""
+    registered = resolver.predicates
     for kind, iri in _uses(algebra):
         if kind == "path" and iri in registered:
             raise UnsupportedSparqlError(
@@ -57,7 +61,7 @@ def check_extension_iris(algebra: Any, registered: Collection[str]) -> None:
             )
         if iri.startswith(SEARCH_NAMESPACE) and (kind == "function" or iri not in registered):
             raise UnsupportedSparqlError(_search_message(kind, iri, registered), code=PREDICATE_ERROR)
-    check_geo_functions(algebra)
+    check_geo_functions(algebra, resolver)
 
 
 def _search_message(kind: str, iri: str, registered: Collection[str]) -> str:
@@ -96,22 +100,10 @@ def _uses(node: Any) -> Iterator[tuple[str, str]]:
                 if isinstance(predicate, URIRef):
                     yield "predicate", str(predicate)
                 else:
-                    for iri in _path_iris(predicate):
+                    for iri in path_iris(predicate):
                         yield "path", iri
         else:
             yield from _uses(child)
-
-
-def _path_iris(path: Any) -> Iterator[str]:
-    if isinstance(path, URIRef):
-        yield str(path)
-    elif isinstance(path, (list, tuple)):
-        for item in path:
-            yield from _path_iris(item)
-    elif isinstance(path, Path):
-        # Each path class keeps its steps in ``arg``, ``args`` or ``path``.
-        for name in ("arg", "args", "path"):
-            yield from _path_iris(getattr(path, name, None))
 
 
 __all__ = [

@@ -43,12 +43,13 @@ from urllib.parse import quote
 from rdflib import OWL, RDF, RDFS, Graph, Literal, Namespace, URIRef
 from rdflib.collection import Collection
 
-from ..errors import SchemaResolutionError
+from ..errors import AqlEmitError, SchemaResolutionError
 from .advisories import AdvisoryLog
 from .builder import parse_flag
 from .index_records import GeoIndexes, UriIndexes, analyze_geo_indexes, analyze_uri_indexes
-from .mapping import MappingError, RelationshipStyle, property_field_path
+from .mapping import GeometryMapping, MappingError, RelationshipStyle, property_field_path
 from .predicates import PredicateHandler
+from .stored_geometry import geometry_annotation, read_geometry_annotations
 
 if TYPE_CHECKING:
     from .mapping import MappingBundle
@@ -266,10 +267,28 @@ class ResolvedProperty:
     attribute keeps whole-value semantics (CDF #220). Use
     :meth:`SchemaResolver.fans_out`, which also honours the global flag."""
 
+    geometry: GeometryMapping | None = None
+    """``phys:geometry`` on a datatype property (CSI ``geometry``): how the
+    stored geometry is encoded. Read the value through
+    :mod:`.stored_geometry`, which knows the encodings, not :attr:`field_path`."""
+
+    @property
+    def is_field_pair(self) -> bool:
+        """Whether the value is a point stored in two fields, so that no one
+        attribute holds it."""
+        return self.geometry is not None and self.geometry.encoding == "latLonPair"
+
     @property
     def field_path(self) -> tuple[str, ...]:
         """Where the value is stored: one name per level, top level first."""
+        if self.is_field_pair:
+            raise AqlEmitError(f"property {self.iri!r} is stored in two fields and has no single path")
         return self.nested_path if self.nested_path is not None else (self.attribute,)
+
+    @property
+    def field_name(self) -> str:
+        """The innermost stored name, to name a bind parameter after."""
+        return self.nested_path[-1] if self.nested_path is not None else self.attribute
 
 
 #: The ``iri`` of the class :meth:`SchemaResolver.triple_store_class` returns:
@@ -473,6 +492,8 @@ class SchemaResolver(AdvisoryLog):
     """Cached class survey behind :meth:`store_sources`."""
     _traversal_reach: dict[str, EdgeReach] | None = field(default=None)
     """Cached result of :meth:`traversal_reach`."""
+    _geometry_properties: dict[str, ResolvedProperty] | None = field(default=None)
+    """Lazily-built result of :meth:`_geometries`."""
     _nested_properties: tuple[str, ...] | None = field(default=None)
     """Lazily-built IRIs of datatype properties stored in a nested object."""
     _multi_valued_attributes: tuple[str, ...] | None = field(default=None)
@@ -900,6 +921,7 @@ class SchemaResolver(AdvisoryLog):
             reified_edge=is_object and parse_flag(self._physical_string(ref, "reifiedEdge")) is True,
             edge_target_of=tuple(self._physical_iris(ref, "edgeTargetOf")) if is_object else (),
             multi_valued=is_datatype and not is_object and self._multi_valued(ref, key),
+            geometry=None if is_object else self._geometry(ref, key),
         )
         if resolved.reified_edge and resolved.edge_collection is None:
             raise SchemaResolutionError(
@@ -922,12 +944,23 @@ class SchemaResolver(AdvisoryLog):
             )
         return flag
 
+    def _geometry(self, ref: URIRef, key: str) -> GeometryMapping | None:
+        """Read ``phys:geometry`` on *ref*: ``None`` when absent."""
+        values = [str(v) for ns in _PHYS_NAMESPACES for v in self.ontology.objects(ref, ns["geometry"])]
+        if not values:
+            return None
+        stored = {"field": "attributeName", "path": "attributePath"}
+        other: dict[str, Any] = {k: self._physical_string(ref, name) for k, name in stored.items()}
+        return read_geometry_annotations(key, values, {**other, "multiValued": self._multi_valued(ref, key)})
+
     def fans_out(self, prop: ResolvedProperty) -> bool:
         """Whether a read of datatype property *prop* is one row per list element:
         under :attr:`fan_out_list_values` every attribute is, otherwise only one
         declared :attr:`ResolvedProperty.multi_valued` (CDF #220)."""
         if prop.is_object_property:
             return False
+        if prop.geometry is not None and prop.geometry.encoding in ("latLonPair", "lonLatArray"):
+            return False  # its two numbers are one value
         return self.fan_out_list_values or prop.multi_valued
 
     def multi_valued_attributes(self) -> tuple[str, ...]:
@@ -974,7 +1007,8 @@ class SchemaResolver(AdvisoryLog):
         return path
 
     def nested_properties(self) -> tuple[str, ...]:
-        """Return the IRIs of datatype properties stored in a nested object.
+        """Return the IRIs of datatype properties stored in a nested object, or
+        as a point in two fields.
 
         Emitters that enumerate a document's top-level attributes
         (``ATTRIBUTES()``: variable predicates, negated property paths) cannot
@@ -986,10 +1020,49 @@ class SchemaResolver(AdvisoryLog):
         nested = [
             str(subject)
             for subject in sorted(set(self.ontology.subjects(RDF.type, OWL.DatatypeProperty)), key=str)
-            if isinstance(subject, URIRef) and self.resolve_property(subject).nested_path is not None
+            if isinstance(subject, URIRef)
+            for prop in [self.resolve_property(subject)]
+            if prop.nested_path is not None or prop.is_field_pair
         ]
         self._nested_properties = tuple(nested)
         return self._nested_properties
+
+    def _geometries(self) -> dict[str, ResolvedProperty]:
+        """The datatype properties that declare a geometry, by IRI."""
+        if self._geometry_properties is None:
+            subjects = {s for ns in _PHYS_NAMESPACES for s in self.ontology.subjects(ns["geometry"])}
+            self._geometry_properties = {
+                str(subject): prop
+                for subject in sorted(subjects, key=str)
+                if isinstance(subject, URIRef)
+                for prop in [self.resolve_property(subject)]
+                if prop.geometry is not None
+            }
+        return self._geometry_properties
+
+    def point_array_attributes(self) -> tuple[str, ...]:
+        """The top-level attributes declared ``[longitude, latitude]`` arrays,
+        sorted, for an ``ATTRIBUTES()`` scan."""
+        return tuple(
+            sorted(
+                {
+                    prop.attribute
+                    for prop in self._geometries().values()
+                    if prop.geometry is not None
+                    and prop.geometry.is_point_of_numbers
+                    and not prop.is_field_pair
+                    and prop.nested_path is None
+                }
+            )
+        )
+
+    def unanswerable_geometries(self) -> dict[str, str]:
+        """The properties whose geometry ArangoDB cannot use, by IRI, with why."""
+        return {
+            iri: prop.geometry.unanswerable
+            for iri, prop in self._geometries().items()
+            if prop.geometry is not None and prop.geometry.unanswerable is not None
+        }
 
     # ------------------------------------------------------------------
     # Reverse property index (attribute name → predicate IRI)
@@ -1032,6 +1105,8 @@ class SchemaResolver(AdvisoryLog):
             if not isinstance(subject, URIRef):
                 continue
             prop = self.resolve_property(subject)
+            if prop.is_field_pair:
+                continue  # no attribute of its own
             if prop.nested_path is not None:
                 # Its top-level attribute holds the enclosing object, not this
                 # value; keying it here would bind ?p to the wrong predicate.
@@ -1145,15 +1220,28 @@ class SchemaResolver(AdvisoryLog):
             collection=collection,
         )
 
-    def warn_unindexed_geometry(self, collection: str, attribute: str) -> None:
-        """Warn that a geo FILTER on *attribute* scans *collection*, which has
-        no geo index on it (PRD §6.9.2)."""
+    def warn_unindexed_geometry(
+        self, collection: str, attributes: tuple[str, ...], *, latitude_first: bool = False
+    ) -> None:
+        """Warn that a geo FILTER on *attributes* (one, or a latitude's and a
+        longitude's) scans *collection*, which has no geo index that serves it
+        (PRD §6.9.2). *latitude_first*: it has one, which would answer wrongly
+        (:meth:`.index_records.GeoIndexes.misreads`)."""
+        attribute = ", ".join(attributes)
+        if latitude_first:
+            found = f"has a geo index on {attribute!r} without geoJson: true, which finds no GeoJSON"
+            remedy = f"Replace it with a geo index with geoJson: true on {attribute!r}"
+        elif len(attributes) == 2:
+            found = f"has no geo index on the fields {list(attributes)}, in that order"
+            remedy = f"Add one to {collection!r}"
+        else:
+            found = f"has no geo index on {attribute!r}"
+            remedy = f"Add a geo index with geoJson: true on {attribute!r} to {collection!r}"
         self._warn_schema(
             code="W_SCHEMA_GEO_INDEX_MISSING",
             message=(
-                f"collection {collection!r} has no geo index on {attribute!r}; the geo filter tests "
-                f"every document of it. Add a geo index with geoJson: true on {attribute!r} to "
-                f"{collection!r}, then refresh the schema analysis "
+                f"collection {collection!r} {found}; the geo filter tests "
+                f"every document of it. {remedy}, then refresh the schema analysis "
                 f"(/schema/introspect?force=true), which is cached"
             ),
             iri=f"{collection}/{attribute}",
@@ -1718,6 +1806,13 @@ def _synthesize_graph_from_bundle(bundle: MappingBundle) -> Graph:
         for r in conceptual.get("relationships", []) or []
         if isinstance(r, dict) and r.get("type")
     }
+    geometries = {
+        name
+        for spec in bundle.entities().values()
+        if isinstance(spec.get("properties"), dict)
+        for name, prop_spec in spec["properties"].items()
+        if isinstance(prop_spec, dict) and "geometry" in prop_spec
+    }
     for label, spec in bundle.entities().items():
         if not isinstance(label, str) or not label:
             continue
@@ -1757,6 +1852,10 @@ def _synthesize_graph_from_bundle(bundle: MappingBundle) -> Graph:
                 p_iri = _synthetic_iri(prop_name)
                 g.add((p_iri, RDF.type, OWL.DatatypeProperty))
                 g.add((p_iri, RDFS.domain, iri))
+                if prop_name in geometries:
+                    # Every class that has it says how it is stored there, so
+                    # that two answers are refused, not one of them picked.
+                    g.add((p_iri, _SYNTHETIC_PHYS_NS["geometry"], Literal(geometry_annotation(prop_spec))))
                 # ``field`` is one literal name; ``path`` names a value inside
                 # a nested object, one segment per level (issue #72).
                 location = property_field_path(prop_name, prop_spec)

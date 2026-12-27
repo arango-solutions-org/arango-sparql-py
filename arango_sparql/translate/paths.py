@@ -56,7 +56,7 @@ construction.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any
 
 from rdflib import Literal, URIRef, Variable
@@ -72,6 +72,7 @@ from rdflib.paths import (
 from ..errors import PATH_DEPTH_EXCEEDED_CODE, UnsupportedSparqlError
 from .builder import indent_aql, subject_ref
 from .graph_nodes import WHAT, emit_graph_nodes, graph_var_in_scope, node_list
+from .stored_geometry import scanned_value
 
 if TYPE_CHECKING:
     from .visitor import AlgebraVisitor
@@ -95,6 +96,20 @@ PROPERTY_PATH_MAX_DEPTH: int = 10
 # against this bound and refuses past it, so the bound never cuts an answer.
 # 2**53 - 1 is the largest integer every JSON client keeps exact.
 EDGE_CLOSURE_MAX_DEPTH: int = 2**53 - 1
+
+
+def path_iris(path: Any) -> Iterator[str]:
+    """Every IRI in a property path (or a plain predicate). rdflib keeps no
+    IRI for an inverse step in a negated set (``!(^p)``)."""
+    if isinstance(path, URIRef):
+        yield str(path)
+    elif isinstance(path, (list, tuple)):
+        for item in path:
+            yield from path_iris(item)
+    elif isinstance(path, Path):
+        # Each path class keeps its steps in ``arg``, ``args`` or ``path``.
+        for name in ("arg", "args", "path"):
+            yield from path_iris(getattr(path, name, None))
 
 
 def emit_path_triple(
@@ -805,7 +820,7 @@ def _emit_negated_path(
     # var_to_expr-aware logic the variable-predicates emitter
     # uses, so a ``?o`` that's also bound by another triple gets
     # the equality-FILTER join automatically.
-    value_expr = f"{subject_alias}[{key_alias}]"
+    value_expr = scanned_value(visitor, visitor.builder, subject_alias, key_alias)
     if isinstance(obj, Variable):
         o_name = str(obj)
         existing = visitor.state.var_to_expr.get(o_name)

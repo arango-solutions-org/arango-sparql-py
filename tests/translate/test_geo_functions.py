@@ -310,7 +310,7 @@ def test_the_advisory_names_a_nested_attribute_as_an_index_does() -> None:
     [
         (f"FILTER({_DISTANCE} < 5)", None),
         (f"FILTER({_DISTANCE} < 5)", GeoIndexes(frozenset({"tickets"}))),
-        (f"FILTER({_DISTANCE} < 5)", GeoIndexes(frozenset({"sites"}), frozenset({("sites", "loc")}))),
+        (f"FILTER({_DISTANCE} < 5)", GeoIndexes(frozenset({"sites"}), frozenset({("sites", ("loc",))}))),
         # No index would serve these.
         (f"FILTER({_DISTANCE} > 5)", _NO_INDEX),
         (f"FILTER(!geof:sfWithin(?l, {_BOX}))", _NO_INDEX),
@@ -343,8 +343,20 @@ def _bundle(*indexes: Any, kind: str = "analyzer") -> MappingBundle:
 )
 def test_the_analysis_is_read_for_geo_indexes(index: Any, found: bool) -> None:
     indexes = analyze_geo_indexes(_bundle(index))
-    assert indexes is not None and indexes.missing("sites", "loc") is not found
-    assert not indexes.missing("elsewhere", "loc")
+    assert indexes is not None and indexes.missing("sites", ("loc",)) is not found
+    assert not indexes.missing("elsewhere", ("loc",))
+
+
+def test_an_index_that_reads_the_latitude_first_is_told_apart() -> None:
+    flag = "geoJson"
+    good = analyze_geo_indexes(_bundle({"type": "geo", "fields": ["loc"], flag: True}))
+    bad = analyze_geo_indexes(_bundle({"type": "geo", "fields": ["loc"], flag: False}))
+    assert good is not None and bad is not None
+    assert (good.missing("sites", ("loc",)), good.misreads("sites", "loc")) == (False, False)
+    assert (bad.missing("sites", ("loc",)), bad.misreads("sites", "loc")) == (True, True)
+    pair = analyze_geo_indexes(_bundle({"type": "geo", "fields": ["lat", "lon"], flag: False}))
+    assert pair is not None and not pair.missing("sites", ("lat", "lon"))
+    assert pair.missing("sites", ("lon", "lat"))
 
 
 def test_a_mapping_that_records_no_indexes_is_not_judged() -> None:

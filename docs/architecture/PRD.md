@@ -347,7 +347,7 @@ session), 404, 413 (body too large), 429 (rate limit; `detail` is plain text), 5
 | `E_SPARQL_PARSE` | `SparqlParseError` | rdflib rejected the query string |
 | `E_SPARQL_UNSUPPORTED` | `UnsupportedSparqlError` | Translator reached an Algebra node it doesn't yet emit AQL for |
 | `E_PREDICATE` | `UnsupportedSparqlError` | A search predicate (§6.6, caller-registered predicates) is unknown, or is used in a way it cannot answer |
-| `E_GEO` | `UnsupportedSparqlError` | A GeoSPARQL function is unknown, or is called with arguments or a constant it cannot answer (§6.9.6, which also lists the search codes still to come) |
+| `E_GEO` | `UnsupportedSparqlError` | A GeoSPARQL function is unknown, or is called with arguments, a constant or a stored geometry it cannot answer (§6.9.6, which also lists the search codes still to come) |
 | `E_SCHEMA_RESOLVE` | `SchemaResolutionError` | An IRI couldn't be mapped to a physical collection / property |
 | `E_AQL_EMIT` | `AqlEmitError` | Builder produced no FOR clause, or a structurally invalid plan |
 | `E_TEMPLATE_BINDING` | `TemplateBindingError` | A SPARQL template's caller-supplied binding is missing or invalid (§7.8) |
@@ -881,6 +881,7 @@ historically; both are accepted (see `resolver.py`):
 | `attributeName` | `owl:DatatypeProperty` | The stored attribute, **one literal name**: a dot is part of it (`"address.city"` is the attribute named exactly that). Absent → the IRI's local name | Every datatype-property read |
 | `attributePath` | `owl:DatatypeProperty` | A value **inside a nested object**, as a JSON array with one name per level (`'["address", "city"]'`); a segment may contain a dot. Never together with `attributeName` | Every datatype-property read (issue #72) |
 | `multiValued` | `owl:DatatypeProperty` | `"true"`: the attribute **holds a list**, each element one value (one triple per element). Read one row per element and matched by membership, as `fan_out_list_values` reads every attribute; every other attribute keeps whole-value equality. A value other than true/false is refused. Ignored on an object property | Every datatype-property read (CDF #220) |
+| `geometry` | `owl:DatatypeProperty` | How a stored geometry is encoded, as a JSON object: `'{"encoding": "latLonPair", "fields": ["lat", "lon"]}'` (§6.9.5). Never with `attributeName` or `attributePath` for a `latLonPair`, whose place is its two `fields` | Every datatype-property read (`translate/stored_geometry.py`), and the `geof:` functions |
 
 **A dotted name and a nested path** (issue #72). `address.city` can mean the
 attribute `city` inside the object `address`, or one attribute named exactly
@@ -897,7 +898,7 @@ because a reader of those versions would bind the whole list as one value
 A CSI property mapping is strict in every version: besides `field` and `path`
 it may hold only the descriptive extras producers write today (`type`,
 `indexed`, `unique`, `required`, `role`, `sentinelValues`, `numericLike`,
-`sampleValues`, `multiValued`) or an ignorable `x-` key, and anything else is refused, since
+`sampleValues`, `multiValued`), `geometry` (§6.9.5, in every version), or an ignorable `x-` key, and anything else is refused, since
 an ignored location key is how a reader answers from the wrong field
 (`translate/csi.py`). The rest of a CSI document keeps the schema's additive
 rule. A property that sets both forms, or a malformed path, is refused (`MappingError` at import, `SchemaResolutionError`
@@ -906,9 +907,9 @@ answering empty. The existence check walks the same path the read uses
 (`IS_OBJECT(doc.address) && HAS(doc.address, "city")`,
 `AqlQueryBuilder.attribute_exists`), so the two cannot disagree. Known limits
 of the first version: a list where an object is expected counts as absent;
-and while any property is nested, a variable predicate (`?s ?p ?o`) and a
+and while any property is nested, or is a point in two fields, a variable predicate (`?s ?p ?o`) and a
 negated property path are refused, because their `ATTRIBUTES()` scan sees top-level
-attributes only and would leave nested values out. DESCRIBE lists raw
+attributes only and would leave such values out. DESCRIBE lists raw
 attribute names and does not read the mapping, so it is unchanged.
 
 `SchemaResolver` is the only module the visitors read these through (OWL import,
@@ -1717,7 +1718,7 @@ route's `X-Schema-Warnings-Count` is the count of the translation's
 | `W_SCHEMA_DRIFT_SHAPE` | **Not built.** `/schema/status` detected a shape-fingerprint change since last refresh. The mapping itself is stale; a re-acquire is recommended. |
 | `W_SCHEMA_TENANT_NOT_FILTERED` | The query reads a class the analyzer marked as holding tenants' rows, and they are not filtered by tenant: the request names no tenant, or the class has no single tenant field to filter on (§6.5.1, #335). Names the class; send `X-Tenant-Id`, or declare `phys:tenantField`. |
 | `W_SCHEMA_URI_INDEX_MISSING` | A union read checks a later member's rows for a copy in an earlier member by `_uri` (§6.1, #124), reads an attribute from every copy of a union row's IRI (§6.1, #147), or a `DESCRIBE <iri>` looks the IRI up in a collection (§6.1, #150), and the schema analysis shows that collection has no persistent, hash or skiplist index whose first field is `_uri`, so it is scanned once per row or per DESCRIBE. Names the collection; add the index, then refresh the analysis. Reported only from a mapping that lists indexes (the service's analysis, or an analyzer-written reverse CSI). |
-| `W_SCHEMA_GEO_INDEX_MISSING` | A `FILTER` requires a geo test an index could serve (§6.9.2), and the schema analysis shows the collection has no geo index on that one attribute, so every document is tested. Names the collection and the attribute; add the index with `geoJson: true`, then refresh the analysis. Reported from the same mappings as `W_SCHEMA_URI_INDEX_MISSING`. |
+| `W_SCHEMA_GEO_INDEX_MISSING` | A `FILTER` requires a geo test an index could serve (§6.9.2), and the schema analysis shows the collection has no geo index that serves the property's encoding (§6.9.5), so every document is tested. Names the collection, the attribute (or the two of a latitude/longitude pair) and the index to add; then refresh the analysis. Also reported where a GeoJSON attribute has an index made without `geoJson: true`: the query avoids it, since ArangoDB would find nothing in it. Reported from the same mappings as `W_SCHEMA_URI_INDEX_MISSING`. |
 
 ### 6.8 ArangoDB named-graph scoping (collection down-select)
 
@@ -1861,6 +1862,13 @@ pyoxigraph's, with and without a geo index, in
 - **Same answer with and without an index.** An index changes the cost and
   never the rows. A geo filter with no index behind it runs, with the advisory
   `W_SCHEMA_GEO_INDEX_MISSING` (§6.7).
+- **An index of the wrong kind is avoided.** `geoJson` is false unless asked
+  for, and ArangoDB uses such an index for a GeoJSON attribute and returns no
+  rows. Where the schema analysis shows one, even beside a right one, the
+  translator MUST write the form no index serves, with the advisory. A query
+  translated without the service's analysis (a hand-written mapping, a CSI
+  document, or the library with no bundle) cannot know, and answers as
+  ArangoDB does.
 - **The index serves only the query's first loop.** ArangoDB answers a geo
   index scan wrongly when it runs again for each row of an outer loop: on
   3.12.12 a distance test finds no rows after the first run, and on 3.11.14 a
@@ -1955,21 +1963,38 @@ keys on a CSI property mapping are those proposed in arango-schema-analyzer
 
 | Key | Content | Status |
 | --- | --- | --- |
-| `geometry` | `encoding` (`geojson`, `latLonPair` with its two `fields`, `lonLatArray`, or `wkt`), `model` (`geography` or `planar`), `srid` | WP-EXT-GEO-MAP |
+| `geometry` | `encoding` (`geojson`, `latLonPair` with its two `fields`, `lonLatArray`, or `wkt`), `model` (`geography` or `planar`), `srid` | ✅ |
 | `embedding` | `dimensions`, `metric`, `index`, `space` (which model) | WP-EXT-VEC |
 | Text views: view, analyzer, indexed fields | Not in #45, so configured by the caller (`TextIndex`) | ✅ library; WP-EXT-CATALOG for the service |
 
 - The reader accepts a key **before** any producer writes it: a CSI property
   mapping is strict (§6.2), so a producer that went first would have every
   document refused.
+- `encoding` is required; `model` defaults to `geography` and `srid` to 4326.
+  `fields` names the latitude's field, then the longitude's, each as one
+  literal name or as a list with one name per level (`["at", "lat"]`). A key,
+  value or combination this section does not name is refused when the mapping is
+  read, and so is `multiValued` with an array or a pair.
 - GeoJSON, a `[longitude, latitude]` array and a latitude/longitude pair are
-  answered. A property stored as WKT text is refused, because ArangoDB answers
-  null for it. So is one with `model: planar` or an SRID other than 4326, whose
-  coordinates are not longitudes and latitudes. A geometry held in a triples
-  table (`RPT`) is refused: its value is a string. **As built,** this holds for
-  the variable the triple binds. Under another name (`BIND(?loc AS ?g)`, or
-  `(?loc AS ?g)` in a sub-select) it is not refused: the function has no value,
-  so a `FILTER` on it finds no rows.
+  answered (✅). An array or a pair is turned into a GeoJSON point where it is
+  read, so a join, a sub-select or a result sees one kind of geometry. A
+  document without two numbers there (one missing, or an array with a height)
+  has no value for the property. A property stored as WKT text is refused in a
+  `geof:` function, because ArangoDB answers null for it. So is one with
+  `model: planar` or an SRID other than 4326, whose coordinates are not
+  longitudes and latitudes. Its value can still be selected, except a pair's,
+  which has no GeoJSON form. The refusal follows the value through a `BIND`, a
+  sub-select, an aggregate and a property path. A geometry held in a triples
+  table (`RPT`) is refused: its value is a string.
+- Classes that share a property MUST store it alike. Two encodings for one
+  property are refused when it is used.
+- The index that serves each encoding, as a required test (§6.9.2):
+
+  | Encoding | Geo index |
+  | --- | --- |
+  | `geojson` | on the attribute, with `geoJson: true` |
+  | `lonLatArray` | on the attribute, with `geoJson: true` (without it, ArangoDB reads the latitude first) |
+  | `latLonPair` | on the two fields, the latitude first |
 - A property used in a `geof:` function with no `geometry` declaration is read
   as GeoJSON, so that a mapping written before this section works. An array
   there has no value: nothing says which coordinate comes first, and ArangoDB
@@ -1982,7 +2007,7 @@ keys on a CSI property mapping are those proposed in arango-schema-analyzer
 | Code | When | Status |
 | --- | --- | --- |
 | `E_PREDICATE` | An unknown `fn:` name; a search predicate used as a function or in a property path; wrong arguments; an entity the seam cannot shape (§6.6) | ✅ |
-| `E_GEO` | An unsupported function, unit, argument, constant (§6.9.3) or stored encoding (§6.9.5) | ✅ but for a declared encoding, which waits for WP-EXT-GEO-MAP |
+| `E_GEO` | An unsupported function, unit, argument, constant (§6.9.3) or stored encoding (§6.9.5) | ✅ |
 | `E_SEARCH_INDEX_MISSING` | The service has no text or vector index for the property, or the server was started without vector indexes. The message names the property and the kind of index to create. A handler registered directly through the library keeps `E_PREDICATE` | WP-EXT-SERVICE, WP-EXT-VEC |
 | `E_EMBEDDING_UNAVAILABLE` | No embedding provider is enabled, it timed out or failed, or its model or dimensions do not match the property's | WP-EXT-EMBED |
 

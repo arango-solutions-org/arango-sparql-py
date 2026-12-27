@@ -65,9 +65,11 @@ becomes a live regression test.
 | F22 | Its `arango.geo_*` functions guard null in comparisons (F3 does not apply), but it writes `NOT` as `== false`, so with a geo index "not inside" returned nothing (F23). A clockwise polygon parameter returned the opposite sites, a self-crossing one returned none, and distances to polygons are centroid distances (F13–F15) | §7.1 |
 | F23 | **With a geo index, a comparison on a geo test is ignored.** `GEO_CONTAINS(…) == false`, `!= true`, `== null` and `!= null AND NOT GEO_CONTAINS(…)` are all planned as `GEO_CONTAINS(…)`, so a "not inside" query returns nothing. `GEO_INTERSECTS` and `(GEO_DISTANCE(…) <= r) == false` do the same. It happens through a `LET` too, and on 3.11.14 as well as 3.12.12 | Negate as `IS_BOOL(x) AND NOT x`, and test a positive match as `IS_BOOL(x) AND x`. Both give the right rows with and without an index, and the positive form still uses it. Never compare a geo test with `==` or `!=` |
 | F24 | **A geo index scan inside an outer loop loses rows.** In `FOR o … LET p = (FOR d IN c FILTER d.n == o.n FILTER GEO_DISTANCE(…) <= r …)` only the first `o` gets an answer, with or without `LIMIT`; a join with `LIMIT` does the same. It happens on 3.11.14 and 3.12.12. On 3.11.14, `GEO_CONTAINS` and `GEO_INTERSECTS` there never return, and `maxRuntime` does not stop them; on 3.12.12 they are right. Where the scanned document's loop comes first, every plan ArangoDB considers keeps it outermost | Write the form the index serves only for the document of the query's first loop. Everywhere else hide the call in a ternary, which no index serves |
+| F25 | **A geo index made without `geoJson: true`, the default, breaks GeoJSON queries.** ArangoDB uses it for `GEO_DISTANCE(c, d.loc)`, `GEO_CONTAINS` and `GEO_INTERSECTS` on a GeoJSON attribute, and finds no documents. For a `[lon, lat]` array it swaps the axes: it returned the wrong document and missed the right one. No index hint prevents it. 3.11.14 and 3.12.12 | The analyzer reads the flag and leaves it out of the mapping, so the service adds it to its own analysis (§7). Where it is false, use the form no index serves, and say so. Write an array as `[d.loc[0], d.loc[1]]`, which only an index with the flag serves |
+| F26 | An index on two fields, latitude first, serves `[d.lon, d.lat]`, nested fields included, and nearest-first order. One with the longitude first is not used. An array of three numbers is a point to the functions but is not in the index | Answer pairs from the index; take only arrays of two |
 
 F13–F17 were measured in WP-EXT-SPEC, F18–F22 in WP-EXT-GEO-WKT, F23 in WP-CY-DATA and
-F24 in WP-EXT-GEO-FN, on the same version. F21 and F22 used `arango-cypher` at 9633045.
+F24 in WP-EXT-GEO-FN and F25–F26 in WP-EXT-GEO-MAP, on the same version. F21 and F22 used `arango-cypher` at 9633045.
 
 ---
 
@@ -149,7 +151,7 @@ Each row is one small pull request that ships with its spec text and tests.
 | --- | --- | --- |
 | **WP-EXT-GEO-WKT** ✅ | `arango_query_core.geometry`, released in 0.3.2: WKT or GeoJSON → checked GeoJSON (POINT, LINESTRING, POLYGON and their MULTI forms). It lives there because `arango-cypher-py` needs it too (§7.1). No new dependency. Here: raise the `arango-query-core` floor to the release that has it, and map its `GeometryError` to `E_GEO` | Bad WKT, other CRS, out-of-range coordinates and the rings of F15, F18 and F20 are refused or repaired; either ring direction gives one answer (F14, F19); on random shapes, ArangoDB answers null for none that is accepted |
 | **WP-EXT-GEO-FN** ✅ | `translate/geo_functions.py`, called from `translate_function`, with the null-safe shapes from F3–F5, F13, F17, F23 and F24; the advisory `W_SCHEMA_GEO_INDEX_MISSING` | Goldens; answers equal pyoxigraph's, with and without the index; the plan contains an `IndexNode` where §6.9.2 says so |
-| **WP-EXT-GEO-MAP** | Read `geometry` from the mapping: `encoding`, `fields`, `model`, `srid`. GeoJSON, `[lon, lat]` and separate latitude/longitude fields run; WKT and planar are refused | Reader accepts the key **before** the analyzer writes it (§7) |
+| **WP-EXT-GEO-MAP** ✅ | Read `geometry` from the mapping: `encoding`, `fields`, `model`, `srid`. GeoJSON, `[lon, lat]` and separate latitude/longitude fields run; WKT and planar are refused. `translate/stored_geometry.py` turns bare numbers into GeoJSON where they are read. Also avoids the index of F25 | Reader accepts the key **before** the analyzer writes it (§7); each encoding answers as pyoxigraph does, with and without its index, and beside a misleading one |
 | **WP-EXT-GEO-OUT** | Return geometries as `geo:geoJSONLiteral` in JSON, XML, CSV and TSV | Round-trip tests per format |
 
 ### Phase 2 — Text for everyone
@@ -268,7 +270,7 @@ Per *fix upstream, don't fork*, detection belongs to the analyzer.
 
 | Repository | Need | State |
 | --- | --- | --- |
-| `arango-schema-analyzer` | `geometry` and `embedding` keys on a property mapping, detected from indexes | Issue #45, **open** |
+| `arango-schema-analyzer` | `geometry` and `embedding` keys on a property mapping, detected from indexes; `geoJson` on each geo index entry (F25), and in the shape fingerprint, which today misses an index replaced by one with another flag | Issue #45, **open**; `schema/acquire.py` fills in the flag until then |
 | `arango-schema-analyzer` | ArangoSearch views: view, analyzer, indexed fields | **Not covered by #45**; file an issue |
 | `arango-query-core` | `HostExtensions` for the prompt | Shipped, in 0.3.1 |
 | `arango-query-core` | `geometry`: checked WKT and GeoJSON constants | Shipped in 0.3.2 (2026-12-26, arango-query-core #48), the floor here |
@@ -287,7 +289,7 @@ there, with its own spec text and tests; this table keeps the two projects in st
 | WP | Change in `arango-cypher-py` | Done when |
 | --- | --- | --- |
 | **WP-CY-DATA** ✅ | The field service fixture and its questions, asked in Cypher. A server with `--vector-index` in its CI | Every question runs live; those that fail today are marked as expected failures, not left out |
-| **WP-CY-GEO** | Constants and parameters of `arango.geo_*` go through `normalize_geojson`; `arango.geo_wkt('…')` reads WKT; distance only between points; negation as in F23; no index form inside another loop (F24) | G1–G8 answer as in SPARQL; a clockwise polygon parameter gives the same answer; the plan uses the geo index |
+| **WP-CY-GEO** | Constants and parameters of `arango.geo_*` go through `normalize_geojson`; `arango.geo_wkt('…')` reads WKT; distance only between points; negation as in F23; no index form inside another loop (F24), nor where an index lacks `geoJson: true` (F25) | G1–G8 answer as in SPARQL; a clockwise polygon parameter gives the same answer; the plan uses the geo index |
 | **WP-CY-TEXT** | `CALL arango.search_text('Ticket', 'body', 'late delivery', 10) YIELD node, score` | T1–T6 answer as in SPARQL; label and tenant restrict the search before the limit |
 | **WP-CY-VEC** | `CALL arango.search_vector('Ticket', 'body', $vector, 20) YIELD node, score` | V1–V4 answer as in SPARQL; the score is bound once (F1) and filters are merged (F2) |
 | **WP-CY-RETIRE** | `arango.phrase`, `bm25`, `approx_near_*` and the others that cannot run where they are written are refused, naming the procedure to use | No `arango.*` name gives AQL that cannot run |

@@ -1278,3 +1278,58 @@ def test_refresh_statistics_without_the_analyzer_is_a_no_op(monkeypatch: pytest.
     _block_schema_analyzer(monkeypatch)
     before = _bundle_with_stale_stats()
     assert acquire_mod.refresh_statistics(_pg_db(), before) is before
+
+
+# ---------------------------------------------------------------------------
+# The geoJson flag of a geo index, which the analyzer leaves out
+# ---------------------------------------------------------------------------
+
+
+class _IndexedDb:
+    """What ``_record_geo_index_flags`` asks of python-arango's database:
+    ``collection(name).indexes()``, whose records spell the flag ``geo_json``."""
+
+    def __init__(self, indexes: dict[str, list[dict[str, Any]]]) -> None:
+        self._indexes = indexes
+        self.asked: list[str] = []
+
+    def collection(self, name: str) -> Any:
+        self.asked.append(name)
+        if name not in self._indexes:
+            raise PermissionError(name)
+        return SimpleNamespace(indexes=lambda: self._indexes[name])
+
+
+def _geo_physical() -> dict[str, Any]:
+    def entity(collection: str, *indexes: dict[str, Any]) -> dict[str, Any]:
+        return {"style": "COLLECTION", "collectionName": collection, "indexes": list(indexes)}
+
+    return {
+        "entities": {
+            "Site": entity(
+                "sites",
+                {"type": "geo", "fields": ["loc"], "name": "good"},
+                {"type": "geo", "fields": ["at"], "name": "bad"},
+                {"type": "persistent", "fields": ["name"], "name": "p"},
+            ),
+            "Yard": entity("yards", {"type": "geo", "fields": ["loc"], "name": "hidden"}),
+            "Plain": entity("plain", {"type": "persistent", "fields": ["name"], "name": "p"}),
+        },
+        "relationships": {},
+    }
+
+
+def test_analysis_records_the_geojson_flag_of_each_geo_index(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    analyzer_cls, export_fn = _make_analyzer_mock(physical=_geo_physical())
+    _install_analyzer_mock(monkeypatch, analyzer_cls=analyzer_cls, export_fn=export_fn, owl_fn=lambda _: "")
+    db = _IndexedDb({"sites": [{"name": "good", "geo_json": True}, {"name": "bad", "geo_json": False}]})
+    bundle = acquire_mod._acquire_via_analyzer(db, include_owl=False)
+    entities = bundle.entities()
+    assert [i.get("geoJson") for i in entities["Site"]["indexes"]] == [True, False, None]
+    # One it may not read stays unknown, with a log line; the analysis stands.
+    assert "geoJson" not in entities["Yard"]["indexes"][0]
+    assert "yards" in caplog.text
+    # A collection with no geo index costs no request.
+    assert db.asked == ["sites", "yards"]

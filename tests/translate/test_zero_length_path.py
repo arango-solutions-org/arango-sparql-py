@@ -135,7 +135,7 @@ def test_under_strict_resolution_the_depth_check_lists_every_node() -> None:
         pytest.param(
             _NODE
             + """:city a owl:DatatypeProperty ; rdfs:domain :Node ; phys:attributePath '["address", "city"]' .""",
-            r"nested object \(http://ex.org/city\)",
+            r"in two fields \(http://ex.org/city\)",
             id="nested_attribute",
         ),
         pytest.param(
