@@ -17,6 +17,18 @@ dependencies = [
   "opentelemetry-api!=1.46.0",
   "uvicorn[standard]>=0.20.0",
   "pydantic>=2.6",
+  # The engine shared with arango-cypher-py. The translator imports its WKT
+  # rules (geometry_from_wkt, PRD §6.9.3) when it loads, so it is needed with
+  # no extra installed; nl2sparql runs on its NL engine (PRD §12.3), whose own
+  # requirements are the `nl` extra's. The package itself requires nothing.
+  # A published release, not a git pin: PyPI rejects direct URLs (RELEASE.md).
+  # Floors: 0.2.0 postconditions; 0.2.3 PostconditionViolation.soft (PRD
+  # §7.3.1; before it a soft check silently fails closed); 0.3.0 the breaking
+  # cleanup batch (PropertyInfo.type default "", strict LLM_PROVIDER, public
+  # local_name / USAGE_KEYS); 0.3.2 geometry_from_wkt. Raise it deliberately
+  # (CC-9: consumers re-run goldens), here and in `dense` below. The <0.4.0
+  # ceiling holds the semver-minor compatibility band.
+  "arango-query-core>=0.3.2,<0.4.0",
 ]
 
 [project.urls]
@@ -25,8 +37,8 @@ Repository = "https://github.com/arango-solutions-org/arango-sparql-py"
 Issues = "https://github.com/arango-solutions-org/arango-sparql-py/issues"
 
 [tool.hatch.metadata]
-# No dependency is a direct reference today: the nl and dense extras take
-# arango-query-core from PyPI (ece1646 dropped the git pin). Hatchling needs
+# No dependency is a direct reference today: arango-query-core comes from
+# PyPI (ece1646 dropped the git pin). Hatchling needs
 # this flag for direct references, so it lets a deliberate git pin (CC-9) go
 # back in without a build change.
 allow-direct-references = true
@@ -118,25 +130,6 @@ nl = [
   "anthropic>=0.20.0",
   "rank_bm25>=0.2.2",
   "PyYAML>=6.0.0",
-  # Shared NL engine + adapter seams + conceptual-model substrate
-  # (NLQueryEngine, seam protocols, DenseRetriever) driving BOTH the nl2sparql
-  # pipeline and the shared-engine _core/adapter (nl-engine-extraction, PRD
-  # §12.3). Now consumed as a PUBLISHED PyPI release (compat range, matching this
-  # repo's convention for its other published dep, arangodb-schema-analyzer)
-  # instead of a git pin — a direct git URL here would make arango-sparql-py
-  # itself unpublishable (PyPI rejects direct URLs in Requires-Dist; see
-  # RELEASE.md). 0.2.0 is the first release carrying the caller-supplied
-  # POSTCONDITION mechanism (arango_query_core.nl.{Postcondition,
-  # PostconditionViolation,PostconditionContext,run_postconditions,
-  # postcondition_prompt_sections}) — a superset of the former f2f3061 git pin,
-  # verified on PyPI to ship nl/postconditions.py + the [nl]/[dense] extras.
-  # 0.2.3 added PostconditionViolation.soft (PRD §7.3.1); on 0.2.0-0.2.2 a soft
-  # check silently fails closed. 0.3.0 ships the breaking cleanup batch
-  # (PropertyInfo.type default "", strict LLM_PROVIDER validation, public
-  # local_name / USAGE_KEYS exports).
-  # Bump the lower bound deliberately (CC-9: consumers re-run goldens); the
-  # <0.4.0 ceiling holds the semver-minor compatibility band.
-  "arango-query-core>=0.3.2,<0.4.0",
 ]
 # Torch-free-by-default packaging (D-05 packaging discretion, Phase 7 07-03):
 # a plain `pip install '.[nl]'` never pulls sentence-transformers/torch — the
