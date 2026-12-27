@@ -37,6 +37,8 @@ variable, records what kind of term each binder gives it:
   non-XSD one (``rdfs:Literal``) or a union. A date or time range means the
   value is stored as its lexical form (a mapping that stores epoch numbers
   under such a range misstates it);
+* a stored geometry, where the property declares one: ``geo:geoJSONLiteral``,
+  ``geo:wktLiteral`` or ``rdf:JSON`` (:mod:`~arango_sparql.geometry_terms`);
 * a stored value of no declared range (a datatype property with none, or a
   property the ontology does not declare): its term is what the results
   serialisers render it as, a string of the IRI shape an IRI
@@ -151,7 +153,7 @@ import decimal
 import itertools
 import math
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -160,6 +162,7 @@ from rdflib.namespace import OWL
 from rdflib.paths import AlternativePath, InvPath, MulPath, SequencePath
 
 from ..errors import UnsupportedSparqlError
+from ..geometry_terms import GEOJSON_LITERAL, JSON_DATATYPES, WKT_LITERAL
 from ..iri_shape import looks_like_iri
 from .geo_functions import is_geo_function, result_datatype
 from .term_boxes import ColumnTerm, TermPlan
@@ -235,7 +238,8 @@ _LEXICAL = frozenset(str(XSD[name]) for name in ("date", "dateTime", "time", "gY
 #: exactly that term.
 _FAITHFUL = frozenset({_STRING, _INTEGER, _BOOLEAN})
 
-_ALL = frozenset({"s", "n", "b"})
+#: AQL types: string, number, boolean, and object or array.
+_ALL = frozenset({"s", "n", "b", "o"})
 
 
 @dataclass(frozen=True)
@@ -265,8 +269,10 @@ class _Shape:
         # A stored literal of a declared range holds values of that datatype,
         # so it is compared in AQL as a constant of it is.
         if self.kind in (_LITERAL, _COPY, _STORED) and self.datatype is not None:
-            if self.datatype in (_STRING, _LANG_STRING) or self.datatype in _LEXICAL:
+            if self.datatype in (_STRING, _LANG_STRING, WKT_LITERAL) or self.datatype in _LEXICAL:
                 return frozenset({"s"})
+            if self.datatype in JSON_DATATYPES and self.kind != _LITERAL:
+                return frozenset({"o"})  # a constant of one is its text
             if self.datatype in _NUMERIC:
                 return frozenset({"n"})
             if self.datatype == _BOOLEAN:
@@ -308,12 +314,16 @@ class _Shape:
 Binders = dict[str, frozenset[_Shape]]
 
 
-def check_term_joins(algebra: Any, ontology: Any) -> TermPlan:
+def check_term_joins(
+    algebra: Any, ontology: Any, geometry_datatype: Callable[[URIRef], str | None] = lambda _: None
+) -> TermPlan:
     """Decide how a query's joins compare terms, refusing those it cannot.
 
     *algebra* is rdflib's translated query (``ParsedQuery.algebra``);
     *ontology* the resolver's ``rdflib.Graph``, read for which properties
-    are object properties and which XSD range a datatype property declares.
+    are object properties and which XSD range a datatype property declares;
+    *geometry_datatype* the resolver's, which gives the datatype of a property
+    that declares a stored geometry (PRD §6.9.5).
 
     Returns the ``VALUES`` constants to emit boxed (:mod:`term_boxes`): those
     whose term no stored value they meet can be, although their AQL values
@@ -321,7 +331,7 @@ def check_term_joins(algebra: Any, ontology: Any) -> TermPlan:
     :class:`~arango_sparql.errors.UnsupportedSparqlError` for a join it can
     neither answer plain nor answer boxed.
     """
-    walker = _Walker(ontology)
+    walker = _Walker(ontology, geometry_datatype)
     plan = walker.plan(walker.walk(algebra, {}))
     # Imported here: term_filters reads this module's term shapes (phase 3).
     from .term_filters import decide_comparisons, decide_term_functions
@@ -356,7 +366,8 @@ _Key = tuple[str, str, Any, str]
 
 
 class _Walker:
-    def __init__(self, ontology: Any) -> None:
+    def __init__(self, ontology: Any, geometry_datatype: Callable[[URIRef], str | None]) -> None:
+        self._geometry_datatype = geometry_datatype
         self._ontology = ontology
         self._any_stored_cache: frozenset[_Shape] | None = None
         # #233 part 2: what each VALUES constant's joins need of it.
@@ -574,6 +585,9 @@ class _Walker:
         if isinstance(predicate, URIRef):
             if (predicate, RDF.type, OWL.ObjectProperty) in self._ontology:
                 return frozenset({_Shape(_IRI_STORED, example=where)})
+            geometry = self._geometry_datatype(predicate)
+            if geometry is not None:
+                return frozenset({_Shape(_STORED, datatype=geometry, example=where)})
             if (predicate, RDF.type, OWL.DatatypeProperty) in self._ontology:
                 ranges = {str(r) for r in self._ontology.objects(predicate, RDFS.range)}
                 declared: str | None = None
@@ -946,7 +960,7 @@ def _same_datatype_safe(a: _Shape, b: _Shape) -> bool:
     datatype = a.datatype
     if datatype != b.datatype or datatype is None:
         return False
-    if datatype in _VALUE_COMPARED or datatype == _ANY_URI:
+    if datatype in _VALUE_COMPARED or datatype in (_ANY_URI, WKT_LITERAL):
         return True
     if datatype == _DATE:
         # An unzoned ``YYYY-MM-DD`` has one canonical lexical form in pyoxigraph;
@@ -1209,9 +1223,9 @@ def _never_same_term(constant: _Shape, other: _Shape) -> bool:
     results serialiser renders (decided 2026-12-01): an IRI-shaped string an
     IRI, another string a plain literal, an integral number an
     ``xsd:integer``, another number an ``xsd:double``, a boolean an
-    ``xsd:boolean``; never a decimal, a float, a language-tagged or another
-    typed literal. A zero-length path's node (#256), a class read as the
-    store reads it (#206), a property of several ranges, and a computed value
+    ``xsd:boolean``, an object of GeoJSON's shape a ``geo:geoJSONLiteral``;
+    never a decimal, a float, a language-tagged or another typed literal.
+    A zero-length path's node (#256), a class read as the store reads it (#206), a property of several ranges, and a computed value
     are not decided here."""
     if constant.kind not in (_LITERAL, _IRI) or other.node:
         return False
@@ -1229,7 +1243,8 @@ def _never_same_term(constant: _Shape, other: _Shape) -> bool:
             return looks_like_iri(str(constant.term))
         if constant.datatype == _DOUBLE:
             return _integral(constant.term)
-        return constant.datatype not in (_INTEGER, _BOOLEAN)
+        # A stored object may be GeoJSON, which no constant's text equals in AQL.
+        return constant.datatype not in (_INTEGER, _BOOLEAN, GEOJSON_LITERAL)
     return False
 
 
@@ -1283,7 +1298,8 @@ def _safe(a: _Shape, b: _Shape) -> bool:
                 return False
             # Only a datatype AQL compares by value: a date's lexical forms
             # ("Z" and "+00:00") and a language tag are not in the AQL value.
-            return _same_datatype_safe(copy, other)
+            # A stored object equals another when their one lexical form does.
+            return copy.datatype in JSON_DATATYPES or _same_datatype_safe(copy, other)
         if other.kind == _LITERAL:
             return _same_datatype_safe(other, copy)
         return False

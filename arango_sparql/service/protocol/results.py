@@ -34,6 +34,7 @@ performs best-effort type inference matching the legacy
 * ``int``                     → typed literal ``xsd:integer``
 * ``float``                   → typed literal ``xsd:double``
 * ``dict`` with ``_id``       → ``uri`` (the document's ArangoDB id)
+* a GeoJSON geometry          → typed literal ``geo:geoJSONLiteral``
 * ``str`` matching IRI shape  → ``uri``
 * anything else as a fallback → plain literal (``str(value)``)
 
@@ -65,6 +66,7 @@ import xml.sax.saxutils as _xml_escape
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from ...geometry_terms import GEOJSON_LITERAL, JSON_LITERAL, is_geojson_geometry, json_text
 from ...iri_shape import looks_like_iri as _looks_like_iri
 from ...translate.term_boxes import as_box
 
@@ -116,7 +118,7 @@ Classified = tuple[str, str, str | None, str | None]
 ColumnTerms = Mapping[str, Mapping[str, str]]
 
 
-def _classify_value(value: Any, term: Mapping[str, str] | None = None) -> Classified:
+def _classify_value(value: Any, term: Mapping[str, str] | None = None, geojson: bool = True) -> Classified:
     """Return ``(rdf_kind, lex_form, datatype, language)`` for *value*.
 
     ``rdf_kind`` is one of ``uri`` / ``literal`` / ``typed-literal``.
@@ -127,7 +129,7 @@ def _classify_value(value: Any, term: Mapping[str, str] | None = None) -> Classi
 
     *term* is the column's entry in ``translate()``'s ``terms`` map, if it
     has one. A boxed constant is rendered as its own term whatever *term*
-    says.
+    says. *geojson* is :func:`render_select`'s.
 
     ``None`` values are *not* expected to reach this function — the
     caller filters them out at the binding-row level so the W3C
@@ -136,12 +138,12 @@ def _classify_value(value: Any, term: Mapping[str, str] | None = None) -> Classi
     box = as_box(value)
     if box is not None:
         inner, datatype, language = box
-        return _as_term(inner, datatype, language) or _guess(inner)
+        return _as_term(inner, datatype, language) or _guess(inner, geojson)
     if term is not None:
         typed = _as_term(value, term.get("datatype", ""), term.get("language", ""))
         if typed is not None:
             return typed
-    return _guess(value)
+    return _guess(value, geojson)
 
 
 def _as_term(value: Any, datatype: str, language: str) -> Classified | None:
@@ -170,6 +172,10 @@ def _as_term(value: Any, datatype: str, language: str) -> Classified | None:
         return ("typed-literal", _decimal_lexical(value), datatype, None) if numeric else None
     if datatype in (_XSD_DOUBLE, _XSD_FLOAT):
         return ("typed-literal", repr(float(value)), datatype, None) if numeric else None
+    if datatype == GEOJSON_LITERAL and is_geojson_geometry(value):
+        return "typed-literal", json_text(value), datatype, None
+    if datatype == JSON_LITERAL and isinstance(value, (Mapping, list)):
+        return "typed-literal", json_text(value), datatype, None
     # A date, time, xsd:anyURI or other datatype is stored as its lexical form.
     return ("typed-literal", value, datatype, None) if isinstance(value, str) else None
 
@@ -190,7 +196,7 @@ def _decimal_lexical(value: int | float) -> str:
     return str(int(exact)) if exact == exact.to_integral_value() else format(exact, "f")
 
 
-def _guess(value: Any) -> Classified:
+def _guess(value: Any, geojson: bool) -> Classified:
     """*value*'s term read from its JSON value alone (the module docstring)."""
 
     if isinstance(value, bool):
@@ -211,7 +217,9 @@ def _guess(value: Any) -> Classified:
         # serialisation so the data isn't silently dropped.
         if "_id" in value and isinstance(value["_id"], str):
             return "uri", value["_id"], None, None
-        return "literal", json.dumps(value, default=str, sort_keys=True), None, None
+        if geojson and is_geojson_geometry(value):
+            return "typed-literal", json_text(value), GEOJSON_LITERAL, None
+        return "literal", json_text(value), None, None
     if isinstance(value, str):
         if _looks_like_iri(value):
             return "uri", value, None, None
@@ -219,7 +227,7 @@ def _guess(value: Any) -> Classified:
     # Lists / tuples / arbitrary objects — JSON-encode so we don't
     # crash on structured AQL return shapes, but mark them as plain
     # literals (the operator gets to see *something*).
-    return "literal", json.dumps(value, default=str, sort_keys=True), None, None
+    return "literal", json_text(value), None, None
 
 
 # ---------------------------------------------------------------------------
@@ -261,7 +269,7 @@ def _resolve_vars(
 
 
 def _bindings_json(
-    rows: Iterable[Mapping[str, Any]], vars_list: list[str], terms: ColumnTerms
+    rows: Iterable[Mapping[str, Any]], vars_list: list[str], terms: ColumnTerms, geojson: bool
 ) -> list[dict[str, dict[str, str]]]:
     out: list[dict[str, dict[str, str]]] = []
     for row in rows:
@@ -272,7 +280,7 @@ def _bindings_json(
             value = row[var]
             if value is None:
                 continue
-            kind, lex, datatype, language = _classify_value(value, terms.get(var))
+            kind, lex, datatype, language = _classify_value(value, terms.get(var), geojson)
             entry: dict[str, str] = {"type": kind, "value": lex}
             if datatype is not None:
                 entry["datatype"] = datatype
@@ -283,10 +291,12 @@ def _bindings_json(
     return out
 
 
-def _render_json_select(rows: list[Mapping[str, Any]], vars_list: list[str], terms: ColumnTerms) -> str:
+def _render_json_select(
+    rows: list[Mapping[str, Any]], vars_list: list[str], terms: ColumnTerms, geojson: bool
+) -> str:
     payload = {
         "head": {"vars": vars_list},
-        "results": {"bindings": _bindings_json(rows, vars_list, terms)},
+        "results": {"bindings": _bindings_json(rows, vars_list, terms, geojson)},
     }
     # ``ensure_ascii=False`` so unicode literals (Person names with
     # diacritics, Hebrew labels in a Bible ontology, etc.) round-trip
@@ -325,7 +335,9 @@ def _xml_text(value: str) -> str:
     return _xml_escape.escape(value)
 
 
-def _render_xml_select(rows: list[Mapping[str, Any]], vars_list: list[str], terms: ColumnTerms) -> str:
+def _render_xml_select(
+    rows: list[Mapping[str, Any]], vars_list: list[str], terms: ColumnTerms, geojson: bool
+) -> str:
     parts: list[str] = ['<?xml version="1.0" encoding="UTF-8"?>\n']
     parts.append(f'<sparql xmlns="{_xml_attr(_SPARQL_XML_NS)}">\n')
     parts.append("  <head>\n")
@@ -341,7 +353,7 @@ def _render_xml_select(rows: list[Mapping[str, Any]], vars_list: list[str], term
             value = row[var]
             if value is None:
                 continue
-            kind, lex, datatype, language = _classify_value(value, terms.get(var))
+            kind, lex, datatype, language = _classify_value(value, terms.get(var), geojson)
             attr = f' name="{_xml_attr(var)}"'
             parts.append(f"      <binding{attr}>")
             if kind == "uri":
@@ -385,7 +397,9 @@ def _render_xml_ask(value: bool) -> str:
 #   for us, including doubling embedded ``"`` characters.
 
 
-def _render_csv_select(rows: list[Mapping[str, Any]], vars_list: list[str], terms: ColumnTerms) -> str:
+def _render_csv_select(
+    rows: list[Mapping[str, Any]], vars_list: list[str], terms: ColumnTerms, geojson: bool
+) -> str:
     buf = io.StringIO()
     # ``\r\n`` is the spec-mandated line terminator (RFC 4180 §2.1);
     # the ``csv`` module's default ``\r\n`` matches.
@@ -398,7 +412,7 @@ def _render_csv_select(rows: list[Mapping[str, Any]], vars_list: list[str], term
             if value is None:
                 out_row.append("")
                 continue
-            _, lex, _, _ = _classify_value(value, terms.get(var))
+            _, lex, _, _ = _classify_value(value, terms.get(var), geojson)
             out_row.append(lex)
         writer.writerow(out_row)
     return buf.getvalue()
@@ -442,10 +456,10 @@ def _nt_literal(value: str) -> str:
     return "".join(_NT_ESCAPE.get(ch, ch) for ch in value)
 
 
-def _tsv_cell(value: Any, term: Mapping[str, str] | None = None) -> str:
+def _tsv_cell(value: Any, term: Mapping[str, str] | None, geojson: bool) -> str:
     if value is None:
         return ""
-    kind, lex, datatype, language = _classify_value(value, term)
+    kind, lex, datatype, language = _classify_value(value, term, geojson)
     if kind == "uri":
         return f"<{lex}>"
     if kind == "typed-literal":
@@ -455,11 +469,13 @@ def _tsv_cell(value: Any, term: Mapping[str, str] | None = None) -> str:
     return f'"{_nt_literal(lex)}"'
 
 
-def _render_tsv_select(rows: list[Mapping[str, Any]], vars_list: list[str], terms: ColumnTerms) -> str:
+def _render_tsv_select(
+    rows: list[Mapping[str, Any]], vars_list: list[str], terms: ColumnTerms, geojson: bool
+) -> str:
     lines: list[str] = []
     lines.append("\t".join(f"?{v}" for v in vars_list))
     for row in rows:
-        lines.append("\t".join(_tsv_cell(row.get(v), terms.get(v)) for v in vars_list))
+        lines.append("\t".join(_tsv_cell(row.get(v), terms.get(v), geojson) for v in vars_list))
     return "\n".join(lines) + "\n"
 
 
@@ -496,12 +512,18 @@ def render_select(
     *,
     explicit_vars: Iterable[str] | None = None,
     terms: ColumnTerms | None = None,
+    geojson: bool = True,
 ) -> str:
     """Serialise *rows* as the W3C SELECT-form payload for
     *media_type*.
 
     *terms* is ``translate()``'s ``terms`` map: the term of each column
     whose values are all literals of one datatype (module docstring).
+
+    *geojson* says that an object of GeoJSON's shape is GeoJSON where *terms*
+    does not name its column. It is false for a mapping that holds JSON
+    coordinates other than longitude and latitude
+    (``SchemaResolver.holds_projected_geojson``).
 
     *explicit_vars* lets the route pass the projected variable list
     so the head's ``vars`` is correct even when ``rows`` is empty
@@ -519,7 +541,7 @@ def render_select(
         raise ValueError(f"unsupported media type for SELECT: {media_type!r}")
     rows_list = list(rows)
     vars_list = _resolve_vars(rows_list, explicit_vars)
-    return _SELECT_RENDERERS[fmt](rows_list, vars_list, terms or {})
+    return _SELECT_RENDERERS[fmt](rows_list, vars_list, terms or {}, geojson)
 
 
 def render_ask(media_type: str, value: bool) -> str:

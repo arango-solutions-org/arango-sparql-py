@@ -31,7 +31,12 @@ from rdflib import URIRef
 from rdflib.plugins.sparql.parserutils import CompValue
 
 from ..errors import UnsupportedSparqlError
-from .geo_functions import GEO_ERROR, GEOSPARQL_FUNCTION_NAMESPACE, check_geo_functions
+from .geo_functions import (
+    GEO_ERROR,
+    GEOSPARQL_FUNCTION_NAMESPACE,
+    check_geo_functions,
+    check_geojson_constants,
+)
 from .paths import path_iris
 from .predicates import PREDICATE_ERROR
 
@@ -44,7 +49,8 @@ SEARCH_NAMESPACE = "urn:arango-sparql:fn#"
 def check_extension_iris(algebra: Any, resolver: SchemaResolver) -> None:
     """Raise :class:`~arango_sparql.errors.UnsupportedSparqlError` for the first
     reserved IRI in *algebra* that nothing answers, or registered predicate
-    inside a property path, and for a GeoSPARQL call nothing can answer."""
+    inside a property path, and for a GeoSPARQL call or a geometry constant
+    nothing can answer."""
     registered = resolver.predicates
     for kind, iri in _uses(algebra):
         if kind == "path" and iri in registered:
@@ -62,6 +68,7 @@ def check_extension_iris(algebra: Any, resolver: SchemaResolver) -> None:
         if iri.startswith(SEARCH_NAMESPACE) and (kind == "function" or iri not in registered):
             raise UnsupportedSparqlError(_search_message(kind, iri, registered), code=PREDICATE_ERROR)
     check_geo_functions(algebra, resolver)
+    check_geojson_constants(algebra, resolver)
 
 
 def _search_message(kind: str, iri: str, registered: Collection[str]) -> str:

@@ -136,7 +136,7 @@ def translate(
     check_extension_iris(parsed.algebra, resolver)
     # A join on terms its AQL would compare by value alone is answered with
     # the constants it needs boxed, or refused (#233).
-    term_plan = check_term_joins(parsed.algebra, resolver.ontology)
+    term_plan = check_term_joins(parsed.algebra, resolver.ontology, resolver.geometry_datatype)
     features = query_features(parsed.algebra)
     builder = AqlQueryBuilder(seed_params=params or {})
     # A traversal on a cluster must name what it may reach (ERR 1521).

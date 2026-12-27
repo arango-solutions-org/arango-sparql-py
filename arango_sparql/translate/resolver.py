@@ -44,6 +44,7 @@ from rdflib import OWL, RDF, RDFS, Graph, Literal, Namespace, URIRef
 from rdflib.collection import Collection
 
 from ..errors import AqlEmitError, SchemaResolutionError
+from ..geometry_terms import JSON_LITERAL
 from .advisories import AdvisoryLog
 from .builder import parse_flag
 from .index_records import GeoIndexes, UriIndexes, analyze_geo_indexes, analyze_uri_indexes
@@ -952,6 +953,22 @@ class SchemaResolver(AdvisoryLog):
         stored = {"field": "attributeName", "path": "attributePath"}
         other: dict[str, Any] = {k: self._physical_string(ref, name) for k, name in stored.items()}
         return read_geometry_annotations(key, values, {**other, "multiValued": self._multi_valued(ref, key)})
+
+    def geometry_datatype(self, ref: URIRef) -> str | None:
+        """The RDF datatype of the geometry property *ref* declares, or ``None``."""
+        geometry = self._geometry(ref, str(ref))
+        return None if geometry is None else geometry.datatype
+
+    def holds_projected_geojson(self) -> bool:
+        """Whether a property holds JSON coordinates that are not longitude and
+        latitude, so that a value of GeoJSON's shape may not be GeoJSON."""
+        try:
+            return any(
+                prop.geometry is not None and prop.geometry.datatype == JSON_LITERAL
+                for prop in self._geometries().values()
+            )
+        except SchemaResolutionError:
+            return True  # an unreadable declaration: claim nothing
 
     def fans_out(self, prop: ResolvedProperty) -> bool:
         """Whether a read of datatype property *prop* is one row per list element:

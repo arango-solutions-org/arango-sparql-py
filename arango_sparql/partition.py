@@ -147,7 +147,9 @@ def translate_partition(
         )
 
     check_extension_iris(parsed.algebra, resolver)
-    term_plan = check_term_joins(parsed.algebra, resolver.ontology)  # #233, as in api.translate
+    term_plan = check_term_joins(
+        parsed.algebra, resolver.ontology, resolver.geometry_datatype
+    )  # #233, as in api.translate
     key_vars = [k.lstrip("?") for k in canonical_keys]
     builder = AqlQueryBuilder()
     # A traversal on a cluster must name what it may reach (ERR 1521).

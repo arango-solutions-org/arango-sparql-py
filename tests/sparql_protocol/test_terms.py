@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from arango_sparql.api import translate
 from arango_sparql.service.routes import protocol as _protocol
+from arango_sparql.translate.resolver import SchemaResolver
 from arango_sparql.translate.term_boxes import BOX_TAG
 
 from .conftest import CONSTRUCT_QUERY, set_aql_rows
@@ -70,3 +71,37 @@ def test_a_construct_does_not_keep_boxes(
     )
     assert resp.status_code == 200, resp.text
     assert translations[-1]["keep_boxes"] is False
+
+
+@pytest.mark.parametrize("projected", [False, True])
+@pytest.mark.parametrize(
+    ("query", "accept"),
+    [
+        (
+            "SELECT ?g WHERE { ?p a <http://ex.org/Person> ; <http://ex.org/at> ?g }",
+            "text/tab-separated-values",
+        ),
+        (CONSTRUCT_QUERY, "application/n-triples"),
+    ],
+)
+def test_a_geometry_is_a_geojson_literal_unless_the_mapping_says_otherwise(
+    client: TestClient,
+    session_token: str,
+    monkeypatch: pytest.MonkeyPatch,
+    query: str,
+    accept: str,
+    projected: bool,
+) -> None:
+    """WP-EXT-GEO-OUT: the route tells both serialisers what the mapping holds."""
+    monkeypatch.setattr(SchemaResolver, "holds_projected_geojson", lambda self: projected)
+    point = {"type": "Point", "coordinates": [13.4, 52.5]}
+    triple = {"subject": "http://ex.org/s", "predicate": "http://ex.org/p", "object": point}
+    set_aql_rows(session_token, [{"g": point}] if query.startswith("SELECT") else [[triple]])
+    resp = client.get(
+        "/sparql",
+        params={"query": query},
+        headers={"X-Arango-Session": session_token, "Accept": accept},
+    )
+    assert resp.status_code == 200, resp.text
+    assert "Point" in resp.text
+    assert ("^^<http://www.opengis.net/ont/geosparql#geoJSONLiteral>" in resp.text) is not projected

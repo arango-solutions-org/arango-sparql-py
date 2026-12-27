@@ -25,7 +25,7 @@ It never returns a silently wrong answer.
 | | Python API | Service, UI, CLI | Editor | NL | Live tests |
 | --- | --- | --- | --- | --- | --- |
 | Text | ✅ `text_match_handler` | ❌ | ❌ | ❌ | ✅ |
-| Geo | ✅ four `geof:` functions | ⚠️ the queries run; a geometry in the results is still an untyped object (WP-EXT-GEO-OUT) | ❌ | ❌ | ✅ |
+| Geo | ✅ four `geof:` functions | ✅ the queries run, and a geometry in the results is a `geo:geoJSONLiteral` | ❌ | ❌ | ✅ |
 | Vector | ⚠️ example handler in a test; failed live until WP-EXT-VECFIX (§2, F1) | ❌ | ❌ | ❌ | ❌ |
 
 CDF's Arango adapter already uses `text_match_handler`, so its behaviour and
@@ -152,7 +152,7 @@ Each row is one small pull request that ships with its spec text and tests.
 | **WP-EXT-GEO-WKT** ✅ | `arango_query_core.geometry`, released in 0.3.2: WKT or GeoJSON → checked GeoJSON (POINT, LINESTRING, POLYGON and their MULTI forms). It lives there because `arango-cypher-py` needs it too (§7.1). No new dependency. Here: raise the `arango-query-core` floor to the release that has it, and map its `GeometryError` to `E_GEO` | Bad WKT, other CRS, out-of-range coordinates and the rings of F15, F18 and F20 are refused or repaired; either ring direction gives one answer (F14, F19); on random shapes, ArangoDB answers null for none that is accepted |
 | **WP-EXT-GEO-FN** ✅ | `translate/geo_functions.py`, called from `translate_function`, with the null-safe shapes from F3–F5, F13, F17, F23 and F24; the advisory `W_SCHEMA_GEO_INDEX_MISSING` | Goldens; answers equal pyoxigraph's, with and without the index; the plan contains an `IndexNode` where §6.9.2 says so |
 | **WP-EXT-GEO-MAP** ✅ | Read `geometry` from the mapping: `encoding`, `fields`, `model`, `srid`. GeoJSON, `[lon, lat]` and separate latitude/longitude fields run; WKT and planar are refused. `translate/stored_geometry.py` turns bare numbers into GeoJSON where they are read. Also avoids the index of F25 | Reader accepts the key **before** the analyzer writes it (§7); each encoding answers as pyoxigraph does, with and without its index, and beside a misleading one |
-| **WP-EXT-GEO-OUT** | Return geometries as `geo:geoJSONLiteral` in JSON, XML, CSV and TSV | Round-trip tests per format |
+| **WP-EXT-GEO-OUT** ✅ | Return geometries as `geo:geoJSONLiteral` in JSON, XML, CSV and TSV, and in `CONSTRUCT` and `DESCRIBE`; `geo:wktLiteral` and `rdf:JSON` where the mapping says so (`geometry_terms.py`). Refuse a GeoJSON constant compared with stored data, which would match nothing | Round-trip tests per format, read by pyoxigraph and rdflib; stored as WKT, the terms are pyoxigraph's |
 
 ### Phase 2 — Text for everyone
 

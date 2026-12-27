@@ -844,17 +844,19 @@ def _execute_protocol_query(request: Request, query: str) -> Response:
     explicit_vars = (
         [str(v) for v in parsed.explicit_projection] if parsed.explicit_projection is not None else None
     )
+    geojson = not resolver.holds_projected_geojson()
     if form is QueryForm.ASK:
         ask_value = _coerce_ask_value(bindings)
         body_text = render_ask(media_type, ask_value)
     elif form in (QueryForm.CONSTRUCT, QueryForm.DESCRIBE):
-        body_text = render_construct(media_type, bindings)
+        body_text = render_construct(media_type, bindings, geojson=geojson)
     else:
         body_text = render_select(
             media_type,
             (b for b in bindings if isinstance(b, dict)),
             explicit_vars=explicit_vars,
             terms=transpiled.terms,
+            geojson=geojson,
         )
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)

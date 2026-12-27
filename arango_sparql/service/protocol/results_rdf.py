@@ -67,12 +67,12 @@ those as literals).
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterable, Mapping
 from typing import Any
 
 from rdflib import BNode, Graph, Literal, URIRef
 
+from ...geometry_terms import GEOJSON_LITERAL, is_geojson_geometry, json_text
 from ...iri_shape import looks_like_iri as _looks_like_iri
 
 __all__ = [
@@ -114,7 +114,7 @@ _RDFLIB_FORMAT: dict[str, str] = {
 _BNODE_PREFIX = "_:"
 
 
-def _term_for_value(value: Any, *, predicate: bool = False) -> Any | None:
+def _term_for_value(value: Any, *, predicate: bool = False, geojson: bool = True) -> Any | None:
     """Rehydrate an AQL-row scalar into an rdflib term.
 
     Returns ``None`` if the value is itself ``None`` — the caller drops
@@ -126,7 +126,8 @@ def _term_for_value(value: Any, *, predicate: bool = False) -> Any | None:
     but predicates are constrained to URIs — we coerce string
     predicates into ``URIRef`` even when they don't pass the IRI
     heuristic (e.g. a CONSTRUCT template with a constant predicate that
-    rdflib expanded into a plain prefixed name).
+    rdflib expanded into a plain prefixed name). *geojson* is
+    :func:`render_construct`'s.
     """
 
     if value is None:
@@ -146,10 +147,12 @@ def _term_for_value(value: Any, *, predicate: bool = False) -> Any | None:
         candidate = value.get("_uri") or value.get("_id")
         if isinstance(candidate, str) and candidate:
             return URIRef(candidate)
+        if geojson and is_geojson_geometry(value):
+            return Literal(json_text(value), datatype=URIRef(GEOJSON_LITERAL))
         # Inline sub-document with no identity — serialise as JSON so
         # the operator sees *something* rather than the row being
         # silently dropped.
-        return Literal(json.dumps(value, default=str, sort_keys=True))
+        return Literal(json_text(value))
     if isinstance(value, str):
         if value.startswith(_BNODE_PREFIX):
             return BNode(value[len(_BNODE_PREFIX) :] or None)
@@ -158,7 +161,7 @@ def _term_for_value(value: Any, *, predicate: bool = False) -> Any | None:
         return Literal(value)
     # Lists / arbitrary objects — JSON-encode so we don't crash on
     # structured AQL return shapes. Plain literal.
-    return Literal(json.dumps(value, default=str, sort_keys=True))
+    return Literal(json_text(value))
 
 
 def _flatten_rows(rows: Iterable[Any]) -> Iterable[Mapping[str, Any]]:
@@ -188,7 +191,7 @@ def _flatten_rows(rows: Iterable[Any]) -> Iterable[Mapping[str, Any]]:
         # not Mappings or lists — skip silently.
 
 
-def _rows_to_graph(rows: Iterable[Any]) -> Graph:
+def _rows_to_graph(rows: Iterable[Any], geojson: bool = True) -> Graph:
     """Materialise a :class:`rdflib.Graph` from the cursor rows.
 
     Triples with any unbound component (``None`` after rehydration)
@@ -202,7 +205,7 @@ def _rows_to_graph(rows: Iterable[Any]) -> Graph:
     for triple in _flatten_rows(rows):
         s = _term_for_value(triple.get("subject"))
         p = _term_for_value(triple.get("predicate"), predicate=True)
-        o = _term_for_value(triple.get("object"))
+        o = _term_for_value(triple.get("object"), geojson=geojson)
         if s is None or p is None or o is None:
             continue
         # rdflib requires the predicate to be a URIRef; if our
@@ -218,6 +221,8 @@ def _rows_to_graph(rows: Iterable[Any]) -> Graph:
 def render_construct(
     media_type: str,
     rows: Iterable[Any],
+    *,
+    geojson: bool = True,
 ) -> str:
     """Serialise *rows* as the RDF wire format for *media_type*.
 
@@ -225,7 +230,7 @@ def render_construct(
     same row shape for both (a list of ``{subject, predicate, object}``
     dicts per cursor row). rdflib handles the wire-format writing so
     we get Turtle/N-Triples/RDF-XML/JSON-LD without owning four
-    serialisers ourselves.
+    serialisers ourselves. *geojson* is as in :func:`.results.render_select`.
 
     Raises :class:`ValueError` for an unknown media type — the route
     layer must always negotiate against the supported list before
@@ -235,7 +240,7 @@ def render_construct(
     fmt = MEDIA_TYPE_TO_RDF_FORMAT.get(media_type)
     if fmt is None:
         raise ValueError(f"unsupported media type for CONSTRUCT/DESCRIBE: {media_type!r}")
-    g = _rows_to_graph(rows)
+    g = _rows_to_graph(rows, geojson)
     # JSON-LD wants ``json-ld`` format; rdflib's ``serialize`` returns
     # ``bytes`` by default — we coerce to ``str`` so the route's
     # PlainTextResponse can use it directly without binary handling.

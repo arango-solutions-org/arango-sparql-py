@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from ..errors import SparqlError
+from ..geometry_terms import GEOJSON_LITERAL, JSON_LITERAL, WKT_LITERAL, XSD_STRING
 
 # ---------------------------------------------------------------------------
 # Typed error
@@ -185,6 +186,15 @@ class GeometryMapping:
         if self.encoding == "wkt":
             return "it is stored as WKT text, which ArangoDB's geo functions do not read"
         return None
+
+    @property
+    def datatype(self) -> str:
+        """The RDF datatype of the value a query reads (PRD §6.9.3)."""
+        wgs84 = self.model == "geography" and self.srid == WGS84_SRID
+        if self.encoding == "wkt":
+            # A WKT literal with no CRS prefix means longitude and latitude.
+            return WKT_LITERAL if wgs84 else XSD_STRING
+        return GEOJSON_LITERAL if wgs84 else JSON_LITERAL
 
     @property
     def is_point_of_numbers(self) -> bool:

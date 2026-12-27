@@ -142,7 +142,8 @@ SPARQL raises a type error (issues #82, #255).
 - **Geospatial:** four GeoSPARQL functions, `geof:distance`, `geof:sfWithin`,
   `geof:sfIntersects` and `geof:sfContains`, each taking a stored geometry and a
   WKT constant (`translate/geo_functions.py`). Any other `geof:` name is refused
-  (`E_GEO`).
+  (`E_GEO`). A geometry in the results is a `geo:geoJSONLiteral`, or a
+  `geo:wktLiteral` where the mapping says it is stored as WKT.
 - **Text and vector:** a library caller can register a predicate; a text handler
   comes with the library. The service registers none yet, so it refuses `fn:` names
   (`E_PREDICATE`). Status and order of work:
