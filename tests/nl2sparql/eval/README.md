@@ -33,7 +33,7 @@ Files:
 Install the repo plus the `nl` extra (rule 100 — use `uv`, not bare `pip`):
 
 ```bash
-uv sync --extra dev --extra nl   # pytest and pyoxigraph; arango-query-core, rank_bm25
+uv sync --extra dev --extra nl   # dev: pytest, pyoxigraph; nl: rank_bm25, LLM clients
 # or:  pip install -e '.[dev,nl]'
 ```
 

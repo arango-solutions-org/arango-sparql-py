@@ -3739,12 +3739,13 @@ Not a dependency in either direction. Both depend on the shared
 - **Shared UI patterns** — §10 explicitly mirrors the sister's
   workbench so a developer fluent in one is immediately productive
   in the other.
-- **Shared core** (`arango-query-core`, on PyPI, extra `[nl]`): the NL engine,
-  its postconditions and few-shot retrieval, and the conceptual mapping model
-  live there, and its `geometry` helpers will serve §6.9. The resolver, the
-  schema cache, the fingerprint policy and the analyzer integration are still
-  separate in each project; moving them is a v1.x carve-out, not a v1.0
-  deliverable.
+- **Shared core** (`arango-query-core`, on PyPI, a core dependency here): the NL
+  engine, its postconditions and few-shot retrieval, the conceptual mapping model
+  and the WKT rules of §6.9.3 live there. The translator imports those rules when
+  it loads. Translating MUST need no extra; `[nl]` adds only what the NL engine
+  needs. The resolver, the schema cache, the fingerprint policy and the analyzer
+  integration are still separate in each project; moving them is a v1.x
+  carve-out, not a v1.0 deliverable.
 
 ---
 

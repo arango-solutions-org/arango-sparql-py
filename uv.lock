@@ -84,6 +84,7 @@ name = "arango-sparql-py"
 version = "0.16.0"
 source = { editable = "." }
 dependencies = [
+    { name = "arango-query-core" },
     { name = "fastapi" },
     { name = "opentelemetry-api" },
     { name = "pydantic" },
@@ -122,7 +123,6 @@ dev = [
 ]
 nl = [
     { name = "anthropic" },
-    { name = "arango-query-core" },
     { name = "openai" },
     { name = "pyyaml" },
     { name = "rank-bm25" },
@@ -145,7 +145,7 @@ deploy = [
 [package.metadata]
 requires-dist = [
     { name = "anthropic", marker = "extra == 'nl'", specifier = ">=0.20.0" },
-    { name = "arango-query-core", marker = "extra == 'nl'", specifier = ">=0.3.2,<0.4.0" },
+    { name = "arango-query-core", specifier = ">=0.3.2,<0.4.0" },
     { name = "arango-query-core", extras = ["dense"], marker = "extra == 'dense'", specifier = ">=0.3.2,<0.4.0" },
     { name = "arango-sparql-py", extras = ["analyzer"], marker = "extra == 'dev'" },
     { name = "arango-sparql-py", extras = ["analyzer"], marker = "extra == 'service'" },

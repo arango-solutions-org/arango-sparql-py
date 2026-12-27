@@ -32,11 +32,15 @@ dependency, `arangodb-schema-analyzer[...]` — whose band is declared only in
 `docs/architecture/PRD.md` §12.1):
 
 ```toml
-# [nl] extra
+# core dependency (only an extra's through 0.16.0)
 "arango-query-core>=0.3.2,<0.4.0"
 # [dense] extra
 "arango-query-core[dense]>=0.3.2,<0.4.0"
 ```
+
+It is a core dependency because the translator imports it when it loads, so a
+plain install needs it to translate anything
+(`tests/test_packaging_smoke.py::test_a_plain_install_can_translate`).
 
 The floor is 0.3.2, the first release with the WKT rules the `geof:` functions
 use (`geometry_from_wkt`, PRD §6.9.3). It must never drop below 0.2.3, the first
@@ -111,7 +115,8 @@ the same tag is a clean no-op on arango-solutions-org.
    ```bash
    git tag -a v<version> -m "Release <version>" && git push origin v<version>
    ```
-6. Verify: `pip install arango-sparql-py==<version>` in a clean venv.
+6. Verify: `pip install arango-sparql-py==<version>` in a clean venv, with no
+   extras, and run `python -c "import arango_sparql.api"` there.
 7. CDF pins this package **exactly** (`deploy/pins/arango-sparql-py.txt`, its
    CC-9): move that pin by a CDF PR and run CDF's engine-free suite and live
    golden gate on it.
