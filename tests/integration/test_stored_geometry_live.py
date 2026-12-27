@@ -15,9 +15,9 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
+from arango_query_core import record_search_indexes
 from rdflib import Graph
 
-from arango_sparql.schema.acquire import _record_geo_index_flags
 from arango_sparql.translate.index_records import analyze_geo_indexes
 from arango_sparql.translate.mapping import MappingBundle, MappingSource
 from arango_sparql.translate.resolver import SchemaResolver
@@ -254,7 +254,7 @@ def test_a_geojson_property_survives_an_index_made_without_the_flag(db: Any, bes
             physical_mapping={"entities": {"Site": entity}, "relationships": {}},
             source=MappingSource(kind="analyzer"),
         )
-        _record_geo_index_flags(db, bundle)
+        record_search_indexes(db, bundle.physical_mapping)
         resolver.geo_indexes = analyze_geo_indexes(bundle)
         for test in _TESTS.values():
             query = _SHAPES["required"].replace("@", test)

@@ -59,6 +59,7 @@ from arango_sparql.schema.fingerprint import (
     bundle_shape_fingerprint,
     compute_bundle_fingerprint,
 )
+from arango_sparql.schema.search_catalog import SearchCatalog, search_catalog, text_indexes
 
 __all__ = [
     "ANALYZER_INSTALL_HINT",
@@ -74,6 +75,7 @@ __all__ = [
     "FingerprintDrift",
     "L2_COLLECTION_NAME",
     "RptDetectionResult",
+    "SearchCatalog",
     "SchemaType",
     "SchemaCache",
     "Strategy",
@@ -91,4 +93,6 @@ __all__ = [
     "db_counts_fingerprint",
     "db_shape_fingerprint",
     "detect_rpt_pattern",
+    "search_catalog",
+    "text_indexes",
 ]

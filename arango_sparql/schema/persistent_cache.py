@@ -70,6 +70,7 @@ CACHE_SCHEMA_VERSION: int = 1
 _PRODUCER_MODULES: tuple[str, ...] = (
     "arango_sparql.schema.acquire",
     "arango_sparql.schema.detect",
+    "arango_query_core.search_catalog",
     "arango_sparql.translate.mapping",
 )
 
