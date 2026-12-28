@@ -42,7 +42,7 @@ _SIMPLE = re.compile(r"@?[A-Za-z_][A-Za-z0-9_]*(?:\.(?:[A-Za-z_][A-Za-z0-9_]*|`[
 
 def _named(builder: AqlQueryBuilder, operands: Sequence[str]) -> tuple[list[str], list[str]]:
     """Each operand as a name to read it by, and the ``FOR`` lines naming the
-    ones too costly to repeat (each read once, as :meth:`_chain_binary` does)."""
+    ones too costly to repeat (each read once, as :func:`.expressions._chain_binary` does)."""
     names: list[str] = []
     loops: list[str] = []
     for operand in operands:
