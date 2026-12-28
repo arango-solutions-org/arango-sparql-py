@@ -53,6 +53,7 @@ from .bundle_graph import (
     synthesize_graph_from_bundle,
     triples_tables,
 )
+from .edge_reach import EdgeReach, edge_reach
 from .index_records import GeoIndexes, UriIndexes, analyze_geo_indexes, analyze_uri_indexes
 from .mapping import GeometryMapping, MappingError, RelationshipStyle, property_field_path
 from .predicates import PredicateHandler
@@ -64,15 +65,6 @@ if TYPE_CHECKING:
     from .mapping import MappingBundle
 
 _LOCAL_NAME_RE = re.compile(r"[#/]([^#/]+)$")
-
-#: An edge collection's ``(domain, range)`` document collections; ``None``
-#: for an end the mapping leaves open (:meth:`SchemaResolver.traversal_reach`).
-EdgeReach = tuple[tuple[str, ...] | None, tuple[str, ...] | None]
-
-
-def _merge_end(a: tuple[str, ...] | None, b: tuple[str, ...] | None) -> tuple[str, ...] | None:
-    return None if a is None or b is None else tuple(sorted({*a, *b}))
-
 
 #: ``phys:mappingStyle`` values a class may carry (PRD §6.1). ``LABELS`` is
 #: arango-schema-analyzer's label-array style and ``MULTI_LABEL`` / ``UNION``
@@ -1233,66 +1225,8 @@ class SchemaResolver(AdvisoryLog):
         """
         if self._traversal_reach is None:
             with self._quietly():
-                self._traversal_reach = self._edge_reach()
+                self._traversal_reach = edge_reach(self)
         return self._traversal_reach
-
-    def _edge_reach(self) -> dict[str, EdgeReach]:
-        reach: dict[str, EdgeReach] = {}
-        for prop_iri in sorted(self.ontology.subjects(RDF.type, OWL.ObjectProperty), key=str):
-            if not isinstance(prop_iri, URIRef):
-                continue
-            try:
-                prop = self.resolve_property(prop_iri)
-            except SchemaResolutionError:
-                continue
-            if not prop.edge_collection:
-                continue
-            ends = (
-                self._end_collections(self.class_list(prop_iri, RDFS.domain)),
-                self._end_collections(self.class_list(prop_iri, RDFS.range)),
-            )
-            seen = reach.get(prop.edge_collection)
-            if seen is not None:
-                ends = (_merge_end(seen[0], ends[0]), _merge_end(seen[1], ends[1]))
-            reach[prop.edge_collection] = ends
-        return reach
-
-    def _end_collections(self, class_iris: tuple[str, ...]) -> tuple[str, ...] | None:
-        if not class_iris:
-            return None
-        out: set[str] = set()
-        for iri in self._with_subclasses(class_iris):
-            if not self.declares_class(iri) or self.is_reified_entry(iri):
-                return None
-            try:
-                resolved = self.resolve_class(iri)
-                members = self.supertype_members(iri) if resolved.style == "UNION" else (resolved,)
-            except SchemaResolutionError:
-                return None
-            for member in members:
-                if member.style == "RPT" or not member.collection:
-                    return None
-                out.update(member.shard_family or (member.collection,))
-        return tuple(sorted(out))
-
-    def _with_subclasses(self, class_iris: tuple[str, ...]) -> list[str]:
-        """*class_iris* and every transitive ``rdfs:subClassOf`` descendant, in
-        IRI order. A subclass instance is an instance of the class, so a walk
-        into the class may reach the subclass's own collection. A cycle in
-        the hierarchy is walked once."""
-        seen: set[str] = set()
-        pending = list(class_iris)
-        while pending:
-            iri = pending.pop()
-            if iri in seen:
-                continue
-            seen.add(iri)
-            pending.extend(
-                str(sub)
-                for sub in self.ontology.subjects(RDFS.subClassOf, URIRef(iri))
-                if isinstance(sub, URIRef)
-            )
-        return sorted(seen)
 
     def described_sources(self) -> tuple[tuple[str, ...], tuple[ResolvedClass, ...]]:
         """Deprecated alias of :meth:`store_sources` (shipped in 0.8.1 for
