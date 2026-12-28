@@ -287,7 +287,7 @@ def ensure_subject_alias(visitor: AlgebraVisitor, subject: Any, prop: Any | None
     it as a document. Property-path sequence expansion produces
     exactly this shape: ``?s :p/:q ?o`` desugars to
     ``?s :p ?_path_1 . ?_path_1 :q ?o``, and the second triple's
-    ``_ensure_subject_alias(?_path_1)`` call needs to join the
+    ``ensure_subject_alias(?_path_1)`` call needs to join the
     fresh FOR's ``_uri`` to the prior expression so the
     intermediate is not a free Cartesian-product variable. Object
     triples already handle this on the right-hand side

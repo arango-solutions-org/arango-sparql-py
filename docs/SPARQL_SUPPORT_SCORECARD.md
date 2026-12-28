@@ -115,7 +115,7 @@ mis-translated.
 ## 6. Expressions & built-in functions
 
 **Operators — ✅ complete:** relational `= != < <= > >=`, `IN` / `NOT IN`,
-logical `&& || !`, arithmetic `+ - * /` (`visitor.py::_translate_expr`), and `xsd:dateTime ± xsd:duration`
+logical `&& || !`, arithmetic `+ - * /` (`expressions.py::translate_expr`), and `xsd:dateTime ± xsd:duration`
 (`date_arithmetic.py`).
 
 **Built-in functions — 45+ supported** (`filter_builtins.py`):

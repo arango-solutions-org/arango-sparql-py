@@ -89,7 +89,7 @@ def test_minus_exists_golden(
        ``minus_disjoint_vars_is_noop`` case would gain spurious
        LET / FILTER clauses (it must stay a bare passthrough).
     3. **CONSTRUCT WHERE template synthesis** — if the BGP-walk
-       in ``_collect_bgp_triples`` started picking up triples in
+       in ``collect_bgp_triples`` started picking up triples in
        a different order or scope, the synthesised template would
        reorder or balloon visibly.
     """

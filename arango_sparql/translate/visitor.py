@@ -690,7 +690,7 @@ class AlgebraVisitor:
         # a nested FOR, so a triple whose subject is already known (a
         # constant, an outer binding, an earlier triple's object) should
         # come before one that scans a whole predicate — LDBC IS1 went from
-        # a 327 k-row scan to an index lookup per step. ``_order_bgp`` does
+        # a 327 k-row scan to an index lookup per step. ``order_bgp`` does
         # both; a BGP is a conjunction, so the order never changes answers.
         bound = set(self.state.var_to_expr) | set(self.state.var_to_doc_alias)
         # A relationship node (D8) is bound by its entry triple

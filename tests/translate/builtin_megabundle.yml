@@ -231,7 +231,7 @@ cases:
     # ``_:b0 :p ?x`` — the BNode is an existentially-quantified
     # variable scoped to the BGP. The substitution mints
     # ``_bn_<bgp_id>_b0`` as the internal Variable name and the
-    # standard ``_bind_subject`` machinery anchors it on the
+    # standard ``bind_subject`` machinery anchors it on the
     # default collection (no class hint), so the AQL is
     # identical to ``?freshvar :p ?x``.
     sparql: |

@@ -20,6 +20,17 @@ from .expression_errors import can_be_null
 if TYPE_CHECKING:
     from .visitor import AlgebraVisitor
 
+# rdflib ``Aggregate_<Name>`` → AQL aggregate function. rdflib
+# synthesises a Sample for every GROUP BY variable the query projects
+# (the SPARQL spec's "any value within the group, since they're all
+# equal anyway"); those become COLLECT key aliases instead
+# (``_is_group_key_sample``). A SAMPLE the query writes over anything
+# else is a real aggregate: AQL's MAX returns one of the group's values
+# and skips null, as SPARQL's Sample skips an unbound value (#58).
+# The class names rdflib uses (e.g. ``Aggregate_Count``) — note no
+# trailing underscore, despite ``pprintAlgebra`` rendering them as
+# ``Aggregate_Count_{...}`` (the ``_{`` is a separator before the
+# attribute-dict repr, not part of the name).
 SPARQL_AGG_TO_AQL = {
     "Aggregate_Count": "COUNT",
     "Aggregate_Sum": "SUM",
@@ -192,7 +203,7 @@ def emit_aggregate_join(visitor: AlgebraVisitor, node: Any) -> Any:
             # separator; the user can override via ``SEPARATOR=…``,
             # which rdflib stores as an rdflib ``Literal`` on
             # ``agg.separator``. Push the separator through
-            # ``_term_to_python`` so it goes into the bind-vars
+            # ``term_to_python`` so it goes into the bind-vars
             # dict as a plain string (rdflib Literals don't
             # JSON-encode cleanly).
             #

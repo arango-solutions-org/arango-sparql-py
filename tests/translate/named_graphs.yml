@@ -197,7 +197,7 @@ cases:
     # arms. Without explicit scope-stack propagation in
     # ``union_paths._spawn_child``, each per-arm child visitor
     # would start with an empty ``graph_scope`` and
-    # ``_apply_graph_scope`` would never fire, dropping ``?g`` on
+    # ``apply_graph_scope`` would never fire, dropping ``?g`` on
     # the floor — the bug that historically failed W3C
     # ``property-path/pp35`` with the misleading
     # ``FILTER references unbound variable ?g`` diagnostic.

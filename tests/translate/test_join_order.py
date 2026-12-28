@@ -1,4 +1,4 @@
-"""Unit tests for the visitor's binding-aware BGP join order (``_order_bgp``).
+"""Unit tests for the visitor's binding-aware BGP join order (``order_bgp``).
 
 A BGP is a conjunction, so the order never changes an answer; it decides how
 many rows each nested FOR touches. Found by the LDBC harness (PRD §13.6): the

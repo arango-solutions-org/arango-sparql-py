@@ -191,7 +191,7 @@ def _emit_rpt_branch(
     # EVERY predicate on this subject.
     record_var_expr(visitor, predicate, attribute_ref(triples_alias, rpt_class.predicate_column))
     # ``?o`` follows the same NOT_NULL shape as
-    # _emit_rpt_property_triple's Variable branch.
+    # emit_rpt_property_triple's Variable branch.
     coalesce_expr = triple_object_ref(triples_alias, rpt_class)
     if isinstance(obj, Variable):
         o_name = str(obj)

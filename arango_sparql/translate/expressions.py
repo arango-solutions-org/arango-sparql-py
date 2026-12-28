@@ -23,6 +23,8 @@ from .term_filters import emit_comparison
 if TYPE_CHECKING:
     from .visitor import AlgebraVisitor
 
+# SPARQL → AQL operator map for RelationalExpression. SPARQL uses
+# ``=`` / ``!=`` for equality; AQL needs ``==`` / ``!=``.
 RELATIONAL_OP_MAP = {
     "=": "==",
     "!=": "!=",

@@ -117,7 +117,7 @@ def enforce_classes_tenant_scope(
     for cls, placeholder in zip(listed, placeholders, strict=True):
         if placeholder is None:
             continue
-        assert cls.tenant_field is not None  # tenant_scoped_classes / _tenant_placeholder guarantee it
+        assert cls.tenant_field is not None  # tenant_scoped_classes / tenant_placeholder guarantee it
         member = _membership(target, alias, cls, listed, spans_collections)
         test = (
             "false"
@@ -345,7 +345,7 @@ def enforce_tenant_scope(
     """
     placeholder = tenant_placeholder(visitor, resolved)
     if placeholder is not None:
-        assert resolved.tenant_field is not None  # _tenant_placeholder guarantees it
+        assert resolved.tenant_field is not None  # tenant_placeholder guarantees it
         (builder or visitor.builder).filter_eq(attribute_ref(alias, resolved.tenant_field), placeholder)
 
 

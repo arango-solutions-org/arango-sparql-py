@@ -70,7 +70,7 @@ def emit_edge_triple(
     """
     if prop.mapping_style == "RPT_EDGE":
         # Reached only when the subject is NOT RPT-bound (an RPT-bound
-        # subject takes _emit_rpt_property_triple). An RPT_EDGE's
+        # subject takes emit_rpt_property_triple). An RPT_EDGE's
         # "edge collection" is the triples table — a document
         # collection — so a traversal over it fails at execution with
         # ERR 1218. Refuse at translate time instead of emitting AQL
@@ -593,7 +593,7 @@ def walk_back_into_class(
     s, p, o = triple
     prop = visitor.resolver.resolve_property(p)
     resolved = visitor.resolver.resolve_class(type_triple[2])
-    assert prop.edge_collection is not None  # _class_walk checked it
+    assert prop.edge_collection is not None  # class_walk checked it
     target = (
         visitor.state.var_to_doc_alias[str(o)]
         if isinstance(o, Variable)
