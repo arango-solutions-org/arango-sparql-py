@@ -176,7 +176,7 @@ def collect_bgp_triples(node: Any) -> list[tuple[Any, Any, Any]]:
     the matching pattern, and any binding that survives the
     OPTIONAL also surfaces in the output template. Unbound
     variables (no row matched the OPTIONAL) would raise in
-    :meth:`_construct_term_to_aql`, which the spec accepts as a
+    :func:`.query_forms._construct_term_to_aql`, which the spec accepts as a
     legitimate failure mode for malformed templates.
     """
     out: list[tuple[Any, Any, Any]] = []
