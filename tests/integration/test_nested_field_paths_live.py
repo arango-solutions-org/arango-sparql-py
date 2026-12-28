@@ -5,8 +5,8 @@
 with that exact name. The existence check and the value read must take the
 same meaning, so no row is dropped or invented.
 
-Live because the semantics are ArangoDB's: ``IS_OBJECT`` on a list or a
-string, a read through a missing level returning null. Every query also runs
+Live because the semantics are ArangoDB's: a read through a list, a
+string or a missing level returns null. Every query also runs
 through pyoxigraph on the triples the documents stand for, the W3C ground
 truth, and the answers must agree. A list where an object is expected counts
 as absent (no triple) in this first version. Gated like the rest of the
@@ -50,6 +50,9 @@ _TTL = f"""
 :name a owl:DatatypeProperty .
 :city a owl:DatatypeProperty ; phys:attributePath '["address", "city"]' .
 :dottedCity a owl:DatatypeProperty ; phys:attributeName "address.city" .
+:x1 a owl:DatatypeProperty ; phys:attributePath '["m", "x.y"]' .
+:x2 a owl:DatatypeProperty ; phys:attributePath '["m.x", "y"]' .
+:x4 a owl:DatatypeProperty ; phys:attributeName "m.x.y" .
 """
 
 # The issue's two shapes (p1, p2), one document holding both (p3), and the
@@ -63,11 +66,19 @@ _DOCS: list[dict[str, Any]] = [
     {"_key": "p5", "_uri": EX + "p5", "name": "Ed", "address": "Rua Augusta 1"},
     {"_key": "p6", "_uri": EX + "p6", "name": "Fi"},
     {"_key": "p7", "_uri": EX + "p7", "name": "Gu", "address": {}},
+    # A stored null is no triple, in either field, whatever the other holds.
+    {"_key": "p8", "_uri": EX + "p8", "name": "Hu", "address": {"city": "Sines"}, "address.city": None},
+    {"_key": "p9", "_uri": EX + "p9", "name": "Io", "address": {"city": None}, "address.city": "Tomar"},
+    # Three fields whose joined names are spelled the same, m.x.y.
+    {"_key": "p10", "_uri": EX + "p10", "m": {"x.y": "i"}},
+    {"_key": "p11", "_uri": EX + "p11", "m": {"x.y": "i"}, "m.x": {"y": "ii"}, "m.x.y": "iv"},
 ]
 
 # What the documents mean as triples, under the mapping above.
-_NESTED_CITY = {"p1": "Lisbon", "p3": "Faro"}
-_LITERAL_CITY = {"p2": "Porto", "p3": "Braga"}
+_NESTED_CITY = {"p1": "Lisbon", "p3": "Faro", "p8": "Sines"}
+_LITERAL_CITY = {"p2": "Porto", "p3": "Braga", "p9": "Tomar"}
+
+_SAME_SPELLING = {"p10": {"x1": "i"}, "p11": {"x1": "i", "x2": "ii", "x4": "iv"}}
 
 _PREFIX = f"PREFIX : <{EX}>\n"
 
@@ -96,7 +107,11 @@ def oxi_store() -> Any:
     lines = []
     for d in _DOCS:
         key = d["_key"]
-        lines.append(f'<{d["_uri"]}> a <{EX}Person> ; <{EX}name> "{d["name"]}" .')
+        lines.append(f"<{d['_uri']}> a <{EX}Person> .")
+        if "name" in d:
+            lines.append(f'<{d["_uri"]}> <{EX}name> "{d["name"]}" .')
+        for prop, value in _SAME_SPELLING.get(key, {}).items():
+            lines.append(f'<{d["_uri"]}> <{EX}{prop}> "{value}" .')
         if key in _NESTED_CITY:
             lines.append(f'<{d["_uri"]}> <{EX}city> "{_NESTED_CITY[key]}" .')
         if key in _LITERAL_CITY:
@@ -126,12 +141,12 @@ def _oxigraph(store: Any, body: str) -> list[dict[str, Any]]:
         # Required nested: only real objects that hold city.
         (
             "SELECT ?n ?c WHERE { ?p a :Person ; :name ?n ; :city ?c }",
-            [{"n": "Ana", "c": "Lisbon"}, {"n": "Cy", "c": "Faro"}],
+            [{"n": "Ana", "c": "Lisbon"}, {"n": "Cy", "c": "Faro"}, {"n": "Hu", "c": "Sines"}],
         ),
         # Required literal dotted name: unchanged since 0.4.1.
         (
             "SELECT ?n ?c WHERE { ?p a :Person ; :name ?n ; :dottedCity ?c }",
-            [{"n": "Bo", "c": "Porto"}, {"n": "Cy", "c": "Braga"}],
+            [{"n": "Bo", "c": "Porto"}, {"n": "Cy", "c": "Braga"}, {"n": "Io", "c": "Tomar"}],
         ),
         # Both meanings on one document, side by side.
         (
@@ -149,13 +164,37 @@ def _oxigraph(store: Any, body: str) -> list[dict[str, Any]]:
                 {"n": "Ed"},
                 {"n": "Fi"},
                 {"n": "Gu"},
+                {"n": "Hu", "c": "Sines"},
+                {"n": "Io"},
             ],
         ),
         # A constant object compares the nested value.
         ('SELECT ?n WHERE { ?p a :Person ; :name ?n ; :city "Lisbon" }', [{"n": "Ana"}]),
         ('SELECT ?n WHERE { ?p a :Person ; :name ?n ; :city "Porto" }', []),
         # Counting through OPTIONAL counts bound values only.
-        ("SELECT (COUNT(?c) AS ?k) WHERE { ?p a :Person OPTIONAL { ?p :city ?c } }", [{"k": 2}]),
+        ("SELECT (COUNT(?c) AS ?k) WHERE { ?p a :Person OPTIONAL { ?p :city ?c } }", [{"k": 3}]),
+        # ArangoDB takes ``doc.address.city != null`` and
+        # ``doc.`address.city` != null`` for one test and drops the second, so
+        # the check for a required field must not be written like BOUND's.
+        (
+            "SELECT ?n WHERE { ?p a :Person ; :name ?n ; :city ?c OPTIONAL { ?p :dottedCity ?d } "
+            "FILTER(BOUND(?d)) }",
+            [{"n": "Cy"}],
+        ),
+        (
+            "SELECT ?n WHERE { ?p a :Person ; :name ?n ; :city ?c OPTIONAL { ?p :dottedCity ?d } "
+            "FILTER(!BOUND(?d)) }",
+            [{"n": "Ana"}, {"n": "Hu"}],
+        ),
+        (
+            "SELECT ?n WHERE { ?p a :Person ; :name ?n ; :dottedCity ?c OPTIONAL { ?p :city ?d } "
+            "FILTER(!BOUND(?d)) }",
+            [{"n": "Bo"}, {"n": "Io"}],
+        ),
+        # ... nor like the check for another field spelled the same.
+        ("SELECT ?a ?b WHERE { ?p a :Person ; :x1 ?a ; :x2 ?b }", [{"a": "i", "b": "ii"}]),
+        ("SELECT ?a ?b WHERE { ?p a :Person ; :x1 ?a ; :x4 ?b }", [{"a": "i", "b": "iv"}]),
+        ("SELECT ?a ?b WHERE { ?p a :Person ; :x4 ?a ; :x1 ?b }", [{"a": "iv", "b": "i"}]),
         # OPTIONAL with an inner FILTER.
         (
             'SELECT ?n ?c WHERE { ?p a :Person ; :name ?n OPTIONAL { ?p :city ?c FILTER(?c != "Faro") } }',
@@ -167,6 +206,8 @@ def _oxigraph(store: Any, body: str) -> list[dict[str, Any]]:
                 {"n": "Ed"},
                 {"n": "Fi"},
                 {"n": "Gu"},
+                {"n": "Hu", "c": "Sines"},
+                {"n": "Io"},
             ],
         ),
     ],

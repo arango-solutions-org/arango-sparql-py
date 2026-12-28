@@ -10,7 +10,8 @@ stored-null attribute used to come back too high.
 Live because the bug is about what ArangoDB returns: the in-memory
 interpreter the cross tests use dropped nulls from ``COUNT_DISTINCT``, which
 ArangoDB does not. Every query also runs through pyoxigraph on the same data —
-the W3C ground truth — and the answers must agree. Gated like the rest of the
+the W3C ground truth — and the answers must agree. The same people show that a
+stored null matches no pattern that requires the attribute. Gated like the rest of the
 integration suite (``RUN_INTEGRATION=1``).
 """
 
@@ -236,3 +237,32 @@ def test_an_ungrouped_sample_is_one_row_holding_one_of_the_values(db: Any) -> No
     """Issue #58: it returned one row per distinct dept."""
     rows = _arango(db, "SELECT (SAMPLE(?d) AS ?x) WHERE { ?p a :Person ; :dept ?d }")
     assert len(rows) == 1 and rows[0]["x"] in {"eng", "ops"}
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("SELECT ?n ?e WHERE { ?p a :Person ; :name ?n ; :email ?e }", 3),
+        ("SELECT (COUNT(*) AS ?c) WHERE { ?p a :Person ; :email ?e }", 1),
+        # AQL orders null below every value and finds it unequal to each one.
+        ('SELECT ?n WHERE { ?p a :Person ; :name ?n ; :email ?e FILTER(?e < "b") }', 2),
+        ('SELECT ?n WHERE { ?p a :Person ; :name ?n ; :email ?e FILTER(?e != "x") }', 3),
+        ("SELECT DISTINCT ?e WHERE { ?p a :Person ; :email ?e } ORDER BY ?e LIMIT 1", 1),
+        # Two nulls are not one shared value.
+        (
+            "SELECT ?n ?m WHERE { ?p a :Person ; :name ?n ; :email ?e . ?q a :Person ; :name ?m ; :email ?e }",
+            5,
+        ),
+        ("SELECT ?n WHERE { ?p a :Person ; :name ?n FILTER EXISTS { ?p :email ?e } }", 3),
+        ("SELECT ?n WHERE { ?p a :Person ; :name ?n FILTER NOT EXISTS { ?p :email ?e } }", 2),
+        ("SELECT ?n WHERE { ?p a :Person ; :name ?n MINUS { ?p :email ?e } }", 2),
+        ("SELECT ?n ?e WHERE { ?p a :Person ; :name ?n { ?p :email ?e } UNION { ?p :dept ?e } }", 7),
+        # Control, already right: an OPTIONAL keeps the row and leaves ?e unbound.
+        ("SELECT ?n ?e WHERE { ?p a :Person ; :name ?n OPTIONAL { ?p :email ?e } }", 5),
+    ],
+)
+def test_a_stored_null_is_no_triple(db: Any, oxi_store: Any, body: str, expected: int) -> None:
+    """The guard was ``HAS(doc, "email")``, which a stored null passes."""
+    rows = _arango(db, body)
+    assert len(rows) == expected
+    assert _multiset(rows) == _multiset(_oxigraph(oxi_store, body))

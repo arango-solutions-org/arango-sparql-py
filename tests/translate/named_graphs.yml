@@ -58,7 +58,7 @@ cases:
     expected_aql: |-
       FOR doc1 IN @@c1_Document
       FILTER doc1._graph == @_p1_graph
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       RETURN { n: doc1.name }
     expected_bind_vars:
       "@c1_Document": "Document"
@@ -79,8 +79,8 @@ cases:
     expected_aql: |-
       FOR doc1 IN @@c1_Document
       FILTER doc1._graph == @_p1_graph
-      FILTER HAS(doc1, "age")
-      FILTER HAS(doc1, "name")
+      FILTER doc1.age != null
+      FILTER doc1.name != null
       RETURN { n: doc1.name, a: doc1.age }
     expected_bind_vars:
       "@c1_Document": "Document"
@@ -102,7 +102,7 @@ cases:
     expected_aql: |-
       FOR doc1 IN @@c1_Document
       FILTER doc1._graph != null
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       RETURN { g: doc1._graph, n: doc1.name }
     expected_bind_vars:
       "@c1_Document": "Document"
@@ -127,10 +127,10 @@ cases:
     expected_aql: |-
       FOR doc1 IN @@c1_Document
       FILTER doc1._graph != null
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FOR doc2 IN @@c1_Document
       FILTER doc2._graph == doc1._graph
-      FILTER HAS(doc2, "age")
+      FILTER doc2.age != null
       RETURN { g: doc1._graph, n: doc1.name, a: doc2.age }
     expected_bind_vars:
       "@c1_Document": "Document"
@@ -153,10 +153,10 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "tag")
+      FILTER doc1.tag != null
       FOR doc2 IN @@c1_Document
       FILTER doc2._graph != null
-      FILTER HAS(doc2, "name")
+      FILTER doc2.name != null
       RETURN { g: doc2._graph, s: NOT_NULL(doc1._uri, doc1._id), n: doc2.name }
     expected_bind_vars:
       "@c1_Document": "Document"
@@ -216,13 +216,13 @@ cases:
       (
         FOR doc1 IN @@c1_Document
         FILTER doc1._graph != null
-        FILTER HAS(doc1, "p")
+        FILTER doc1.p != null
         RETURN { g: doc1._graph, o: doc1.p, s: NOT_NULL(doc1._uri, doc1._id) }
       ),
       (
         FOR doc2 IN @@c2_Document
         FILTER doc2._graph != null
-        FILTER HAS(doc2, "q")
+        FILTER doc2.q != null
         RETURN { g: doc2._graph, o: doc2.q, s: NOT_NULL(doc2._uri, doc2._id) }
       )
       )

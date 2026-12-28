@@ -25,7 +25,7 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       LET bv2 = UPPER(doc1.name)
       RETURN { n: doc1.name, upper: bv2 }
     expected_bind_vars:
@@ -41,8 +41,8 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "age")
-      FILTER HAS(doc1, "name")
+      FILTER doc1.age != null
+      FILTER doc1.name != null
       LET bv4 = (FOR num2 IN [doc1.age] FOR num3 IN [@_p1] RETURN IS_NUMBER(num2) && IS_NUMBER(num3) ? (num2 * num3) : null)[0]
       FILTER (bv4 == null ? null : (bv4 >= @_p2))
       RETURN { n: doc1.name, dbl: bv4 }
@@ -60,7 +60,7 @@ cases:
       } ORDER BY ?upper
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       LET bv2 = UPPER(doc1.name)
       SORT bv2 ASC
       RETURN { upper: bv2 }
@@ -76,7 +76,7 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       LET bv2 = LENGTH(doc1.name)
       RETURN { n: doc1.name, len: bv2 }
     expected_bind_vars:
@@ -92,7 +92,7 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       LET bv2 = LOWER(doc1.name)
       LET bv3 = UPPER(bv2)
       RETURN { lower: bv2, upper: bv3 }
@@ -126,7 +126,7 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       LET bv2 = null
       RETURN { z: bv2 }
     expected_bind_vars:
@@ -147,7 +147,7 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       LET bv3 = NOT_NULL(null, (FOR num2 IN [@_p1] RETURN IS_NUMBER(num2) ? (0 - num2) : null)[0])
       RETURN { n: doc1.name, d: bv3 }
     expected_bind_vars:
@@ -168,7 +168,7 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       LET bv2 = null
       RETURN { n: doc1.name, dt: bv2 }
     expected_bind_vars:

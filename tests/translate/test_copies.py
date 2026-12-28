@@ -32,14 +32,14 @@ def _aql(query: str) -> str:
 def test_an_attribute_every_member_holds_is_read_from_the_row_and_compared() -> None:
     aql = _aql("SELECT ?s ?n WHERE { ?s a :Agent ; :name ?n }")
     assert "UNIQUE((" not in aql
-    assert 'HAS(doc4, "name") == HAS(doc3, "name") && doc4.name == doc3.name' in aql
+    assert "FILTER doc4.name == doc3.name" in aql
 
 
 def test_an_attribute_on_another_copy_is_looked_up_in_the_members_and_its_domain() -> None:
     # The domain (Employee) is where it is declared; a member's copy can still
     # hold a value (review of #171), so both are looked up.
     aql = _aql("SELECT ?s ?y WHERE { ?s a :Agent ; :salary ?y }")
-    lookup = aql[aql.index("UNIQUE((") : aql.index("FILTER HAS(")]
+    lookup = aql[aql.index("UNIQUE((") : aql.index(".salary != null")]
     assert all(f"_{c}" in lookup for c in ("Employee", "Org", "Person"))
 
 
@@ -49,15 +49,15 @@ def test_the_lookup_is_guarded_and_served_by_a_sparse_index() -> None:
     # of #171: an _uri-or-_id match scanned every collection per row).
     aql = _aql("SELECT ?s ?y WHERE { ?s a :Agent ; :salary ?y }")
     assert "LET vals" in aql and "._uri != null) ? UNIQUE((" in aql
-    assert ': (HAS(doc3, "salary") ? [doc3.salary] : [])' in aql
-    lookup = aql[aql.index("UNIQUE((") : aql.index("FILTER HAS(")]
+    assert ": (doc3.salary != null ? [doc3.salary] : [])" in aql
+    lookup = aql[aql.index("UNIQUE((") : aql.index(".salary != null")]
     assert "_id ==" not in lookup
 
 
 def test_a_compared_attribute_read_again_later_is_read_from_every_copy() -> None:
     # The rows kept differ on it; each pairs with every copy's value.
     aql = _aql("SELECT ?s ?n ?m WHERE { ?s a :Agent ; :name ?n OPTIONAL { ?s :name ?m } }")
-    assert 'HAS(doc4, "name") == HAS(doc3, "name")' in aql
+    assert "FILTER doc4.name == doc3.name" in aql
     assert "UNIQUE((" in aql[aql.index("LET optsub") :]
 
 

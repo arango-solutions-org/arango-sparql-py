@@ -316,12 +316,6 @@ _AQL_BUILTINS: dict[str, Any] = {
     # ``UNIQUE(FLATTEN(vals))``: the distinct elements of an attribute's
     # values over every copy of an IRI, under fan-out (#147).
     "UNIQUE": lambda v: _unique(list(v)),
-    # ``HAS(doc, "attr")`` — predicate-existence guard the visitor
-    # emits for every variable-object BGP triple (``?s :p ?o``).
-    # SPARQL §18.5 semantics: a required triple ``(s, p, o)`` only
-    # matches when the predicate is actually present on the subject,
-    # so missing-attribute documents must be excluded from the result.
-    "HAS": lambda doc, attr: isinstance(doc, dict) and attr in doc,
     # ``ATTRIBUTES(doc, removeSystemAttrs)``: the document's attribute names,
     # without every ``_``-prefixed one when asked (``_uri`` and ``_graph``
     # too, not only ArangoDB's own); null for a non-document. Pinned in
@@ -800,7 +794,7 @@ def _eval_expr(
 
     namespace: dict[str, Any] = _NullDefault(_AQL_BUILTINS)
     for alias, doc in env.items():
-        # Register the doc dict under its bare alias so HAS(doc1, "attr")
+        # Register the doc dict under its bare alias so ATTRIBUTES(doc1)
         # and similar dict-accepting builtins resolve correctly. The
         # flat ``<alias>__<attr>`` shape stays the primary access path
         # because the rest of the rewriter expects it (``doc1.foo`` →

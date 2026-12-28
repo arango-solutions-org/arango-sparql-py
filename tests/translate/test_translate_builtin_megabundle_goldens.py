@@ -115,7 +115,7 @@ def test_bnode_distinct_labels_same_bgp_no_join() -> None:
     )
     # Two FORs (one per subject); no JOIN FILTER tying the two
     # BNode existentials together. Predicate-existence ``FILTER
-    # HAS(doc, "attr")`` lines DO appear (SPARQL semantics require
+    # doc.attr != null`` lines DO appear (SPARQL semantics require
     # the triple's predicate to exist on the document), but those
     # are per-subject existence guards — never cross-FOR joins.
     # The original "no FILTER at all" assertion was too coarse;
@@ -158,10 +158,8 @@ def test_bnode_same_label_different_bgps_no_cross_scope_join() -> None:
     assert "FOR doc2 IN" in result.aql
     # No JOIN FILTER between the two arms' BNode anchors —
     # cross-BGP existentials are independent per spec.
-    aql_lines = result.aql.splitlines()
-    arm_filter_lines = [line for line in aql_lines if line.strip().startswith("FILTER doc")]
-    assert len(arm_filter_lines) == 0, "cross-arm BNode existential incorrectly joined:\n" + "\n".join(
-        arm_filter_lines
+    assert re.findall(r"FILTER doc.*", result.aql) == ["FILTER doc1.p != null", "FILTER doc2.q != null"], (
+        f"cross-arm BNode existential incorrectly joined:\n{result.aql}"
     )
 
 

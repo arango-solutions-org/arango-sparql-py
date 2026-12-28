@@ -57,11 +57,11 @@ translates to:
 
 ```aql
 FOR doc1 IN @@c1_Person
-FILTER HAS(doc1, "name")
+FILTER doc1.name != null
 FOR doc2 IN @@c2_Project
-FILTER HAS(doc2, "owner")
+FILTER doc2.owner != null
 FILTER doc2.owner == NOT_NULL(doc1._uri, doc1._id)
-FILTER HAS(doc2, "title")
+FILTER doc2.title != null
 SORT doc1.name ASC
 LIMIT 10
 RETURN { n: doc1.name, title: doc2.title }

@@ -150,4 +150,5 @@ def test_a_construct_template_may_write_any_name() -> None:
     "iri", ["other:missing", "<urn:arango-sparql:fnord>", "<urn:arango-sparql:concept#x>"]
 )
 def test_an_unknown_name_in_any_other_namespace_is_an_ordinary_predicate(iri: str) -> None:
-    assert "FILTER HAS(doc1, " in _translate(f"SELECT ?d WHERE {{ ?c a :Chunk ; {iri} ?d }}").aql
+    aql = _translate(f"SELECT ?d WHERE {{ ?c a :Chunk ; {iri} ?d }}").aql
+    assert re.search(r"FILTER doc1\.\S+ != null", aql)

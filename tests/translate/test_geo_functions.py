@@ -56,11 +56,13 @@ def _site(rest: str) -> str:
 
 
 def _lines(result: TranslateResult) -> list[str]:
-    """The query's lines between its loop and its RETURN, but the HAS test."""
+    """The query's lines between its loop and its RETURN, but the presence test."""
     return [
         line
         for line in result.aql.splitlines()
-        if not line.startswith(("FOR doc1 IN", "RETURN", "FILTER HAS(doc1"))
+        if not line.startswith(
+            ("FOR doc1 IN", "RETURN", "FILTER doc1.loc != null", "FILTER doc1.site != null")
+        )
     ]
 
 

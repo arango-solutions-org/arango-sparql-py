@@ -60,7 +60,7 @@ cases:
       DESCRIBE ?s WHERE { ?s a :Person ; :name ?n } ORDER BY ?n LIMIT 1
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       SORT doc1.name ASC
       LIMIT 1
       RETURN (FOR k IN ATTRIBUTES(doc1) FILTER k NOT IN ['_id', '_key', '_rev', '_uri', '_type'] RETURN {subject: NOT_NULL(doc1._uri, doc1._id), predicate: k, object: doc1[k]})

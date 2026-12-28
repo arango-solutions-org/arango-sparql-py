@@ -38,10 +38,10 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FOR row3 IN (
         FOR doc2 IN @@c2_Document
-        FILTER HAS(doc2, "age")
+        FILTER doc2.age != null
         RETURN { s: NOT_NULL(doc2._uri, doc2._id) }
       )
       FILTER row3.s == NOT_NULL(doc1._uri, doc1._id)
@@ -67,7 +67,7 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FOR row8 IN (
         LET results6 = (
           FOR doc2 IN @@c2_Document
@@ -102,7 +102,7 @@ cases:
     expected_aql: |-
       FOR row2 IN (
         FOR doc1 IN @@c1_Document
-        FILTER HAS(doc1, "name")
+        FILTER doc1.name != null
         LIMIT 5
         RETURN { s: NOT_NULL(doc1._uri, doc1._id) }
       )
@@ -124,7 +124,7 @@ cases:
     expected_aql: |-
       FOR row2 IN (
         FOR doc1 IN @@c1_Document
-        FILTER HAS(doc1, "name")
+        FILTER doc1.name != null
         SORT doc1.name ASC
         LIMIT 10
         RETURN { s: NOT_NULL(doc1._uri, doc1._id), n: doc1.name }
@@ -146,7 +146,7 @@ cases:
     expected_aql: |-
       FOR row2 IN (
         FOR doc1 IN @@c1_Document
-        FILTER HAS(doc1, "name")
+        FILTER doc1.name != null
         RETURN DISTINCT { n: doc1.name }
       )
       RETURN { n: row2.n }
@@ -166,7 +166,7 @@ cases:
       FOR row4 IN (
         LET deduped2 = (
           FOR doc1 IN @@c1_Document
-          FILTER HAS(doc1, "name")
+          FILTER doc1.name != null
           RETURN DISTINCT { n: doc1.name }
         )
         FOR row3 IN deduped2
@@ -191,10 +191,10 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "p")
+      FILTER doc1.p != null
       FOR row4 IN (
         FOR doc2 IN @@c2_Document
-        FILTER HAS(doc2, "p")
+        FILTER doc2.p != null
         COLLECT AGGREGATE agg3 = MAX(doc2.p)
         RETURN { max: agg3 }
       )
@@ -220,7 +220,7 @@ cases:
     expected_aql: |-
       LET values2 = NOOPT(@_p1_values)
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FILTER NOT_NULL(doc1._uri, doc1._id) IN values2
       RETURN { s: NOT_NULL(doc1._uri, doc1._id), n: doc1.name }
     expected_bind_vars:
@@ -244,7 +244,7 @@ cases:
     expected_aql: |-
       LET values2 = NOOPT(@_p1_values)
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FILTER [doc1.name, NOT_NULL(doc1._uri, doc1._id)] IN values2
       RETURN { s: NOT_NULL(doc1._uri, doc1._id), n: doc1.name }
     expected_bind_vars:
@@ -264,7 +264,7 @@ cases:
       } VALUES ?n { "Alice" "Alice" }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FOR row2 IN @_p1_values
       FILTER row2.n == doc1.name
       RETURN { s: NOT_NULL(doc1._uri, doc1._id), n: doc1.name }
@@ -308,7 +308,7 @@ cases:
       } VALUES (?s ?n) { (:alice UNDEF) (UNDEF "Bob") }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FOR row2 IN @_p1_values
       FILTER (row2.n == null || row2.n == doc1.name)
       FILTER (row2.s == null || row2.s == NOT_NULL(doc1._uri, doc1._id))
@@ -333,7 +333,7 @@ cases:
       } VALUES ?f { :bob }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FOR row2 IN @_p1_values
       FILTER (doc1.friend == null || row2.f == doc1.friend)
       RETURN { s: NOT_NULL(doc1._uri, doc1._id), f: NOT_NULL(doc1.friend, row2.f) }
