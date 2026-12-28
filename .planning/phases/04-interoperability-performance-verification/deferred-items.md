@@ -6,20 +6,11 @@ task's own changes are auto-fixed).
 
 ## Post-verification (code-review findings, Phase 04 close-out)
 
-- **rdflib SPARQL parser thread-safety (re-filed after lock revert).**
-  rdflib's SPARQL grammar uses module-level singleton pyparsing
-  `ParserElement`s with no thread-safety guarantee; concurrent
-  `parseQuery`/`translateQuery` under FastAPI's threaded dispatch can race
-  (observed as `<lambda>() missing 1 required positional argument: 'x'` under
-  concurrent load in `tests/perf/test_concurrency.py`). A module-level
-  `threading.Lock()` was trialled in 04-07 but **reverted at phase close-out**
-  (operator decision) because acquiring it from the async `/sparql` routes
-  (`arango_sparql/service/routes/protocol.py`) stalled the asyncio event loop
-  (WR-02). A proper fix — offload parsing to a threadpool executor for the
-  async routes, or build per-thread/per-request grammar instances — is
-  deferred to a dedicated plan. This is a REAL (observed) concurrency bug, not
-  hypothetical; prioritise if concurrent `/sparql` or `/execute` traffic is
-  expected before it is fixed.
+- ~~**rdflib SPARQL parser thread-safety (re-filed after lock revert).**~~
+  Resolved 2026-12-28 (#80): every use of rdflib's grammar holds one reentrant
+  lock (`arango_sparql/sparql_parse.py`). A plain lock was trialled in 04-07 and
+  reverted at phase close-out because the async `/sparql` routes waited for it on
+  the event loop (WR-02); those routes now run the query in a worker thread.
 - **WR-03 — dead `OwlImportRequest` validation layer (`arango_sparql/service/routes/mapping.py`).**
   The docstring claims `OwlImportRequest`'s pydantic `max_length` mirrors the
   byte ceiling, but `import_owl` never takes `OwlImportRequest` as a parameter,
