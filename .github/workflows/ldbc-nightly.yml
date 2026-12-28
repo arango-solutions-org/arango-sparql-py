@@ -6,9 +6,8 @@ name: LDBC nightly
 #
 #   * fetch the SHA-256-pinned Turtle and parameters (never vendored).
 #     The archives are cached by their pins, so LDBC's server is asked
-#     once, not nightly. LDBC's server refused this runner with HTTP 403
-#     (2026-10-28), so the first fetch needs the repository variable
-#     LDBC_DATASET_MIRROR: a base URL serving the archives at LDBC's paths.
+#     once, not nightly. The repository variable LDBC_DATASET_MIRROR may
+#     name a base URL serving the archives at LDBC's paths, tried first.
 #     A mirror's file must still match the pin (tests/ldbc/datasets.py);
 #   * warm the pyoxigraph oracle (answers and timeouts are cached across
 #     runs: some shapes take minutes, and a query whose text has not
@@ -62,7 +61,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e ".[dev]"
+      # `service` because tests/conftest.py imports the service.
+      - run: pip install -e ".[dev,service]"
       # Each cache is restored before the step that fills it and saved
       # right after that step. actions/cache saves only when the whole job
       # succeeds, and the LDBC tier is meant to fail on a regression, which

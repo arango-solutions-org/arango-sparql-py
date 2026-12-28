@@ -12,6 +12,8 @@ The rest of the codebase MUST use this module rather than touching
    set-iteration order that is **non-deterministic** across Python runs
    (set hash randomization). We capture the explicit projection list
    from the parsed query before that information is lost.
+4. rdflib's grammar, which is not safe to use from two threads at once, is
+   used under the process-wide lock of :mod:`arango_sparql.sparql_parse` (#80).
 
 See ``.cursor/skills/sparql-to-aql/SKILL.md`` step 1 for the algebra
 inspection workflow.
@@ -26,25 +28,13 @@ from typing import Any
 
 from pyparsing import ParseResults
 from rdflib import Literal, URIRef, Variable
-from rdflib.plugins.sparql.algebra import translatePName, translatePrologue, translateQuery
-from rdflib.plugins.sparql.parser import parseQuery
+from rdflib.plugins.sparql.algebra import translatePName, translatePrologue
 from rdflib.plugins.sparql.parserutils import CompValue
 from rdflib.plugins.sparql.sparql import Prologue
 
 from ..errors import SparqlError, SparqlParseError, TemplateBindingError, UnsupportedSparqlError
+from ..sparql_parse import parse_query, translate_query
 from .prebind import normalize_bindings, pre_bind
-
-# NOTE (known issue — see .planning/phases/04-.../deferred-items.md):
-# rdflib's SPARQL grammar uses module-level singleton pyparsing
-# ``ParserElement`` objects with no thread-safety guarantee, so
-# concurrent ``parseQuery``/``translateQuery`` calls can race under
-# FastAPI's threaded dispatch (observed as a spurious
-# ``<lambda>() missing 1 required positional argument: 'x'`` under
-# concurrent load in ``tests/perf/test_concurrency.py``). A module-level
-# lock was trialled but reverted (Phase 04): acquiring it from the async
-# ``/sparql`` routes stalled the asyncio event loop. A proper fix
-# (offloading parse to a threadpool executor, or a per-thread grammar)
-# is deferred to a dedicated plan.
 
 
 @dataclass
@@ -130,6 +120,10 @@ def parse_sparql(
     replaces the variable in the parse tree before ``translateQuery``, as
     SHACL defines pre-binding (:mod:`.prebind`).
 
+    Safe to call from several threads: each use of rdflib's grammar holds
+    :data:`arango_sparql.sparql_parse.PARSE_LOCK`, which can make a call wait
+    for another thread's parse. An ``async`` caller runs it in a worker thread.
+
     Raises
     ------
     SparqlParseError
@@ -153,13 +147,13 @@ def parse_sparql(
         raise TemplateBindingError("a query with template blanks cannot take VALUES rows (SHACL pre-binding)")
     try:
         if values is None:
-            parsed = parseQuery(query)
+            parsed = parse_query(query)
         else:
             parsed = _parse_with_empty_values(query, values)
             parsed[1]["valuesClause"]["value"] = rows
         pre_bind(parsed, blanks)
         _keep_false_constant_filters(parsed)
-        translated = translateQuery(parsed)
+        translated = translate_query(parsed)
     except RecursionError as exc:
         # upstream: RDFLib/rdflib#3082 — remove when an rdflib release includes RDFLib/rdflib#3608
         raise UnsupportedSparqlError(
@@ -288,11 +282,11 @@ def _parse_with_empty_values(query: str, values: InlineValues) -> Any:
     """
     declared = " ".join(f"?{name}" for name in values.variables)
     try:
-        return parseQuery(f"{query}\nVALUES ({declared}) {{ }}")
+        return parse_query(f"{query}\nVALUES ({declared}) {{ }}")
     except RecursionError:
         raise
     except Exception:
-        own = parseQuery(query)  # raises the query's own error if it has one
+        own = parse_query(query)  # raises the query's own error if it has one
         # ``in``, not ``get``: CompValue.get returns the key's name when absent.
         if "valuesClause" in own[1]:
             raise SparqlParseError(
