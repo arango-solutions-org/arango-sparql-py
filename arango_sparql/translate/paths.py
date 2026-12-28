@@ -74,6 +74,7 @@ from .builder import indent_aql, subject_ref
 from .class_ranges import usable_range
 from .graph_nodes import WHAT, emit_graph_nodes, graph_var_in_scope, node_list
 from .stored_geometry import scanned_value
+from .tenant_scope import tenant_test
 
 if TYPE_CHECKING:
     from .visitor import AlgebraVisitor
@@ -576,7 +577,7 @@ def _emit_edge_closure_arm(visitor: AlgebraVisitor, start: Any, prop: Any, end: 
       scope, a constant IRI or a value bound earlier. Later hops start from
       a reached vertex, which the arms do not re-read, so neither does this.
     * Every vertex a hop reaches is held to the tenant
-      (:meth:`AlgebraVisitor._tenant_test`), as the arms' ``FILTER`` holds
+      (:func:`.tenant_scope.tenant_test`), as the arms' ``FILTER`` holds
       each hop's vertex: a vertex that fails is not an answer
       (``FILTER``), and nothing is reached through it (``PRUNE``; ``e !=
       null`` spares the start, which ArangoDB's ``PRUNE`` also sees at
@@ -618,7 +619,7 @@ def _emit_edge_closure_arm(visitor: AlgebraVisitor, start: Any, prop: Any, end: 
     # Every vertex reachable in one or more steps, except (see ``back``) the
     # start itself.
     walked, walked_edge = builder.fresh_alias(prefix="v"), builder.fresh_alias(prefix="e")
-    test = visitor._tenant_test(walked)
+    test = tenant_test(visitor, walked)
     order = builder.bind("bfs", hint="order")
     unique = builder.bind("global", hint="unique")
     walk = builder.create_child()
@@ -644,7 +645,7 @@ def _emit_edge_closure_arm(visitor: AlgebraVisitor, start: Any, prop: Any, end: 
     # to it: found one step backwards from the start (its in-edges, usually
     # few), not one step forwards from every reached vertex, which cost a
     # 1,000-hop chain three times the walk itself.
-    back_test = visitor._tenant_test(source)
+    back_test = tenant_test(visitor, source)
     hop_from, hop_edge = builder.fresh_alias(prefix="v"), builder.fresh_alias(prefix="e")
     probe = builder.create_child()
     if back_test is not None:

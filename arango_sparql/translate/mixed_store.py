@@ -79,7 +79,7 @@ from .builder import (
 from .class_ranges import class_tests, concrete_classes
 from .resolver import ResolvedClass
 from .stored_geometry import stored_exists, stored_value
-from .tenant_scope import enforce_classes_tenant_scope
+from .tenant_scope import enforce_classes_tenant_scope, refuse_tenant_scoped_triples, tenant_test
 from .union_paths import _spawn_child
 from .variable_predicates import attribute_triple_loop, document_triple_arms, refuse_nested_attribute_scan
 
@@ -330,7 +330,7 @@ def _table_arm(
     """Read one triples table into *arm*: its rows on the subject (and the
     predicate). Returns the ``{s, [p,] o}`` fields."""
     builder = arm.builder
-    arm._refuse_tenant_scoped_triples(table.collection)
+    refuse_tenant_scoped_triples(arm, table.collection)
     row = builder.fresh_alias(prefix="doc")
     builder.for_(row, table.collection)
     subject_column = attribute_ref(row, table.subject_column)
@@ -409,7 +409,7 @@ def _document_arm(
         # Each document by its own class's tenant field (#218).
         enforce_classes_tenant_scope(arm, doc, classes)
     else:
-        tenant = arm._tenant_test(doc, builder=builder)
+        tenant = tenant_test(arm, doc, builder=builder)
         if tenant is not None:
             builder.filter_raw(tenant)
     indexes = arm.resolver.uri_indexes

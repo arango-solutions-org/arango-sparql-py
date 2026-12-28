@@ -25,7 +25,6 @@ from rdflib.paths import Path
 
 from ..errors import (
     AqlEmitError,
-    CrossTenantJoinError,
     SchemaResolutionError,
     UnsupportedSparqlError,
 )
@@ -78,7 +77,15 @@ from .predicates import LoopEmitter, LoopPlan, PredicateCall, extract_predicate_
 from .resolver import ResolvedClass, ResolvedProperty, SchemaResolver, is_synthetic_iri
 from .stored_geometry import read_property, stored_exists, stored_point
 from .subselect import emit_to_multiset
-from .tenant_scope import enforce_classes_tenant_scope
+from .tenant_scope import (
+    enforce_classes_tenant_scope,
+    enforce_tenant_scope,
+    guard_relationship_endpoints,
+    guard_tenants,
+    refuse_tenant_scoped_triples,
+    tenant_placeholder,
+    tenant_test,
+)
 from .term_boxes import BOX_TAG, unbox
 from .term_filters import emit_comparison
 from .union_paths import emit_union
@@ -497,7 +504,7 @@ class AlgebraVisitor:
         * documents, from every document collection
           (:meth:`SchemaResolver.store_sources`) at once, matched on
           their IRI in each collection's ``_uri`` index, held to the tenant
-          as a document no class opened is (:meth:`_tenant_test`), and
+          as a document no class opened is (:func:`.tenant_scope.tenant_test`), and
           fanned out into their attributes as ``DESCRIBE ?s`` does;
         * triples tables (RPT), scanned on their subject column, under their
           class's tenant filter.
@@ -544,7 +551,7 @@ class AlgebraVisitor:
                 # After the arms, so the row's alias is not one of theirs.
                 doc = child.fresh_alias()
                 child.for_union(doc, arms, scans_documents=True)
-            tenant = self._tenant_test(doc, builder=child)
+            tenant = tenant_test(self, doc, builder=child)
             if tenant is not None:
                 child.filter_raw(tenant)
             child.return_scalar(f"({self._describe_pg_attributes_subquery(doc)})")
@@ -552,7 +559,7 @@ class AlgebraVisitor:
         for table in tables:
             # A table a tenant-scoped RPT class uses is refused, whichever
             # class reads it (PRD §6.5.1), as every other read of it is.
-            self._refuse_tenant_scoped_triples(table.collection)
+            refuse_tenant_scoped_triples(self, table.collection)
             child = self.builder.create_child()
             row = child.fresh_alias(prefix="d")
             child.for_(row, table.collection)
@@ -1025,7 +1032,7 @@ class AlgebraVisitor:
         fields: list[tuple[str, str]] = []  # (sparql_var, source expression in the subquery)
         for var, prop, subject_alias in edge_bindings:
             v_alias, _ = self._walk_edge(prop, subject_alias, child)
-            self._guard_tenants(v_alias, child)
+            guard_tenants(self, v_alias, child)
             fields.append((var, subject_ref(v_alias)))
         for var, source_expr in attr_bindings:
             if var in fan_out_vars:
@@ -2003,7 +2010,7 @@ class AlgebraVisitor:
                 self.builder.filter_raw(
                     type_predicate(alias, resolved.type_field, bind, is_array=resolved.type_field_is_array)
                 )
-            self._enforce_tenant_scope(alias, resolved)
+            enforce_tenant_scope(self, alias, resolved)
             if isinstance(s, URIRef):
                 # A constant subject is one document, not the whole class:
                 # without this FILTER ``<x> a :C`` matched every member of
@@ -2272,7 +2279,7 @@ class AlgebraVisitor:
         family, so plain FOR is the only correct emission there.
         """
         if resolved is not None and resolved.style == "RPT":
-            self._refuse_tenant_scoped_triples(resolved.collection)
+            refuse_tenant_scoped_triples(self, resolved.collection)
         alias = self.builder.fresh_alias()
         if resolved is not None and resolved.shard_family is not None:
             # Sharded class: fan out over every member of the family.
@@ -2304,7 +2311,7 @@ class AlgebraVisitor:
             # (and by DESCRIBE): its documents can be of tenant-scoped
             # classes (an LPG shared collection, a PG default set to one), so
             # they are held to the tenant like a walked document (#118).
-            self._guard_tenants(alias)
+            guard_tenants(self, alias)
         return alias
 
     def _graph_scope_test(self, alias: str) -> str | None:
@@ -2328,32 +2335,11 @@ class AlgebraVisitor:
             return f"{lhs} != null && ({existing} == null || {lhs} == {existing})"
         return f"{lhs} == {existing}"
 
-    def _refuse_tenant_scoped_triples(self, collection: str) -> None:
-        """Refuse reading a triples table a tenant-scoped RPT class uses.
-
-        RPT rows live in a denormalised triples table whose columns are
-        fixed (subject_uri / predicate / object_uri / object_value); a
-        per-document ``tenant_field`` would not exist as a column. Refuse
-        rather than silently skip: every read of the table comes here (a
-        type pattern, a subject routed to a pure triple store, the
-        cross-subject OPTIONAL), whichever class it reads through, since
-        the table holds the tenant-scoped class's rows too (issue #118).
-        """
-        scoped = [c for c in self.resolver.tenant_scoped_classes(rpt=True) if c.collection == collection]
-        if not scoped:
-            return
-        cls = scoped[0]
-        raise CrossTenantJoinError(
-            f"RPT-style class {cls.iri!r} declares phys:tenantField {cls.tenant_field!r} on "
-            f"triples table {collection!r}, but RPT triples rows have fixed columns and no tenant "
-            f"discriminator; tenant scoping for RPT is not supported in v1.0 (PRD §6.5.1)"
-        )
-
     def _apply_graph_scope(self, alias: str) -> None:
         """Attach the active named-graph scope to a freshly-opened FOR.
 
         Called from :meth:`_open_collection` immediately after the FOR
-        is emitted (and after :meth:`_enforce_tenant_scope` runs, so the
+        is emitted (and after :func:`.tenant_scope.enforce_tenant_scope` runs, so the
         graph filter sits adjacent to the tenant filter when both
         apply). Three cases:
 
@@ -2435,174 +2421,6 @@ class AlgebraVisitor:
             # Either way the join is the same shape: equality between
             # this alias's graph_field and the existing expression.
             self.builder.filter_raw(f"{lhs} == {existing}")
-
-    def _guard_tenants(self, doc: str, builder: AqlQueryBuilder | None = None) -> None:
-        """FILTER *doc* by :meth:`_tenant_test`, when the mapping scopes tenants."""
-        test = self._tenant_test(doc, builder)
-        if test is not None:
-            (builder or self.builder).filter_raw(test)
-
-    def _tenant_test(self, doc: str, builder: AqlQueryBuilder | None = None) -> str | None:
-        """Hold a document a walk reached to the tenant (issue #118).
-
-        *doc* is an AQL document expression: an edge's far vertex, the source
-        of a backward walk, a document read from the default collection, or
-        the endpoint of a relationship node read on its own
-        (``DOCUMENT(k._from)``). No class opened it, so no class applied its
-        tenant FILTER. A document of a tenant-scoped class (its collection,
-        and its label in a shared one) must carry the tenant; a document of
-        any other class passes. Without a tenant context such documents are
-        not visible, as a reader with no tenant sees none of them.
-
-        One ternary per tenant field, keyed by the collection read from
-        ``_id``: an AND of per-class ``(!in_class || tenant)`` terms over the
-        hops of a ``:p+`` path made ArangoDB's planner expand it until it
-        ran out of memory. Collection and label lists are bound once per
-        sub-query. Classes under several tenant roots (``phys:tenantEntity``)
-        cannot be scoped by one tenant, so such a walk is refused.
-        """
-        classes = self.resolver.tenant_scoped_classes()
-        if not classes:
-            return None
-        roots = sorted({c.tenant_entity for c in classes if c.tenant_entity})
-        if len(roots) > 1:
-            raise CrossTenantJoinError(
-                f"the mapping scopes classes under several tenant roots ({', '.join(roots)}); a walk "
-                f"can reach documents of any of them, and one tenant cannot scope them all (PRD §6.5.1)"
-            )
-        if self.tenant_id is not None and self.state.tenant_bind_placeholder is None:
-            self.state.tenant_bind_placeholder = self.builder.bind(self.tenant_id, hint="tenant")
-        # Per (tenant field, label field): the collections whose every
-        # document is scoped, and per shared collection the scoped labels. A
-        # label is scoped only in the collection that declares it: a
-        # non-tenant class may reuse it elsewhere (review P6).
-        groups: dict[tuple[str, str | None], dict[str, set[str]]] = {}
-        for cls in classes:
-            assert cls.tenant_field is not None  # tenant_scoped_classes guarantees it
-            label_field = cls.type_field if cls.type_field and cls.type_value else None
-            by_collection = groups.setdefault((cls.tenant_field, label_field), {})
-            for name in cls.shard_family or (cls.collection,):
-                labels = by_collection.setdefault(name, set())
-                if label_field and cls.type_value:
-                    labels.add(cls.type_value)
-        # Null-safe and warning-free for a missing document (a dangling edge
-        # end): PARSE_IDENTIFIER(null) and INTERSECTION(null, …) warn.
-        empty, slash = self._guard_bind("", "empty"), self._guard_bind("/", "slash")
-        collection = f"FIRST(SPLIT(NOT_NULL({doc}._id, {empty}), {slash}))"
-        terms = []
-        for (tenant_field, label_field), by_collection in sorted(groups.items(), key=repr):
-            condition = f"{collection} IN {self._guard_bind(sorted(by_collection), 'tenant_colls')}"
-            if label_field:
-                # The collection's own scoped labels, looked up in one bound
-                # object: one term per group, however many collections.
-                labels_by_collection = {
-                    name: sorted(labels) for name, labels in sorted(by_collection.items())
-                }
-                condition += (
-                    f" && LENGTH(INTERSECTION(TO_ARRAY({attribute_ref(doc, label_field)}), TRANSLATE("
-                    f"{collection}, {self._guard_bind(labels_by_collection, 'tenant_labels')}, "
-                    f"{self._guard_bind([], 'none')}))) > 0"
-                )
-            check = (
-                f"{attribute_ref(doc, tenant_field)} == {self.state.tenant_bind_placeholder}"
-                if self.tenant_id is not None
-                else "false"
-            )
-            terms.append(f"({condition} ? {check} : true)")
-        return " && ".join(terms)
-
-    def _guard_bind(self, value: Any, hint: str) -> str:
-        """A bind parameter for the tenant test's constants, made once per
-        visitor (one sub-query), so a long path does not mint one per hop.
-        Not shared with child visitors: a bind minted in a child that is
-        later discarded would be missing, and an unused one is refused."""
-        key = (hint, repr(value))
-        cached = self.state.guard_binds.get(key)
-        if cached is None:
-            cached = self.state.guard_binds[key] = self.builder.bind(value, hint=hint)
-        return cached
-
-    def _guard_relationship_endpoints(self, alias: str, classes: list[ResolvedClass]) -> None:
-        """A relationship node (D8) read on its own is an edge document:
-        both its endpoints are held to the tenant (issue #118). In a union
-        with vertex classes, a row with no ``_from`` is not an edge."""
-        if not any(c.style == "EDGE" for c in classes) or not self.resolver.tenant_scoped_classes():
-            return
-        tests = [self._tenant_test(f"DOCUMENT({alias}.{end})") for end in ("_from", "_to")]
-        self.builder.filter_raw(f"({alias}._from == null || ({' && '.join(t for t in tests if t)}))")
-
-    def _enforce_tenant_scope(
-        self, alias: str, resolved: ResolvedClass, builder: AqlQueryBuilder | None = None
-    ) -> None:
-        """Emit the per-entity tenant FILTER for an opened FOR alias.
-
-        PRD §6.5.1: every read of a tenant-scoped entity gets a
-        ``FILTER doc.<tenant_field> == @tenant_id`` predicate so the
-        result set never crosses tenant boundaries. The bind value
-        comes from the visitor's ``tenant_id`` (typically populated
-        from the session's ``X-Tenant-Id`` header) and is cached on
-        the binding state so every FOR in the same query references
-        the same bind variable.
-
-        Cross-tenant joins are rejected here too: when a second
-        class in the same BGP reports a ``tenant_entity`` that
-        differs from the one already committed to, the visitor
-        raises :class:`CrossTenantJoinError` rather than emit AQL
-        that joins across tenant roots. Two classes that share the
-        same ``tenant_entity`` value (e.g. ``Person`` and ``Doc``
-        both rooted at ``"Org"``) compose freely.
-
-        One class only: a read of several classes goes through
-        :func:`.tenant_scope.enforce_classes_tenant_scope`, which holds each
-        document to its own class's field when they differ (#218).
-        """
-        placeholder = self._tenant_placeholder(resolved)
-        if placeholder is not None:
-            assert resolved.tenant_field is not None  # _tenant_placeholder guarantees it
-            (builder or self.builder).filter_eq(attribute_ref(alias, resolved.tenant_field), placeholder)
-
-    def _tenant_placeholder(self, resolved: ResolvedClass) -> str | None:
-        """Commit the query to *resolved*'s tenant root and return the tenant
-        bind placeholder; ``None`` for a class that is not tenant-scoped.
-
-        Raises :class:`CrossTenantJoinError` for a second tenant root, or a
-        tenant-scoped class with no tenant context (PRD §6.5.1)."""
-        if resolved.tenant_field is None:
-            return None
-        if resolved.tenant_entity is not None:
-            committed = self.state.tenant.entity
-            if committed is None:
-                admitted = self.state.tenant.admitted - {resolved.tenant_entity}
-                if admitted:
-                    raise CrossTenantJoinError(
-                        f"SPARQL query reads entities under tenant root {resolved.tenant_entity!r} after a "
-                        f"read that admitted documents under {', '.join(sorted(admitted))!r} by their tenant "
-                        f"id alone; one tenant cannot scope both roots (PRD §6.5.1)"
-                    )
-                self.state.tenant.entity = resolved.tenant_entity
-            elif committed != resolved.tenant_entity:
-                # Not only a join: a UNION of separately rooted arms is refused
-                # too, since one tenant cannot scope both roots (#211).
-                raise CrossTenantJoinError(
-                    f"SPARQL query reads entities under two tenant roots, "
-                    f"{committed!r} and {resolved.tenant_entity!r}, joined or not; "
-                    f"one tenant cannot scope both, so a query across tenant roots "
-                    f"is forbidden (PRD §6.5.1)"
-                )
-        if self.tenant_id is None:
-            # A tenant-scoped class with no tenant context would
-            # silently leak rows across tenants — refuse rather than
-            # emit unbound AQL.
-            raise CrossTenantJoinError(
-                f"class {resolved.iri!r} is tenant-scoped under "
-                f"{resolved.tenant_entity or '<unspecified>'!r} but no "
-                f"tenant context was supplied to the translator "
-                f"(missing X-Tenant-Id header or "
-                f"ARANGO_SPARQL_DEFAULT_TENANT env)"
-            )
-        if self.state.tenant_bind_placeholder is None:
-            self.state.tenant_bind_placeholder = self.builder.bind(self.tenant_id, hint="tenant")
-        return self.state.tenant_bind_placeholder
 
     @staticmethod
     def _refuse_generated_iri_on_triples(iri: Any, table: str, *, role: str) -> None:
@@ -2916,7 +2734,7 @@ class AlgebraVisitor:
             # the vertices in the collections the forward plan reads.
             v_alias, _ = self._walk_edge(prop, reverse_source, backwards=True)
             self._keep_subject_collections(v_alias, prop)
-            self._guard_tenants(v_alias)
+            guard_tenants(self, v_alias)
             self.state.doc_to_collection[v_alias] = prop.edge_collection
             self._record_vertex_home(v_alias, self.resolver.domain_classes(prop.iri), domain_of=prop.iri)
             self._bind_subject(subject, v_alias)
@@ -2924,7 +2742,7 @@ class AlgebraVisitor:
 
         subject_alias = self._ensure_subject_alias(subject, prop)
         v_alias, _ = self._walk_edge(prop, subject_alias)
-        self._guard_tenants(v_alias)
+        guard_tenants(self, v_alias)
         # ``v_alias`` is the traversal vertex and is what binds to the SPARQL
         # object (a reified relationship binds the edge instead:
         # :meth:`_emit_reified_entry`).
@@ -2954,7 +2772,7 @@ class AlgebraVisitor:
             return
         subject_alias = self._ensure_subject_alias(subject, prop)
         v_alias, e_alias = self._walk_edge(prop, subject_alias)
-        self._guard_tenants(v_alias)
+        guard_tenants(self, v_alias)
         self.state.reified_edges[e_alias] = (prop.iri, v_alias)
         self.state.doc_collections[e_alias] = frozenset({prop.edge_collection})
         if isinstance(obj, Variable):
@@ -3020,7 +2838,7 @@ class AlgebraVisitor:
         relationship = self.resolver.resolve_property(next(iter(relationships)))
         assert relationship.edge_collection is not None  # reified: resolver guarantees it
         src_alias, e_alias = self._walk_edge(relationship, target, backwards=True)
-        self._guard_tenants(src_alias)
+        guard_tenants(self, src_alias)
         self.state.reified_edges[e_alias] = (relationship.iri, target)
         self.state.reified_sources[e_alias] = src_alias
         self.state.relationship_nodes.setdefault(str(node), set()).add(relationship.iri)
@@ -3085,7 +2903,7 @@ class AlgebraVisitor:
         ``:livesIn`` rows that happen to ride the same collection.
 
         The vertex is not yet held to the caller's tenant: a caller that needs
-        other tests first adds them, then calls :meth:`_guard_tenants`.
+        other tests first adds them, then calls :func:`.tenant_scope.guard_tenants`.
         """
         builder = builder or self.builder
         assert prop.edge_collection is not None  # every caller checked it
@@ -3431,7 +3249,7 @@ class AlgebraVisitor:
             self.builder.filter_raw(
                 type_predicate(v_alias, resolved.type_field, bind, is_array=resolved.type_field_is_array)
             )
-        self._enforce_tenant_scope(v_alias, resolved)
+        enforce_tenant_scope(self, v_alias, resolved)
         self.state.doc_to_collection[v_alias] = resolved.collection
         self.state.doc_to_class[v_alias] = resolved
         self._bind_subject(s, v_alias)
@@ -3486,10 +3304,10 @@ class AlgebraVisitor:
         tests = [f"IS_SAME_COLLECTION({self.builder.bind(c, hint='coll')}, {v_alias})" for c in collections]
         self.builder.filter_raw(tests[0] if len(tests) == 1 else "(" + " || ".join(tests) + ")")
         # The vertex is held to every tenant-scoped class of its collection
-        # by the caller's walk test (``_guard_tenants``); the domain classes'
+        # by the caller's walk test (``guard_tenants``); the domain classes'
         # roots are committed here (#218; it used to filter on classes[0]).
         for cls in classes:
-            self._tenant_placeholder(cls)
+            tenant_placeholder(self, cls)
 
     def _route_by_domain(self, subject: Any, prop: Any) -> str | None:
         """Open the collection ``prop``'s ``rdfs:domain`` puts *subject* in.
@@ -3528,7 +3346,7 @@ class AlgebraVisitor:
         for test in class_tests(self, self.builder, alias, classes, what):
             self.builder.filter_raw(test)
         enforce_classes_tenant_scope(self, alias, classes)
-        self._guard_relationship_endpoints(alias, classes)
+        guard_relationship_endpoints(self, alias, classes)
         self._bind_opened_subject(subject, alias, matched=False)
         return alias
 
@@ -3647,7 +3465,7 @@ class AlgebraVisitor:
             self.state.copy_members[alias] = CopyRow(by_collection)
         self._apply_graph_scope(alias)
         enforce_classes_tenant_scope(self, alias, classes)
-        self._guard_relationship_endpoints(alias, classes)
+        guard_relationship_endpoints(self, alias, classes)
         self._bind_opened_subject(subject, alias, matched=match_in_arms)
         if open_value:
             # Bound, the document is the one the value names; unbound, it is
@@ -3768,7 +3586,7 @@ class AlgebraVisitor:
             return None
         collection, resolved = home
         alias = self._open_collection(collection, resolved=resolved)
-        self._enforce_tenant_scope(alias, resolved)
+        enforce_tenant_scope(self, alias, resolved)
         if isinstance(subject, Variable):
             self._bind_subject(subject, alias)
         else:

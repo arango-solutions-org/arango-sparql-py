@@ -150,7 +150,7 @@ class BindingState:
     after a probe pass (``union_paths``) would leave it undeclared."""
 
     guard_binds: dict[tuple[str, str], str] = field(default_factory=dict)
-    """Bind parameters of the tenant test (:meth:`AlgebraVisitor._tenant_test`),
+    """Bind parameters of the tenant test (:func:`.tenant_scope.tenant_test`),
     by value: made once per visitor instead of once per walked document."""
     pending_calls: dict[str, PredicateCall] = field(default_factory=dict)
     """Registered-predicate calls in the current BGP, by entity variable,

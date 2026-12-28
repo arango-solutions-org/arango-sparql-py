@@ -30,7 +30,7 @@ Each read is held to what the arms of the path already apply: the active
 named-graph scope (:meth:`AlgebraVisitor._graph_scope_test`; inside ``GRAPH
 ?g`` each node carries its graph and binds ``?g``, as :mod:`.mixed_store`'s
 reads do), and the tenant. A document is held to the tenant as a walked
-document is (:meth:`AlgebraVisitor._tenant_test`, #118), a class's members to
+document is (:func:`.tenant_scope.tenant_test`, #118), a class's members to
 that class's own tenant filter (which commits the query to its tenant root, as
 ``?s a :C`` does; without a tenant context a tenant-scoped class's members are
 not visible, as a walked document is not), and a tenant-scoped triples table
@@ -66,7 +66,7 @@ from rdflib import OWL, RDF, URIRef, Variable
 from ..errors import UnsupportedSparqlError
 from .builder import attribute_ref, indent_aql, subject_ref, triple_object_ref
 from .class_ranges import class_tests
-from .tenant_scope import enforce_classes_tenant_scope
+from .tenant_scope import enforce_classes_tenant_scope, refuse_tenant_scoped_triples, tenant_test
 from .union_paths import _spawn_child
 from .variable_predicates import attribute_triple_loop, document_triple_arms, refuse_nested_attribute_scan
 
@@ -205,7 +205,7 @@ def _table_arm(visitor: AlgebraVisitor, table: ResolvedClass) -> str:
     """A triples table's subjects and objects."""
     arm = _spawn_child(visitor)
     builder = arm.builder
-    arm._refuse_tenant_scoped_triples(table.collection)
+    refuse_tenant_scoped_triples(arm, table.collection)
     row = builder.fresh_alias(prefix="doc")
     builder.for_(row, table.collection)
     _scope(arm, row)
@@ -222,7 +222,7 @@ def _document_arm(visitor: AlgebraVisitor, collection: str, edges: tuple[Resolve
     doc = builder.fresh_alias(prefix="doc")
     builder.for_(doc, collection)
     _scope(arm, doc)
-    tenant = arm._tenant_test(doc, builder=builder)
+    tenant = tenant_test(arm, doc, builder=builder)
     if tenant is not None:
         builder.filter_raw(tenant)
     if edges:

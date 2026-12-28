@@ -52,6 +52,7 @@ from ..errors import UnsupportedSparqlError
 from .builder import attribute_ref, indent_aql, triple_object_ref
 from .mixed_store import route_subject
 from .resolver import ResolvedClass
+from .tenant_scope import refuse_tenant_scoped_triples
 
 if TYPE_CHECKING:
     from .visitor import AlgebraVisitor
@@ -140,7 +141,7 @@ def emit_rpt_cross_subject_optional(visitor: AlgebraVisitor, triple: tuple[Any, 
     triples_alias = child.fresh_alias(prefix="doc")
     # A tenant-scoped class on this table makes any read of it unscopable
     # (RPT rows have no tenant column; #118), as ``_open_collection`` refuses.
-    visitor._refuse_tenant_scoped_triples(rpt_class.collection)
+    refuse_tenant_scoped_triples(visitor, rpt_class.collection)
     child.for_(triples_alias, rpt_class.collection)
     # Join the OPTIONAL subject to the outer-bound value. The outer
     # alias referenced by ``subject_value_expr`` is in lexical scope

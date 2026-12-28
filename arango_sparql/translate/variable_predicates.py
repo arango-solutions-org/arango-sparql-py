@@ -32,6 +32,7 @@ from rdflib import Literal, URIRef, Variable
 from ..errors import AqlEmitError, UnsupportedSparqlError
 from .builder import attribute_ref, subject_ref, triple_object_is_iri, triple_object_ref
 from .stored_geometry import scanned_value
+from .tenant_scope import guard_tenants
 
 if TYPE_CHECKING:
     from .builder import AqlQueryBuilder
@@ -358,7 +359,7 @@ def document_triple_arms(
         child = visitor.builder.create_child()
         vertex_alias, _ = visitor._walk_edge(prop, subject_alias, child)
         # The far vertex is held to the tenant like any walked document (#118).
-        visitor._guard_tenants(vertex_alias, child)
+        guard_tenants(visitor, vertex_alias, child)
         predicate_bind = child.bind(prop.iri, hint="predicate")
         child.return_object(
             [
