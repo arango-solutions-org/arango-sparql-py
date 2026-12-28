@@ -106,7 +106,7 @@ def test_a_reified_relationship_node_is_its_edge_in_pg_and_lpg(layout: str) -> N
     aql = translate(query, resolver=mappings.resolver(layout)).aql  # type: ignore[arg-type]
     assert aql.count(" IN OUTBOUND ") == 1
     assert "k: NOT_NULL(e3._uri, e3._id)" in aql
-    assert 'HAS(e3, "creationDate")' in aql
+    assert "e3.creationDate != null" in aql
 
 
 @pytest.mark.parametrize("layout", ["rpt", "lpg", "pg"])

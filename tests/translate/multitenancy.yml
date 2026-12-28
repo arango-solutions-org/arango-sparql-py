@@ -69,7 +69,7 @@ cases:
     expected_aql: |-
       FOR doc1 IN @@c1_Person
       FILTER doc1.tenant_id == @_p1_tenant
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       RETURN { s: NOT_NULL(doc1._uri, doc1._id), n: doc1.name }
     expected_bind_vars:
       "@c1_Person": "Person"

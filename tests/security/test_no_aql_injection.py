@@ -15,9 +15,8 @@ Four places a value enters:
 * a caller-supplied bind variable (``translate(params=…)``);
 * a name from the mapping (collection and field names). Collection names are
   bound (``@@c…``). A field name is written bare only when it is a plain
-  identifier, which cannot hold a quote or operator. Any other name is bound
-  where AQL takes a value (``HAS(doc, @_p1_attr)``) and backtick-quoted where
-  it takes a name (``doc.`first name```); one containing a backtick or
+  identifier, which cannot hold a quote or operator. Any other name is
+  backtick-quoted (``doc.`first name```); one containing a backtick or
   backslash cannot be quoted and is refused with ``UnsupportedSparqlError``.
 
 The settings are derandomized and keep no example database, so a run is
@@ -220,7 +219,7 @@ def test_a_mapped_collection_name_only_ever_reaches_aql_as_a_bind_variable(colle
 
 @_SOME
 @given(field=_VALUES)
-def test_a_mapped_field_name_is_bare_only_when_an_identifier_and_otherwise_bound_quoted_or_refused(
+def test_a_mapped_field_name_is_bare_only_when_an_identifier_and_otherwise_quoted_or_refused(
     field: str,
 ) -> None:
     if field == "":
@@ -234,10 +233,11 @@ def test_a_mapped_field_name_is_bare_only_when_an_identifier_and_otherwise_bound
         # An identifier (letters, digits, underscore; not a keyword) holds no
         # quote, backtick or operator, so it is written bare.
         assert f"doc1.{field}" in aql
-        assert f'HAS(doc1, "{field}")' in aql
+        assert f"FILTER doc1.{field} != null" in aql
         return
-    # Anything else: bound where AQL takes a value (HAS), backtick-quoted where
-    # it takes a name (attribute access), and nowhere else.
-    baseline_aql, _ = _translate_mapped("Person", "zz field")
-    assert bind_vars["_p1_attr"] == field
-    assert aql.replace(f"doc1.`{field}`", "doc1.`zz field`") == baseline_aql
+    # Anything else is backtick-quoted, and appears nowhere else.
+    # A name holding a dot gets its own form of the presence test.
+    plain = "zz.field" if "." in field else "zz field"
+    baseline_aql, _ = _translate_mapped("Person", plain)
+    assert field not in bind_vars.values()
+    assert aql.replace(f"doc1.`{field}`", f"doc1.`{plain}`") == baseline_aql

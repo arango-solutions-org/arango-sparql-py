@@ -60,7 +60,7 @@ cases:
     # (issue #46).
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "dept")
+      FILTER doc1.dept != null
       COLLECT AGGREGATE agg2 = UNIQUE(doc1.dept)
       RETURN { c: LENGTH(REMOVE_VALUE(agg2, null)) }
     expected_bind_vars:
@@ -73,7 +73,7 @@ cases:
     expected_aql: |-
       LET results4 = (
         FOR doc1 IN @@c1_Person
-        FILTER HAS(doc1, "dept")
+        FILTER doc1.dept != null
         COLLECT grp2 = doc1.dept WITH COUNT INTO agg3
         RETURN { d: grp2, c: agg3 }
       )
@@ -91,8 +91,8 @@ cases:
     expected_aql: |-
       LET results5 = (
         FOR doc1 IN @@c1_Person
-        FILTER HAS(doc1, "age")
-        FILTER HAS(doc1, "dept")
+        FILTER doc1.age != null
+        FILTER doc1.dept != null
         COLLECT grp2 = doc1.dept AGGREGATE agg3 = AVG(doc1.age), agg4 = SUM(doc1.age)
         RETURN { d: grp2, avg: agg3, tot: agg4 }
       )
@@ -110,8 +110,8 @@ cases:
     expected_aql: |-
       LET results5 = (
         FOR doc1 IN @@c1_Person
-        FILTER HAS(doc1, "age")
-        FILTER HAS(doc1, "dept")
+        FILTER doc1.age != null
+        FILTER doc1.dept != null
         COLLECT grp2 = doc1.dept AGGREGATE agg3 = MIN(doc1.age), agg4 = MAX(doc1.age)
         RETURN { d: grp2, mn: agg3, mx: agg4 }
       )
@@ -135,8 +135,8 @@ cases:
     expected_aql: |-
       LET results4 = (
         FOR doc1 IN @@c1_Person
-        FILTER HAS(doc1, "dept")
-        FILTER HAS(doc1, "name")
+        FILTER doc1.dept != null
+        FILTER doc1.name != null
         COLLECT grp2 = doc1.dept AGGREGATE agg3 = PUSH(doc1.name)
         RETURN { d: grp2, names: CONCAT_SEPARATOR(@_p1_sep, agg3) }
       )
@@ -159,7 +159,7 @@ cases:
       } GROUP BY ?d HAVING (COUNT(?s) > 1)
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "dept")
+      FILTER doc1.dept != null
       COLLECT grp2 = doc1.dept AGGREGATE agg3 = COUNT(NOT_NULL(doc1._uri, doc1._id)), agg4 = COUNT(NOT_NULL(doc1._uri, doc1._id))
       FILTER (agg4 > @_p1)
       RETURN { d: grp2, c: agg3 }
@@ -179,7 +179,7 @@ cases:
     expected_aql: |-
       LET results4 = (
         FOR doc1 IN @@c1_Person
-        FILTER HAS(doc1, "dept")
+        FILTER doc1.dept != null
         COLLECT grp2 = doc1.dept WITH COUNT INTO agg3
         SORT agg3 DESC
         RETURN { d: grp2, c: agg3 }
@@ -226,7 +226,7 @@ cases:
     expected_aql: |-
       LET results4 = (
         FOR doc1 IN @@c1_Person
-        FILTER HAS(doc1, "dept")
+        FILTER doc1.dept != null
         COLLECT grp2 = doc1.dept AGGREGATE agg3 = SUM(doc1.email != null ? 1 : 0)
         RETURN { d: grp2, c: agg3 }
       )
@@ -244,7 +244,7 @@ cases:
     expected_aql: |-
       LET results4 = (
         FOR doc1 IN @@c1_Person
-        FILTER HAS(doc1, "dept")
+        FILTER doc1.dept != null
         COLLECT grp2 = doc1.dept AGGREGATE agg3 = SUM(doc1.dept != null ? 1 : 0)
         RETURN { d: grp2, c: agg3 }
       )
@@ -262,7 +262,7 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "age")
+      FILTER doc1.age != null
       COLLECT AGGREGATE agg2 = SUM(doc1.email != null ? 1 : 0), agg3 = MAX(doc1.age)
       RETURN { c: NOT_NULL(agg2, 0), m: agg3 }
     expected_bind_vars:
@@ -277,7 +277,7 @@ cases:
       } GROUP BY ?d HAVING (COUNT(DISTINCT ?e) > 0)
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "dept")
+      FILTER doc1.dept != null
       COLLECT grp2 = doc1.dept AGGREGATE agg3 = UNIQUE(doc1.email)
       FILTER (LENGTH(REMOVE_VALUE(agg3, null)) > @_p1)
       RETURN { d: grp2 }
@@ -297,7 +297,7 @@ cases:
     expected_aql: |-
       LET results4 = (
         FOR doc1 IN @@c1_Person
-        FILTER HAS(doc1, "dept")
+        FILTER doc1.dept != null
         COLLECT grp2 = doc1.dept AGGREGATE agg3 = MAX(doc1.dept)
         RETURN { d: grp2, m: agg3 }
       )
@@ -313,7 +313,7 @@ cases:
     expected_aql: |-
       LET results4 = (
         FOR doc1 IN @@c1_Person
-        FILTER HAS(doc1, "dept")
+        FILTER doc1.dept != null
         COLLECT grp2 = doc1.dept AGGREGATE agg3 = PUSH(doc1.dept)
         RETURN { d: grp2, g: CONCAT_SEPARATOR(@_p1_sep, agg3) }
       )
@@ -337,7 +337,7 @@ cases:
       SELECT (SUM(?a) AS ?s) (AVG(?a) AS ?v) (MAX(?a) AS ?m) WHERE { ?p a :Person ; :age ?a }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "age")
+      FILTER doc1.age != null
       COLLECT AGGREGATE agg2 = SUM(doc1.age), rows3 = COUNT(1), agg4 = AVG(doc1.age), agg5 = MAX(doc1.age)
       RETURN { s: (rows3 == 0 ? 0 : agg2), v: (rows3 == 0 ? 0 : agg4), m: agg5 }
     expected_bind_vars:
@@ -355,7 +355,7 @@ cases:
       SELECT (SAMPLE(?d) AS ?x) WHERE { ?s a :Person ; :dept ?d }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "dept")
+      FILTER doc1.dept != null
       COLLECT AGGREGATE agg2 = MAX(doc1.dept)
       RETURN { x: agg2 }
     expected_bind_vars:
@@ -368,8 +368,8 @@ cases:
     expected_aql: |-
       LET results4 = (
         FOR doc1 IN @@c1_Person
-        FILTER HAS(doc1, "age")
-        FILTER HAS(doc1, "dept")
+        FILTER doc1.age != null
+        FILTER doc1.dept != null
         COLLECT grp2 = doc1.dept AGGREGATE agg3 = MAX(doc1.age)
         RETURN { d: grp2, x: agg3 }
       )
@@ -388,7 +388,7 @@ cases:
     expected_aql: |-
       LET results3 = (
         FOR doc1 IN @@c1_Person
-        FILTER HAS(doc1, "dept")
+        FILTER doc1.dept != null
         COLLECT grp2 = doc1.dept
         RETURN { d: grp2, x: grp2 }
       )
@@ -423,7 +423,7 @@ cases:
     expected_aql: |-
       LET results5 = (
         FOR doc1 IN @@c1_Person
-        FILTER HAS(doc1, "dept")
+        FILTER doc1.dept != null
         COLLECT grp2 = doc1.dept AGGREGATE agg3 = PUSH(doc1.age), nulls4 = SUM(doc1.age == null ? 1 : 0)
         RETURN { d: grp2, g: (nulls4 > 0 ? null : CONCAT_SEPARATOR(@_p1_sep, agg3)) }
       )
@@ -439,7 +439,7 @@ cases:
       SELECT (SUM(?a) AS ?s) WHERE { ?p a :Person ; :age ?a }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "age")
+      FILTER doc1.age != null
       COLLECT AGGREGATE agg2 = SUM(doc1.age), rows3 = COUNT(1)
       RETURN { s: (rows3 == 0 ? 0 : agg2) }
     expected_bind_vars:

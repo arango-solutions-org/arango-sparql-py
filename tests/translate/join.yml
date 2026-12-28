@@ -36,9 +36,9 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FOR doc2 IN @@c2_Project
-      FILTER HAS(doc2, "owner")
+      FILTER doc2.owner != null
       FILTER doc2.owner == NOT_NULL(doc1._uri, doc1._id)
       RETURN { p: NOT_NULL(doc1._uri, doc1._id), o: NOT_NULL(doc2._uri, doc2._id) }
     expected_bind_vars:
@@ -54,11 +54,11 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FOR doc2 IN @@c2_Project
-      FILTER HAS(doc2, "owner")
+      FILTER doc2.owner != null
       FILTER doc2.owner == NOT_NULL(doc1._uri, doc1._id)
-      FILTER HAS(doc2, "title")
+      FILTER doc2.title != null
       RETURN { n: doc1.name, title: doc2.title }
     expected_bind_vars:
       "@c1_Person": "Person"
@@ -76,9 +76,9 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FOR doc2 IN @@c2_Project
-      FILTER HAS(doc2, "title")
+      FILTER doc2.title != null
       RETURN { n: doc1.name, title: doc2.title }
     expected_bind_vars:
       "@c1_Person": "Person"
@@ -93,12 +93,12 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FILTER STARTS_WITH(doc1.name, @_p1)
       FOR doc2 IN @@c2_Project
-      FILTER HAS(doc2, "owner")
+      FILTER doc2.owner != null
       FILTER doc2.owner == NOT_NULL(doc1._uri, doc1._id)
-      FILTER HAS(doc2, "title")
+      FILTER doc2.title != null
       RETURN { n: doc1.name, title: doc2.title }
     expected_bind_vars:
       "@c1_Person": "Person"
@@ -114,11 +114,11 @@ cases:
       } ORDER BY ?n LIMIT 10
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FOR doc2 IN @@c2_Project
-      FILTER HAS(doc2, "owner")
+      FILTER doc2.owner != null
       FILTER doc2.owner == NOT_NULL(doc1._uri, doc1._id)
-      FILTER HAS(doc2, "title")
+      FILTER doc2.title != null
       SORT doc1.name ASC
       LIMIT 10
       RETURN { n: doc1.name, title: doc2.title }

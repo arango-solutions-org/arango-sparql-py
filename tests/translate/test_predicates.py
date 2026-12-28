@@ -109,7 +109,7 @@ def test_a_text_match_with_a_limit_keeps_the_best_scored_before_the_rest_of_the_
         "SORT BM25(doc1) DESC",
         "LIMIT @_p4_limit",
     ]
-    assert lines[4] == 'FILTER HAS(doc1, "seq")'
+    assert lines[4] == "FILTER doc1.seq != null"
     assert result.bind_vars["_p4_limit"] == 3
 
 

@@ -44,7 +44,7 @@ cases:
       SELECT ?s WHERE { ?s :name ?n MINUS { ?s :hidden true } }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       LET minus_probe3 = LENGTH((
         FOR doc2 IN @@c2_Document
         FILTER (NOT_NULL(doc1._uri, doc1._id) != null && (doc2._uri == NOT_NULL(doc1._uri, doc1._id) || (doc2._uri == null && doc2._id == NOT_NULL(doc1._uri, doc1._id))))
@@ -73,7 +73,7 @@ cases:
       SELECT ?s WHERE { ?s :name ?n MINUS { ?x :hidden true } }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       RETURN { s: NOT_NULL(doc1._uri, doc1._id) }
     expected_bind_vars:
       "@c1_Document": "Document"
@@ -100,10 +100,10 @@ cases:
       SELECT ?b WHERE { ?x :p ?b MINUS { ?d :base ?z OPTIONAL { ?d :q1 ?b } } }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "p")
+      FILTER doc1.p != null
       LET minus_probe3 = LENGTH((
         FOR doc2 IN @@c2_Document
-        FILTER HAS(doc2, "base")
+        FILTER doc2.base != null
         FILTER (doc2.q1 == null || doc1.p == null || doc2.q1 == doc1.p)
         FILTER (doc2.q1 != null && doc1.p != null && doc2.q1 == doc1.p)
         LIMIT 1
@@ -130,11 +130,11 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "p")
-      FILTER HAS(doc1, "p2")
+      FILTER doc1.p != null
+      FILTER doc1.p2 != null
       LET minus_probe3 = LENGTH((
         FOR doc2 IN @@c2_Document
-        FILTER HAS(doc2, "base")
+        FILTER doc2.base != null
         FILTER (doc2.q1 == null || doc1.p == null || doc2.q1 == doc1.p)
         FILTER (doc2.q2 == null || doc1.p2 == null || doc2.q2 == doc1.p2)
         FILTER ((doc2.q1 != null && doc1.p != null && doc2.q1 == doc1.p) || (doc2.q2 != null && doc1.p2 != null && doc2.q2 == doc1.p2))
@@ -163,7 +163,7 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       LET exists_probe3 = LENGTH((
         FOR doc2 IN @@c2_Document
         FILTER (NOT_NULL(doc1._uri, doc1._id) != null && (doc2._uri == NOT_NULL(doc1._uri, doc1._id) || (doc2._uri == null && doc2._id == NOT_NULL(doc1._uri, doc1._id))))
@@ -190,7 +190,7 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       LET not_exists_probe3 = LENGTH((
         FOR doc2 IN @@c2_Document
         FILTER (NOT_NULL(doc1._uri, doc1._id) != null && (doc2._uri == NOT_NULL(doc1._uri, doc1._id) || (doc2._uri == null && doc2._id == NOT_NULL(doc1._uri, doc1._id))))
@@ -220,10 +220,10 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       LET not_exists_probe3 = LENGTH((
         FOR doc2 IN @@c2_Document
-        FILTER HAS(doc2, "foo")
+        FILTER doc2.foo != null
         LIMIT 1
         RETURN 1
       ))
@@ -256,7 +256,7 @@ cases:
       LET minus_probe3 = LENGTH((
         FOR doc2 IN @@c2_Person
         FILTER (NOT_NULL(doc1._uri, doc1._id) != null && (doc2._uri == NOT_NULL(doc1._uri, doc1._id) || (doc2._uri == null && doc2._id == NOT_NULL(doc1._uri, doc1._id))))
-        FILTER HAS(doc2, "email")
+        FILTER doc2.email != null
         LIMIT 1
         RETURN 1
       ))
@@ -276,7 +276,7 @@ cases:
       LET not_exists_probe3 = LENGTH((
         FOR doc2 IN @@c2_Person
         FILTER (NOT_NULL(doc1._uri, doc1._id) != null && (doc2._uri == NOT_NULL(doc1._uri, doc1._id) || (doc2._uri == null && doc2._id == NOT_NULL(doc1._uri, doc1._id))))
-        FILTER HAS(doc2, "email")
+        FILTER doc2.email != null
         LIMIT 1
         RETURN 1
       ))
@@ -296,7 +296,7 @@ cases:
       LET exists_probe3 = LENGTH((
         FOR doc2 IN @@c2_Person
         FILTER (NOT_NULL(doc1._uri, doc1._id) != null && (doc2._uri == NOT_NULL(doc1._uri, doc1._id) || (doc2._uri == null && doc2._id == NOT_NULL(doc1._uri, doc1._id))))
-        FILTER HAS(doc2, "email")
+        FILTER doc2.email != null
         LIMIT 1
         RETURN 1
       ))
@@ -331,7 +331,7 @@ cases:
       LET minus_probe9 = LENGTH((
         FOR doc4 IN @@c3_Person
         FILTER (NOT_NULL(doc1._uri, doc1._id) != null && (doc4._uri == NOT_NULL(doc1._uri, doc1._id) || (doc4._uri == null && doc4._id == NOT_NULL(doc1._uri, doc1._id))))
-        FILTER HAS(doc4, "email")
+        FILTER doc4.email != null
         LET optsub7 = (
           FOR v5, e6 IN OUTBOUND doc4 @@c4_knows
           RETURN {f0: NOT_NULL(v5._uri, v5._id)}
@@ -361,7 +361,7 @@ cases:
       CONSTRUCT WHERE { ?s :name ?n }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       RETURN [{subject: NOT_NULL(doc1._uri, doc1._id), predicate: @_p1_uri, object: doc1.name}]
     expected_bind_vars:
       "@c1_Document": "Document"
@@ -379,8 +379,8 @@ cases:
       CONSTRUCT WHERE { ?s :name ?n . ?s :age ?a }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "age")
-      FILTER HAS(doc1, "name")
+      FILTER doc1.age != null
+      FILTER doc1.name != null
       RETURN [{subject: NOT_NULL(doc1._uri, doc1._id), predicate: @_p1_uri, object: doc1.age}, {subject: NOT_NULL(doc1._uri, doc1._id), predicate: @_p2_uri, object: doc1.name}]
     expected_bind_vars:
       "@c1_Document": "Document"

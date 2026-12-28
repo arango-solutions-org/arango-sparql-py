@@ -2,12 +2,11 @@
 #
 # Contract — the mapping says which meaning a dotted name has:
 #   * ``phys:attributeName "address.city"`` is ONE attribute whose name
-#     contains a dot: ``HAS(doc, @attr)`` and ``doc.`address.city```.
+#     contains a dot: ``doc.`address.city```.
 #   * ``phys:attributePath '["address", "city"]'`` is ``city`` inside the
-#     object ``address``. The existence check walks the same path the read
-#     uses: every enclosing level must be an object (``IS_OBJECT``), then
-#     ``HAS`` on the last level. A list where an object is expected counts
-#     as absent. A segment may itself contain a dot.
+#     object ``address``. The existence check is ``!= null`` on
+#     ``VALUE()`` of the same path, so a list where an object is expected
+#     counts as absent. A segment may itself contain a dot.
 #   * Under OPTIONAL the read alone is enough: AQL reads null through a
 #     missing or non-object level, which is SPARQL's "unbound".
 #   * A one-segment path is a plain attribute, exactly like attributeName.
@@ -34,10 +33,11 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER IS_OBJECT(doc1.address) && HAS(doc1.address, "city")
+      FILTER VALUE(doc1, @_p1_path) != null
       RETURN { c: doc1.address.city }
     expected_bind_vars:
       "@c1_Person": "Person"
+      "_p1_path": ["address", "city"]
 
   - name: literal_dotted_name_unchanged
     sparql: |
@@ -47,11 +47,11 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, @_p1_attr)
+      FILTER VALUE(doc1, @_p1_path) != null
       RETURN { c: doc1.`address.city` }
     expected_bind_vars:
       "@c1_Person": "Person"
-      "_p1_attr": "address.city"
+      "_p1_path": ["address.city"]
 
   - name: both_shapes_in_one_query
     sparql: |
@@ -61,12 +61,13 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER IS_OBJECT(doc1.address) && HAS(doc1.address, "city")
-      FILTER HAS(doc1, @_p1_attr)
+      FILTER VALUE(doc1, @_p1_path) != null
+      FILTER VALUE(doc1, @_p2_path) != null
       RETURN { nested: doc1.address.city, literal: doc1.`address.city` }
     expected_bind_vars:
       "@c1_Person": "Person"
-      "_p1_attr": "address.city"
+      "_p1_path": ["address", "city"]
+      "_p2_path": ["address.city"]
 
   - name: three_levels
     sparql: |
@@ -76,10 +77,11 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER IS_OBJECT(doc1.address) && IS_OBJECT(doc1.address.geo) && HAS(doc1.address.geo, "zip")
+      FILTER VALUE(doc1, @_p1_path) != null
       RETURN { z: doc1.address.geo.zip }
     expected_bind_vars:
       "@c1_Person": "Person"
+      "_p1_path": ["address", "geo", "zip"]
 
   - name: segment_containing_a_dot
     sparql: |
@@ -89,11 +91,11 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER IS_OBJECT(doc1.meta) && HAS(doc1.meta, @_p1_attr)
+      FILTER VALUE(doc1, @_p1_path) != null
       RETURN { r: doc1.meta.`region.code` }
     expected_bind_vars:
       "@c1_Person": "Person"
-      "_p1_attr": "region.code"
+      "_p1_path": ["meta", "region.code"]
 
   - name: one_segment_path_is_a_plain_attribute
     sparql: |
@@ -103,7 +105,7 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "address")
+      FILTER doc1.address != null
       RETURN { a: doc1.address }
     expected_bind_vars:
       "@c1_Person": "Person"
@@ -131,7 +133,7 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       RETURN { n: doc1.name, c: doc1.address.city }
     expected_bind_vars:
       "@c1_Person": "Person"
@@ -145,7 +147,7 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       LET opt2 = ((doc1.address.city != null && (doc1.address.city != @_p1)) ? doc1.address.city : null)
       RETURN { n: doc1.name, c: opt2 }
     expected_bind_vars:
@@ -162,11 +164,13 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER IS_OBJECT(doc1.address) && HAS(doc1.address, "city")
+      FILTER VALUE(doc1, @_p1_path) != null
       FOR doc2 IN @@c1_Person
-      FILTER IS_OBJECT(doc2.address) && HAS(doc2.address, "city")
+      FILTER VALUE(doc2, @_p2_path) != null
       FILTER doc2.address.city == doc1.address.city
       FILTER (NOT_NULL(doc1._uri, doc1._id) != NOT_NULL(doc2._uri, doc2._id))
       RETURN { a: NOT_NULL(doc1._uri, doc1._id), b: NOT_NULL(doc2._uri, doc2._id) }
     expected_bind_vars:
       "@c1_Person": "Person"
+      "_p1_path": ["address", "city"]
+      "_p2_path": ["address", "city"]
