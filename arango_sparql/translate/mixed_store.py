@@ -80,6 +80,7 @@ from .class_ranges import class_tests, concrete_classes
 from .resolver import ResolvedClass
 from .stored_geometry import stored_exists, stored_value
 from .tenant_scope import enforce_classes_tenant_scope, refuse_tenant_scoped_triples, tenant_test
+from .unbound_join import emit_unbound_join, fan_out_source, join_maybe_unbound, value_match_expr
 from .union_paths import _spawn_child
 from .variable_predicates import attribute_triple_loop, document_triple_arms, refuse_nested_attribute_scan
 
@@ -312,8 +313,8 @@ def _bind_value(visitor: AlgebraVisitor, name: str, expr: str) -> None:
         return
     if existing == expr:
         return
-    if not visitor._join_maybe_unbound(
-        name, existing, f"NOT_NULL({existing}, {expr})", f"{expr} == {existing}"
+    if not join_maybe_unbound(
+        visitor, name, existing, f"NOT_NULL({existing}, {expr})", f"{expr} == {existing}"
     ):
         visitor.builder.filter_raw(f"{expr} == {existing}")
 
@@ -338,7 +339,8 @@ def _table_arm(
         # A subject an earlier OPTIONAL can leave unbound joins every row
         # (SPARQL 1.1 §18.3): the scan is split so a bound one keeps its
         # subject-column index (#196).
-        arm._emit_unbound_join(
+        emit_unbound_join(
+            arm,
             subject_expr,
             lambda alias: f"{attribute_ref(alias, table.subject_column)} == {subject_expr}",
             alias=row,
@@ -395,8 +397,8 @@ def _document_arm(
     doc = builder.fresh_alias(prefix="doc")
     builder.for_(doc, collection)
     if subject_expr is not None and open_subject:
-        arm._emit_unbound_join(
-            subject_expr, lambda alias: subject_matches(alias, subject_expr), alias=doc, builder=builder
+        emit_unbound_join(
+            arm, subject_expr, lambda alias: subject_matches(alias, subject_expr), alias=doc, builder=builder
         )
     elif subject_expr is not None:
         builder.filter_raw(subject_matches_value(doc, subject_expr))
@@ -435,7 +437,7 @@ def _document_arm(
     value = path
     if fan_out and isinstance(obj, Variable):
         value = builder.fresh_alias(prefix="lv")
-        builder.for_inline(value, arm._fan_out_source(path))
+        builder.for_inline(value, fan_out_source(arm, path))
     _document_object_test(arm, path, obj, fan_out=fan_out and not isinstance(obj, Variable), triple=triple)
     return [("s", subject_ref(doc)), ("o", value), _graph_field(arm, doc)]
 
@@ -458,4 +460,4 @@ def _document_object_test(arm: AlgebraVisitor, value: str, obj: Any, *, fan_out:
     from .visitor import _term_to_python
 
     bind = arm.builder.bind(_term_to_python(obj), hint="obj")
-    arm.builder.filter_raw(arm._value_match_expr(value, bind, fan_out=fan_out))
+    arm.builder.filter_raw(value_match_expr(arm, value, bind, fan_out=fan_out))

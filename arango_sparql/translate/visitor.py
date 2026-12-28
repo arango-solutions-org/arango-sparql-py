@@ -88,20 +88,19 @@ from .tenant_scope import (
 )
 from .term_boxes import BOX_TAG, unbox
 from .term_filters import emit_comparison
+from .unbound_join import (
+    column_equals,
+    emit_unbound_join,
+    fan_out_source,
+    join_maybe_unbound,
+    record_var_expr,
+    subject_equals,
+    value_match_expr,
+)
 from .union_paths import emit_union
 from .variable_predicates import emit_variable_predicate_triple
 
 logger = logging.getLogger(__name__)
-
-
-def _subject_equals(value: str) -> Callable[[str], str]:
-    """The identity join of a document alias to *value* (:func:`subject_matches`)."""
-    return lambda alias: subject_matches(alias, value)
-
-
-def _column_equals(column: str, value: str) -> Callable[[str], str]:
-    """``<alias>.<column> == value``, for a triples-table row."""
-    return lambda alias: f"{attribute_ref(alias, column)} == {value}"
 
 
 @dataclass
@@ -1040,7 +1039,7 @@ class AlgebraVisitor:
                 # (``visit_BGP``): FLATTEN([attr]) is the list's elements, or
                 # ``[scalar]``; a missing attribute is ``[null]``, no match.
                 value_alias = child.fresh_alias(prefix="lv")
-                child.for_inline(value_alias, self._fan_out_source(source_expr))
+                child.for_inline(value_alias, fan_out_source(self, source_expr))
                 child.filter_raw(f"{value_alias} != null")
                 fields.append((var, value_alias))
             else:
@@ -2097,10 +2096,10 @@ class AlgebraVisitor:
                         # (see SchemaResolver.fan_out_list_values, and
                         # ResolvedProperty.multi_valued for one attribute).
                         value_alias = self.builder.fresh_alias(prefix="lv")
-                        self.builder.for_inline(value_alias, self._fan_out_source(attr_path))
-                        self._record_var_expr(o, value_alias)
+                        self.builder.for_inline(value_alias, fan_out_source(self, attr_path))
+                        record_var_expr(self, o, value_alias)
                     else:
-                        self._record_var_expr(o, attr_path)
+                        record_var_expr(self, o, attr_path)
                 elif existing != attr_path and str(o) in self.state.maybe_unbound:
                     # An earlier OPTIONAL can leave the variable unbound, and
                     # an unbound variable matches any value (§18.3, #193):
@@ -2110,10 +2109,10 @@ class AlgebraVisitor:
                     read = attr_path
                     if fan_out:
                         read = self.builder.fresh_alias(prefix="lv")
-                        self.builder.for_inline(read, self._fan_out_source(attr_path))
-                        self._join_maybe_unbound(str(o), existing, read, f"{read} == {existing}")
+                        self.builder.for_inline(read, fan_out_source(self, attr_path))
+                        join_maybe_unbound(self, str(o), existing, read, f"{read} == {existing}")
                     elif str(o) not in self.state.rarely_unbound or stored_point(alias, prop) is not None:
-                        self._join_maybe_unbound(str(o), existing, read, f"{read} == {existing}")
+                        join_maybe_unbound(self, str(o), existing, read, f"{read} == {existing}")
                     else:
                         # A computed value, null only where it errors: split
                         # the document scan, as for a subject, so the bound
@@ -2122,7 +2121,8 @@ class AlgebraVisitor:
                         # the FILTER; review of #236). Not for an OPTIONAL or
                         # VALUES value: often null, its split cost 9-170x.
                         field_path = prop.field_path
-                        self._join_maybe_unbound(
+                        join_maybe_unbound(
+                            self,
                             str(o),
                             existing,
                             read,
@@ -2141,7 +2141,7 @@ class AlgebraVisitor:
                     # Under fan-out semantics the join is a membership
                     # test: the bound value must be ONE OF the
                     # attribute's values.
-                    self.builder.filter_raw(self._value_match_expr(attr_path, existing, fan_out=fan_out))
+                    self.builder.filter_raw(value_match_expr(self, attr_path, existing, fan_out=fan_out))
                 # else: the same expression is already bound — the
                 # triple just re-states what we already knew, no-op.
             elif isinstance(o, (Literal, URIRef)):
@@ -2152,7 +2152,7 @@ class AlgebraVisitor:
                     hint=prop.field_name if is_aql_identifier(prop.field_name) else None,
                 )
                 if self.resolver.fans_out(prop):
-                    self.builder.filter_raw(self._value_match_expr(attr_path, bind, fan_out=True))
+                    self.builder.filter_raw(value_match_expr(self, attr_path, bind, fan_out=True))
                 else:
                     self.builder.filter_eq(attr_path, bind)
             else:
@@ -2506,11 +2506,12 @@ class AlgebraVisitor:
                 joined = (
                     existing_alias is None
                     and existing_expr is not None
-                    and self._join_maybe_unbound(
+                    and join_maybe_unbound(
+                        self,
                         name,
                         existing_expr,
                         subj_expr,
-                        _column_equals(resolved.subject_column, existing_expr),
+                        column_equals(resolved.subject_column, existing_expr),
                         alias=triples_alias,
                     )
                 )
@@ -2626,14 +2627,15 @@ class AlgebraVisitor:
                 if not routed:
                     self.state.var_to_doc_alias[str(subject)] = triples_alias
                 self.state.var_to_expr[str(subject)] = new_subj_expr
-            elif subj_expr != new_subj_expr and not self._join_maybe_unbound(
+            elif subj_expr != new_subj_expr and not join_maybe_unbound(
+                self,
                 # An earlier OPTIONAL can leave the subject unbound (SPARQL 1.1
                 # §18.3): the row joins every triple and the subject takes the
                 # triple's, as a VALUES join does (4184932; #190).
                 str(subject),
                 subj_expr,
                 new_subj_expr,
-                _column_equals(rpt_class.subject_column, subj_expr),
+                column_equals(rpt_class.subject_column, subj_expr),
                 alias=triples_alias,
             ):
                 self.builder.filter_raw(f"{new_subj_expr} == {subj_expr}")
@@ -2644,8 +2646,8 @@ class AlgebraVisitor:
             existing = self.state.var_to_expr.get(o_name)
             if existing is None:
                 self.state.var_to_expr[o_name] = coalesce_expr
-            elif existing != coalesce_expr and not self._join_maybe_unbound(
-                o_name, existing, coalesce_expr, f"{coalesce_expr} == {existing}"
+            elif existing != coalesce_expr and not join_maybe_unbound(
+                self, o_name, existing, coalesce_expr, f"{coalesce_expr} == {existing}"
             ):
                 # Object var was bound by a prior triple to a
                 # different expression (PG ``doc._uri``, another RPT
@@ -2870,7 +2872,7 @@ class AlgebraVisitor:
             if (
                 existing_alias is None
                 and existing_expr is not None
-                and self._join_maybe_unbound(name, existing_expr, target, f"{target} == {existing_expr}")
+                and join_maybe_unbound(self, name, existing_expr, target, f"{target} == {existing_expr}")
             ):
                 self.state.var_to_doc_alias[name] = alias
                 return
@@ -2974,7 +2976,7 @@ class AlgebraVisitor:
             if value is None:
                 builder.filter_raw(subject_matches(alias, self.builder.bind(str(obj), hint="uri")))
             elif open_value:
-                self._emit_unbound_join(value, _subject_equals(value), alias=alias, builder=builder)
+                emit_unbound_join(self, value, subject_equals(value), alias=alias, builder=builder)
             else:
                 builder.filter_raw(subject_matches_value(alias, value))
 
@@ -3443,7 +3445,7 @@ class AlgebraVisitor:
             for test in class_tests(self, child, inner, by_collection[collection], what):
                 child.filter_raw(test)
             if match_value is not None and open_value:
-                self._emit_unbound_join(match_value, _subject_equals(match_value), alias=inner, builder=child)
+                emit_unbound_join(self, match_value, subject_equals(match_value), alias=inner, builder=child)
             elif match_value is not None:
                 child.filter_raw(
                     subject_matches(inner, match_value)
@@ -3632,8 +3634,8 @@ class AlgebraVisitor:
             # Possibly unbound (§18.3): every document joins and the variable
             # takes its identity; bound, the document is the one it names, so
             # its identity is the same value either way (#193).
-            if not self._join_maybe_unbound(
-                name, prior_expr, new_expr, _subject_equals(prior_expr), alias=alias
+            if not join_maybe_unbound(
+                self, name, prior_expr, new_expr, subject_equals(prior_expr), alias=alias
             ):
                 # Index-friendly and null-safe (``subject_matches_value``):
                 # the ``NOT_NULL(...) == value`` form hid both indexes.
@@ -3645,102 +3647,6 @@ class AlgebraVisitor:
         # document in each (PRD §6.1). Written so the new FOR is an index
         # lookup on ``_uri`` / ``_id`` rather than a scan per outer row.
         self.builder.filter_raw(subject_matches_value(alias, subject_ref(existing_alias)))
-
-    def _join_maybe_unbound(
-        self,
-        name: str,
-        existing: str,
-        new_expr: str,
-        match: str | Callable[[str], str],
-        *,
-        alias: str | None = None,
-        attribute: bool = False,
-    ) -> bool:
-        """Join *name*, which an earlier OPTIONAL can leave unbound, to *new_expr*.
-
-        An unbound variable is compatible with any value (SPARQL 1.1 §18.3):
-        the row joins where *existing* is null and otherwise must pass
-        ``match(alias)``, the ordinary equality join; the variable then reads
-        *new_expr*, which equals *existing* wherever that was bound. ``False``,
-        with nothing emitted, when the variable is certainly bound, so the
-        caller's usual equality FILTER (and its index) applies (#193; the
-        triples-table subject in #190, VALUES ``UNDEF`` in 4184932).
-        """
-        if name not in self.state.maybe_unbound:
-            return False
-        self._emit_unbound_join(existing, match, alias=alias, attribute=attribute)
-        self.state.var_to_expr[name] = new_expr
-        self.state.maybe_unbound.discard(name)
-        return True
-
-    def _emit_unbound_join(
-        self,
-        existing: str,
-        match: str | Callable[[str], str],
-        *,
-        alias: str | None = None,
-        builder: AqlQueryBuilder | None = None,
-        attribute: bool = False,
-    ) -> None:
-        """Emit the compatible join of a value that can be null: the one
-        place the triple emitters write it. (A VALUES or sub-select column
-        joined to the outer scope, where either side can be null, has its
-        own two-sided form in ``subselect._bind_outer_scope``.)
-
-        Where *alias* is a plain collection scan the scan itself is split
-        (:meth:`AqlQueryBuilder.split_scan_on_value`), so a bound value keeps
-        its ``_uri`` / primary index lookup and only a null one scans. Where
-        it is not (a traversal vertex, an attribute value, no alias), the join
-        is the FILTER ``(existing == null || match)``, which costs no index.
-        """
-        target = builder if builder is not None else self.builder
-        if (
-            alias is not None
-            and callable(match)
-            and target.split_scan_on_value(
-                alias,
-                existing,
-                match,
-                attribute=attribute,
-                structural_fields=self.resolver.structural_fields() if attribute else frozenset(),
-            )
-        ):
-            return
-        if callable(match):
-            if alias is None:
-                raise AqlEmitError("a document match needs the alias it tests")
-            match = match(alias)
-        target.filter_raw(f"({existing} == null || {match})")
-
-    def _value_match_expr(self, attr_path: str, value_expr: str, *, fan_out: bool) -> str:
-        """Equality between an attribute read and a value expression.
-
-        Plain ``==`` normally. When the attribute fans out
-        (:meth:`SchemaResolver.fans_out`: every attribute under
-        ``fan_out_list_values``, else one declared multi-valued), a
-        list-valued attribute represents multiple triples, so the
-        match is a membership test over ``FLATTEN([attr])`` — which
-        is ``[v1, v2, …]`` for a list attribute and ``[scalar]`` for
-        a scalar, so one ``IN`` covers both cases (verified against a
-        live ArangoDB). ``FLATTEN`` (vs. an ``IS_LIST`` ternary) keeps
-        the emission free of the conditional the fan-out FOR also
-        avoids."""
-        if fan_out:
-            return f"{value_expr} IN FLATTEN([{attr_path}])"
-        return f"{attr_path} == {value_expr}"
-
-    def _fan_out_source(self, attr_path: str) -> str:
-        """The list a fan-out FOR iterates for *attr_path*:
-        ``FLATTEN([attr])`` — the attribute's elements when it is a
-        list, or a one-element ``[scalar]`` otherwise."""
-        return f"FLATTEN([{attr_path}])"
-
-    def _record_var_expr(self, var: Variable, expr: str) -> None:
-        # First binding wins, matching legacy semantics: a variable that
-        # appears in two triples gets its first-seen expression and any
-        # later occurrence is enforced via FILTER (handled when we wire
-        # multi-triple BGP joins).
-        self.state.var_to_expr.setdefault(str(var), expr)
 
     # ------------------------------------------------------------------
     # FILTER expression translation

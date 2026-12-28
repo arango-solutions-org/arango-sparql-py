@@ -13,7 +13,7 @@ the 1500-line cap from ``.cursor/rules/modularity-and-structure.mdc``.
 Every helper here takes the visitor instance as its first argument
 and reaches into its public-ish surface
 (``builder``, ``state``, ``_open_collection``, ``_ensure_subject_alias``,
-``_record_var_expr``) — the same convention :mod:`paths` uses.
+``record_var_expr``) — the same convention :mod:`paths` uses.
 
 Legacy reference: ``references/arango-sparql/src/lib/pgt-translator.js``
 lines 244-261, which hard-coded a four-collection UNION
@@ -33,6 +33,7 @@ from ..errors import AqlEmitError, UnsupportedSparqlError
 from .builder import attribute_ref, subject_ref, triple_object_is_iri, triple_object_ref
 from .stored_geometry import scanned_value
 from .tenant_scope import guard_tenants
+from .unbound_join import fan_out_source, record_var_expr, value_match_expr
 
 if TYPE_CHECKING:
     from .builder import AqlQueryBuilder
@@ -184,7 +185,7 @@ def _emit_rpt_branch(
         visitor.builder.filter_raw(f"{new_subj_expr} == {subj_expr}")
     # ``?p`` binds to the predicate column — no FILTER; we want
     # EVERY predicate on this subject.
-    visitor._record_var_expr(predicate, attribute_ref(triples_alias, rpt_class.predicate_column))
+    record_var_expr(visitor, predicate, attribute_ref(triples_alias, rpt_class.predicate_column))
     # ``?o`` follows the same NOT_NULL shape as
     # _emit_rpt_property_triple's Variable branch.
     coalesce_expr = triple_object_ref(triples_alias, rpt_class)
@@ -276,13 +277,13 @@ def _emit_attributes_branch(
         pred_alias = visitor.builder.fresh_alias(prefix="p")
         visitor.builder.let(pred_alias, f"{map_bind}[{key_alias}]")
         visitor.builder.filter_raw(f"{pred_alias} != null")
-        visitor._record_var_expr(predicate, pred_alias)
+        record_var_expr(visitor, predicate, pred_alias)
     else:
         # ``?p`` binds to the iteration key. CARVE-OUT: this is the
         # attribute NAME (a string), not the predicate IRI — reached
         # only when the ontology declares no datatype properties at
         # all. See the module docstring and PRD §6.6 row.
-        visitor._record_var_expr(predicate, key_alias)
+        record_var_expr(visitor, predicate, key_alias)
     # ``?o`` binds to the attribute value at this key. Same
     # var_to_expr-aware logic the visitor's Case 2 object
     # branch uses, so a ``?o`` that's also bound by another
@@ -301,9 +302,9 @@ def _emit_attributes_branch(
             if visitor.resolver.fan_out_list_values or lists is not None:
                 value_alias = visitor.builder.fresh_alias(prefix="lv")
                 visitor.builder.for_inline(value_alias, _value_source(visitor, value_expr, lists))
-                visitor._record_var_expr(obj, value_alias)
+                record_var_expr(visitor, obj, value_alias)
             else:
-                visitor._record_var_expr(obj, value_expr)
+                record_var_expr(visitor, obj, value_expr)
         elif existing != value_expr:
             lists = _list_test(visitor, visitor.builder, key_alias)
             visitor.builder.filter_raw(_value_match(visitor, value_expr, existing, lists))
@@ -422,7 +423,7 @@ def _bind_union_term(
 ) -> None:
     existing = visitor.state.var_to_expr.get(str(variable))
     if existing is None:
-        visitor._record_var_expr(variable, expression)
+        record_var_expr(visitor, variable, expression)
     elif existing != expression:
         visitor.builder.filter_raw(f"{expression} == {existing}")
 
@@ -465,15 +466,15 @@ def _value_source(visitor: AlgebraVisitor, value_expr: str, lists: str | None) -
     """What the per-value FOR iterates: the elements of a list attribute,
     ``[value]`` for any other (a list there is one value)."""
     if lists is None:
-        return visitor._fan_out_source(value_expr)
-    return f"({lists} ? {visitor._fan_out_source(value_expr)} : [{value_expr}])"
+        return fan_out_source(visitor, value_expr)
+    return f"({lists} ? {fan_out_source(visitor, value_expr)} : [{value_expr}])"
 
 
 def _value_match(visitor: AlgebraVisitor, value_expr: str, other: str, lists: str | None) -> str:
     """*other* is a value of the attribute: one of its elements for a list
     attribute, the whole value for any other."""
     if lists is None:
-        return visitor._value_match_expr(value_expr, other, fan_out=visitor.resolver.fan_out_list_values)
-    member = visitor._value_match_expr(value_expr, other, fan_out=True)
-    whole = visitor._value_match_expr(value_expr, other, fan_out=False)
+        return value_match_expr(visitor, value_expr, other, fan_out=visitor.resolver.fan_out_list_values)
+    member = value_match_expr(visitor, value_expr, other, fan_out=True)
+    whole = value_match_expr(visitor, value_expr, other, fan_out=False)
     return f"({lists} ? {member} : {whole})"

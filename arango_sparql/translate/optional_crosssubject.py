@@ -53,6 +53,7 @@ from .builder import attribute_ref, indent_aql, triple_object_ref
 from .mixed_store import route_subject
 from .resolver import ResolvedClass
 from .tenant_scope import refuse_tenant_scoped_triples
+from .unbound_join import emit_unbound_join
 
 if TYPE_CHECKING:
     from .visitor import AlgebraVisitor
@@ -153,7 +154,8 @@ def emit_rpt_cross_subject_optional(visitor: AlgebraVisitor, triple: tuple[Any, 
     # VALUES join does (``_bind_outer_scope``, 4184932).
     subject_open = str(subject) in visitor.state.maybe_unbound
     if subject_open:
-        visitor._emit_unbound_join(
+        emit_unbound_join(
+            visitor,
             subject_value_expr,
             lambda row: f"{attribute_ref(row, rpt_class.subject_column)} == {subject_value_expr}",
             alias=triples_alias,
@@ -200,7 +202,7 @@ def emit_rpt_cross_subject_optional(visitor: AlgebraVisitor, triple: tuple[Any, 
     for var_name, source in new_bindings:
         if var_name in visitor.state.maybe_unbound and var_name != str(subject):
             existing = visitor.state.var_to_expr[var_name]
-            visitor._emit_unbound_join(existing, f"{source} == {existing}", builder=child)
+            emit_unbound_join(visitor, existing, f"{source} == {existing}", builder=child)
             open_bindings[var_name] = existing
             continue
         if var_name in visitor.state.var_to_expr:

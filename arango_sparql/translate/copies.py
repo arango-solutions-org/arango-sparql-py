@@ -69,6 +69,7 @@ from .class_ranges import class_tests, range_classes, usable_range
 from .resolver import ResolvedClass, ResolvedProperty
 from .stored_geometry import stored_exists, stored_value
 from .tenant_scope import enforce_classes_tenant_scope
+from .unbound_join import join_maybe_unbound, record_var_expr
 
 if TYPE_CHECKING:
     from .visitor import AlgebraVisitor
@@ -415,7 +416,7 @@ def emit_attribute_across_copies(
         if existing is None:
             value = builder.fresh_alias(prefix="lv")
             builder.for_inline(value, elements)
-            visitor._record_var_expr(obj, value)
+            record_var_expr(visitor, obj, value)
         elif str(obj) in visitor.state.maybe_unbound:
             # An earlier OPTIONAL can leave it unbound (SPARQL 1.1 §18.3):
             # each distinct value joins where it is null, the equal one where
@@ -423,7 +424,7 @@ def emit_attribute_across_copies(
             # never bound it (review of #196).
             value = builder.fresh_alias(prefix="lv")
             builder.for_inline(value, elements)
-            visitor._join_maybe_unbound(str(obj), existing, value, f"{value} == {existing}")
+            join_maybe_unbound(visitor, str(obj), existing, value, f"{value} == {existing}")
         else:
             builder.filter_raw(f"{existing} IN {elements}")
         return True

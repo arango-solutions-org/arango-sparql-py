@@ -75,6 +75,7 @@ from .class_ranges import usable_range
 from .graph_nodes import WHAT, emit_graph_nodes, graph_var_in_scope, node_list
 from .stored_geometry import scanned_value
 from .tenant_scope import tenant_test
+from .unbound_join import record_var_expr
 
 if TYPE_CHECKING:
     from .visitor import AlgebraVisitor
@@ -827,7 +828,7 @@ def _emit_negated_path(
         o_name = str(obj)
         existing = visitor.state.var_to_expr.get(o_name)
         if existing is None:
-            visitor._record_var_expr(obj, value_expr)
+            record_var_expr(visitor, obj, value_expr)
         elif existing != value_expr:
             visitor.builder.filter_raw(f"{value_expr} == {existing}")
         return
