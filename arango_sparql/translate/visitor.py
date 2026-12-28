@@ -1061,9 +1061,7 @@ class AlgebraVisitor:
         fan_out_vars: set[str] = set()
         # Object-property bindings, emitted together below: an edge can match
         # more than once, so they need rows, not a scalar (issue #48).
-        edge_bindings: list[
-            tuple[str, ResolvedProperty, str, str]
-        ] = []  # (var, prop, edge collection, subject alias)
+        edge_bindings: list[tuple[str, ResolvedProperty, str]] = []  # (var, prop, subject alias)
         seen_vars: set[str] = set()
         # Variables the required side binds in every row, and the optional
         # triples that only re-bind one of them inside a MINUS probe (#143).
@@ -1134,7 +1132,7 @@ class AlgebraVisitor:
                         self.resolver.no_edge_collection_message(prop, where=" in OPTIONAL")
                     )
                 if not is_rebind:
-                    edge_bindings.append((o_name, prop, prop.edge_collection, subject_alias))
+                    edge_bindings.append((o_name, prop, subject_alias))
                     seen_vars.add(o_name)
                     continue
                 # Re-bound inside a MINUS / EXISTS probe: the compatibility test
@@ -1142,9 +1140,7 @@ class AlgebraVisitor:
                 # so the probe gets one row per edge target, padded with one
                 # null row, and the per-row test is unchanged (issue #52; it
                 # compared the first edge only).
-                [(_, value_expr)] = self._emit_padded_rows(
-                    [(o_name, prop, prop.edge_collection, subject_alias)], [], None
-                )
+                [(_, value_expr)] = self._emit_padded_rows([(o_name, prop, subject_alias)], [], None)
             else:
                 value_expr = read_property(self, subject_alias, prop)
                 if self.resolver.fans_out(prop):
@@ -1243,7 +1239,7 @@ class AlgebraVisitor:
 
     def _emit_optional_rows(
         self,
-        edge_bindings: list[tuple[str, ResolvedProperty, str, str]],
+        edge_bindings: list[tuple[str, ResolvedProperty, str]],
         attr_bindings: list[tuple[str, str]],
         filter_expr: Any,
         *,
@@ -1259,7 +1255,7 @@ class AlgebraVisitor:
 
     def _emit_padded_rows(
         self,
-        edge_bindings: list[tuple[str, ResolvedProperty, str, str]],
+        edge_bindings: list[tuple[str, ResolvedProperty, str]],
         attr_bindings: list[tuple[str, str]],
         filter_expr: Any,
         *,
@@ -1301,23 +1297,8 @@ class AlgebraVisitor:
         """
         child = self.builder.create_child()
         fields: list[tuple[str, str]] = []  # (sparql_var, source expression in the subquery)
-        for var, prop, edge_collection, subject_alias in edge_bindings:
-            v_alias = child.fresh_alias(prefix="v")
-            e_alias = child.fresh_alias(prefix="e")
-            # A symmetric property is read in both directions here too (#133),
-            # as the required-side triple reads it (:meth:`_emit_edge_triple`).
-            child.for_traversal(
-                v_alias,
-                e_alias,
-                subject_alias,
-                edge_collection,
-                direction="ANY" if prop.symmetric else "OUTBOUND",
-            )
-            # The same edge-type filter the required-side triple applies
-            # (``_emit_edge_triple``).
-            if prop.mapping_style == "GENERIC_WITH_TYPE" and prop.type_field and prop.type_value:
-                bind = child.bind(prop.type_value, hint=prop.type_field)
-                child.filter_eq(attribute_ref(e_alias, prop.type_field), bind)
+        for var, prop, subject_alias in edge_bindings:
+            v_alias, _ = self._walk_edge(prop, subject_alias, child)
             self._guard_tenants(v_alias, child)
             fields.append((var, subject_ref(v_alias)))
         for var, source_expr in attr_bindings:
@@ -3207,16 +3188,7 @@ class AlgebraVisitor:
             # in ``Document`` and in its class collection, each with its own
             # edges), which duplicated rows (W3C ``sparqldl-07``). So keep
             # the vertices in the collections the forward plan reads.
-            v_alias = self.builder.fresh_alias(prefix="v")
-            e_alias = self.builder.fresh_alias(prefix="e")
-            self.builder.for_traversal(
-                v_alias,
-                e_alias,
-                reverse_source,
-                prop.edge_collection,
-                direction="ANY" if prop.symmetric else "INBOUND",
-            )
-            self._filter_edge_type(prop, e_alias)
+            v_alias, _ = self._walk_edge(prop, reverse_source, backwards=True)
             self._keep_subject_collections(v_alias, prop)
             self._guard_tenants(v_alias)
             self.state.doc_to_collection[v_alias] = prop.edge_collection
@@ -3225,16 +3197,7 @@ class AlgebraVisitor:
             return
 
         subject_alias = self._ensure_subject_alias(subject, prop)
-        v_alias = self.builder.fresh_alias(prefix="v")
-        e_alias = self.builder.fresh_alias(prefix="e")
-        self.builder.for_traversal(
-            v_alias,
-            e_alias,
-            subject_alias,
-            prop.edge_collection,
-            direction="ANY" if prop.symmetric else "OUTBOUND",
-        )
-        self._filter_edge_type(prop, e_alias)
+        v_alias, _ = self._walk_edge(prop, subject_alias)
         self._guard_tenants(v_alias)
         # ``v_alias`` is the traversal vertex and is what binds to the SPARQL
         # object (a reified relationship binds the edge instead:
@@ -3264,16 +3227,7 @@ class AlgebraVisitor:
             self._bind_vertex_object(subject, source, prop)
             return
         subject_alias = self._ensure_subject_alias(subject, prop)
-        v_alias = self.builder.fresh_alias(prefix="v")
-        e_alias = self.builder.fresh_alias(prefix="e")
-        self.builder.for_traversal(
-            v_alias,
-            e_alias,
-            subject_alias,
-            prop.edge_collection,
-            direction="ANY" if prop.symmetric else "OUTBOUND",
-        )
-        self._filter_edge_type(prop, e_alias)
+        v_alias, e_alias = self._walk_edge(prop, subject_alias)
         self._guard_tenants(v_alias)
         self.state.reified_edges[e_alias] = (prop.iri, v_alias)
         self.state.doc_collections[e_alias] = frozenset({prop.edge_collection})
@@ -3339,16 +3293,7 @@ class AlgebraVisitor:
             return False
         relationship = self.resolver.resolve_property(next(iter(relationships)))
         assert relationship.edge_collection is not None  # reified: resolver guarantees it
-        src_alias = self.builder.fresh_alias(prefix="v")
-        e_alias = self.builder.fresh_alias(prefix="e")
-        self.builder.for_traversal(
-            src_alias,
-            e_alias,
-            target,
-            relationship.edge_collection,
-            direction="ANY" if relationship.symmetric else "INBOUND",
-        )
-        self._filter_edge_type(relationship, e_alias)
+        src_alias, e_alias = self._walk_edge(relationship, target, backwards=True)
         self._guard_tenants(src_alias)
         self.state.reified_edges[e_alias] = (relationship.iri, target)
         self.state.reified_sources[e_alias] = src_alias
@@ -3396,14 +3341,36 @@ class AlgebraVisitor:
             f"object property {prop.iri!r} with non-IRI object is not supported{where}"
         )
 
-    def _filter_edge_type(self, prop: Any, e_alias: str) -> None:
-        """``GENERIC_WITH_TYPE`` shares one edge collection across many
+    def _walk_edge(
+        self,
+        prop: ResolvedProperty,
+        source: str,
+        builder: AqlQueryBuilder | None = None,
+        *,
+        backwards: bool = False,
+    ) -> tuple[str, str]:
+        """Walk one edge of *prop* from the document at *source*; returns the
+        aliases of the vertex reached and of the edge.
+
+        A symmetric property is read in both directions of each stored edge
+        (#133). ``GENERIC_WITH_TYPE`` shares one edge collection across many
         relationship types; the discriminator FILTER is what keeps an
         ``?a :knows ?b`` traversal from also returning ``:worksAt`` /
-        ``:livesIn`` rows that happen to ride the same collection."""
+        ``:livesIn`` rows that happen to ride the same collection.
+
+        The vertex is not yet held to the caller's tenant: a caller that needs
+        other tests first adds them, then calls :meth:`_guard_tenants`.
+        """
+        builder = builder or self.builder
+        assert prop.edge_collection is not None  # every caller checked it
+        v_alias = builder.fresh_alias(prefix="v")
+        e_alias = builder.fresh_alias(prefix="e")
+        direction = "ANY" if prop.symmetric else ("INBOUND" if backwards else "OUTBOUND")
+        builder.for_traversal(v_alias, e_alias, source, prop.edge_collection, direction=direction)
         if prop.mapping_style == "GENERIC_WITH_TYPE" and prop.type_field and prop.type_value:
-            bind = self.builder.bind(prop.type_value, hint=prop.type_field)
-            self.builder.filter_eq(attribute_ref(e_alias, prop.type_field), bind)
+            bind = builder.bind(prop.type_value, hint=prop.type_field)
+            builder.filter_eq(attribute_ref(e_alias, prop.type_field), bind)
+        return v_alias, e_alias
 
     def _reverse_traversal_source(self, subject: Any, prop: Any, obj: Any) -> str | None:
         """The alias to traverse ``prop`` backwards from, or ``None``.
@@ -3723,12 +3690,7 @@ class AlgebraVisitor:
             else self.state.const_subject_alias[str(o)]
         )
         source = self._every_copy(target, prop.range_iris)
-        v_alias = self.builder.fresh_alias(prefix="v")
-        e_alias = self.builder.fresh_alias(prefix="e")
-        self.builder.for_traversal(
-            v_alias, e_alias, source, prop.edge_collection, direction="ANY" if prop.symmetric else "INBOUND"
-        )
-        self._filter_edge_type(prop, e_alias)
+        v_alias, _ = self._walk_edge(prop, source, backwards=True)
         # What the type pattern's scan applies (:meth:`_open_collection`,
         # then Case 1 of :meth:`_emit_triple`), applied to the vertex.
         self._apply_graph_scope(v_alias)

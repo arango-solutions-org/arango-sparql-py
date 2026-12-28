@@ -349,29 +349,14 @@ def document_triple_arms(
     edge-backed object property. Also read by :mod:`.mixed_store` (#191)."""
     arm_aqls = [_build_attribute_arm(visitor, subject_alias)]
     for prop in edge_properties:
-        edge_collection = prop.edge_collection
-        if edge_collection is None:  # pragma: no cover - resolver filters these
+        if prop.edge_collection is None:  # pragma: no cover - resolver filters these
             raise AqlEmitError(f"object property {prop.iri!r} has no executable edge collection")
+        if prop.mapping_style == "GENERIC_WITH_TYPE" and not (prop.type_field and prop.type_value):
+            raise AqlEmitError(
+                f"object property {prop.iri!r} uses GENERIC_WITH_TYPE without both typeField and typeValue"
+            )
         child = visitor.builder.create_child()
-        vertex_alias = child.fresh_alias(prefix="v")
-        edge_alias = child.fresh_alias(prefix="e")
-        # ``?s ?p ?o`` over a symmetric property holds in both directions of
-        # each stored edge (#133).
-        child.for_traversal(
-            vertex_alias,
-            edge_alias,
-            subject_alias,
-            edge_collection,
-            direction="ANY" if prop.symmetric else "OUTBOUND",
-        )
-        if prop.mapping_style == "GENERIC_WITH_TYPE":
-            if not prop.type_field or prop.type_value is None:
-                raise AqlEmitError(
-                    f"object property {prop.iri!r} uses GENERIC_WITH_TYPE "
-                    "without both typeField and typeValue"
-                )
-            type_bind = child.bind(prop.type_value, hint=prop.type_field)
-            child.filter_eq(attribute_ref(edge_alias, prop.type_field), type_bind)
+        vertex_alias, _ = visitor._walk_edge(prop, subject_alias, child)
         # The far vertex is held to the tenant like any walked document (#118).
         visitor._guard_tenants(vertex_alias, child)
         predicate_bind = child.bind(prop.iri, hint="predicate")
