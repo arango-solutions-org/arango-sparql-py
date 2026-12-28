@@ -60,8 +60,9 @@ why.
 - **Mirror:** `LDBC_DATASET_MIRROR` names a base URL tried first, serving each
   archive at the same path as on `datasets.ldbcouncil.org`; its file must
   match the same pin. The nightly job reads it from the repository variable
-  of that name, because LDBC's server answered the GitHub-hosted runner with
-  HTTP 403 on 2026-10-28.
+  of that name. It is optional.
+- **403 from LDBC's server:** it refuses `urllib`'s default `User-Agent`, from
+  any machine, so `datasets.py` sends its own (`USER_AGENT`).
 - **Data quirk:** the Turtle gives the country and the continent "Australia" the
   same IRI (`dbpedia:Australia`, typed both `Country` and `Continent`), where
   the CSV export has two entities. LPG keeps both labels; PG keeps the node in
