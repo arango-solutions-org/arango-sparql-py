@@ -414,8 +414,7 @@ class SparqlAdapter:
         effective_k = total if is_dump else k
         # Wording is PROVISIONAL this phase (RESEARCH Open Question 2) — no
         # "do not paraphrase" freeze yet (unlike seam 6's empirically-measured
-        # entity block); byte-identity across both adapters IS still required
-        # and enforced by the Plan 04 parity test regardless of freeze status.
+        # entity block).
         return index.format_prompt_section(
             question,
             k=effective_k,
@@ -476,8 +475,7 @@ class SparqlAdapter:
 
         # Wording is PROVISIONAL this phase (D-04: shared-variable join/star
         # framing, NOT a directed A-to-B-to-C walk) — tunable during the
-        # credentialed sweep, not frozen; byte-identity across both
-        # adapters IS still required and enforced by the 3rd parity test.
+        # credentialed sweep, not frozen.
         return index.format_prompt_section(
             anchor_classes,
             targets,
