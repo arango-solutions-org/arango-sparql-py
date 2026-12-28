@@ -17,11 +17,13 @@ inject a :class:`ScriptedLLMClient` via dependency override.
 from __future__ import annotations
 
 import logging as _log
+import os
 import time
 from typing import Any
 
 from fastapi import Depends, HTTPException, Request
 
+from ..._env import read_flag
 from ...errors import SparqlError
 from .. import metrics
 from ..app import app
@@ -57,6 +59,36 @@ from ..security import (
 from ..tenant import resolve_tenant_id
 
 logger = _log.getLogger("arango_sparql.service.routes.nl")
+
+
+# ---------------------------------------------------------------------------
+# Master switch
+# ---------------------------------------------------------------------------
+
+
+def _require_nl_enabled() -> None:
+    """``NL2SPARQL_ENABLED=false`` turns the whole ``/nl-*`` family off (PRD §17.4).
+
+    A path-operation dependency of every route here, so it runs before the
+    rate limit, the session and the LLM client. Read on each request, as the
+    schema flags are. A value that is not a boolean counts as ``false``: an
+    operator who meant to keep questions in-house must not send them to a
+    provider over a typo.
+    """
+    enabled = read_flag(
+        os.getenv("NL2SPARQL_ENABLED"), name="NL2SPARQL_ENABLED", default=True, unreadable=False
+    )
+    if not enabled:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "Natural-language queries are turned off in this deployment (NL2SPARQL_ENABLED).",
+                "code": "E_NL_DISABLED",
+            },
+        )
+
+
+_NL_ROUTE = [Depends(_require_nl_enabled)]
 
 
 # ---------------------------------------------------------------------------
@@ -280,7 +312,7 @@ def _log_outcome(endpoint: str, outcome: Any) -> None:
 # ---------------------------------------------------------------------------
 
 
-@app.post("/nl-translate", response_model=NlTranslateResponse)
+@app.post("/nl-translate", response_model=NlTranslateResponse, dependencies=_NL_ROUTE)
 def nl_translate_endpoint(
     req: NlTranslateRequest,
     request: Request,
@@ -336,7 +368,7 @@ def nl_translate_endpoint(
 # ---------------------------------------------------------------------------
 
 
-@app.post("/nl-explain", response_model=NlExplainResponse)
+@app.post("/nl-explain", response_model=NlExplainResponse, dependencies=_NL_ROUTE)
 def nl_explain_endpoint(
     req: NlExplainRequest,
     request: Request,
@@ -407,7 +439,7 @@ def nl_explain_endpoint(
 # ---------------------------------------------------------------------------
 
 
-@app.post("/nl-execute", response_model=NlExecuteResponse)
+@app.post("/nl-execute", response_model=NlExecuteResponse, dependencies=_NL_ROUTE)
 def nl_execute_endpoint(
     req: NlExecuteRequest,
     request: Request,
@@ -484,7 +516,7 @@ def nl_execute_endpoint(
 # ---------------------------------------------------------------------------
 
 
-@app.post("/nl-samples", response_model=NlSamplesResponse)
+@app.post("/nl-samples", response_model=NlSamplesResponse, dependencies=_NL_ROUTE)
 def nl_samples_endpoint(
     req: NlSamplesRequest,
     _: None = Depends(_check_nl_rate_limit),

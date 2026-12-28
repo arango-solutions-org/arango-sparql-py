@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .translate.builder import AqlQueryBuilder
+from .translate.dataset_clause import warn_ignored_dataset
 from .translate.extension_iris import check_extension_iris
 from .translate.features import query_features
 from .translate.parser import InlineValues, parse_sparql
@@ -139,6 +140,7 @@ def translate(
     term_plan = check_term_joins(parsed.algebra, resolver.ontology, resolver.geometry_datatype)
     features = query_features(parsed.algebra)
     builder = AqlQueryBuilder(seed_params=params or {})
+    warn_ignored_dataset(parsed.algebra, builder)
     # A traversal on a cluster must name what it may reach (ERR 1521).
     builder.declare_traversal_vertices(resolver.vertex_collections(), resolver.traversal_reach())
     # This translation's advisories only, even on a resolver reused across

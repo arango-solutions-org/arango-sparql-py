@@ -13,6 +13,9 @@ pair, so tests that exercise the fallback path more than once call
 from __future__ import annotations
 
 import logging
+import os
+import subprocess
+import sys
 
 import pytest
 
@@ -129,3 +132,66 @@ def test_read_database_returns_env_when_set(monkeypatch: pytest.MonkeyPatch) -> 
 def test_read_database_returns_default_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ARANGO_DB", raising=False)
     assert _env.read_arango_database(default="_system", caller="t") == "_system"
+
+
+# ---------------------------------------------------------------------------
+# read_flag / public_mode — one reading of a boolean setting
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("raw", ["1", "true", "yes", "on", "ON", " True "])
+def test_a_true_flag(raw: str) -> None:
+    assert _env.read_flag(raw, name="X", default=False) is True
+
+
+@pytest.mark.parametrize("raw", ["0", "false", "no", "off", "OFF", " False "])
+def test_a_false_flag(raw: str) -> None:
+    assert _env.read_flag(raw, name="X", default=True) is False
+
+
+@pytest.mark.parametrize("raw", [None, "", "   "])
+@pytest.mark.parametrize("default", [True, False])
+def test_an_unset_flag_is_its_default(raw: str | None, default: bool) -> None:
+    assert _env.read_flag(raw, name="X", default=default, unreadable=not default) is default
+
+
+def test_an_unreadable_flag_is_logged_once_per_value(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger="arango_sparql"):
+        assert _env.read_flag("maybe", name="X", default=True) is True
+        assert _env.read_flag("maybe", name="X", default=True, unreadable=False) is False
+        assert _env.read_flag("flase", name="X", default=True) is True
+    assert [r.getMessage() for r in caplog.records] == [
+        "X='maybe' is not a boolean; using true",
+        "X='flase' is not a boolean; using true",
+    ]
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("on", True), ("true", True), ("off", False), ("", False)])
+def test_public_mode(monkeypatch: pytest.MonkeyPatch, raw: str, expected: bool) -> None:
+    monkeypatch.setenv("ARANGO_SPARQL_PUBLIC_MODE", raw)
+    assert _env.public_mode() is expected
+
+
+def test_public_mode_on_reaches_every_module_that_asks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``ARANGO_SPARQL_PUBLIC_MODE=on`` used to leave public mode off in all three.
+
+    ``service.app`` reads it once, at import, so it is asked in a new process.
+    """
+    pytest.importorskip("fastapi")
+    from arango_sparql import arango_admin
+    from arango_sparql.service import observability
+
+    probe = "import arango_sparql.service as s; print('public', s._PUBLIC_MODE)"
+    env = {**os.environ, "ARANGO_SPARQL_PUBLIC_MODE": "on", "ARANGO_SPARQL_SKIP_STARTUP_GUARD": "1"}
+    done = subprocess.run([sys.executable, "-c", probe], env=env, capture_output=True, text=True, check=True)
+    assert "public True" in done.stdout
+
+    monkeypatch.setenv("ARANGO_SPARQL_PUBLIC_MODE", "on")
+    monkeypatch.delenv("ARANGO_SPARQL_LOG_INCLUDE_TENANT", raising=False)
+    assert observability.tenant_logging_enabled() is False
+
+    def never(**_: object) -> None:
+        raise AssertionError("public mode must not create databases")
+
+    monkeypatch.setattr(arango_admin, "ensure_configured_database", never)
+    assert arango_admin.maybe_bootstrap_configured_database() is None

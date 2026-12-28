@@ -122,6 +122,41 @@ def read_arango_database(default: str | None = None, *, caller: str = "arango_sp
     return default
 
 
+_TRUE = frozenset({"1", "true", "yes", "on"})
+_FALSE = frozenset({"0", "false", "no", "off"})
+
+
+def read_flag(raw: str | None, *, name: str, default: bool, unreadable: bool | None = None) -> bool:
+    """*raw*, the value of variable *name*, as a boolean.
+
+    Accepts ``1``/``true``/``yes``/``on`` and ``0``/``false``/``no``/``off``
+    in any case, spaces around them ignored. Unset or blank is *default*. Any
+    other value is *unreadable* (*default* when not given), and is logged once
+    per value, so that a setting read on every request does not fill the log.
+
+    Takes the value, not only the name, so that every variable is still read
+    by a literal ``os.getenv`` that ``tests/test_config_appendix.py`` can see.
+    """
+    value = (raw or "").strip().lower()
+    if not value:
+        return default
+    if value in _TRUE:
+        return True
+    if value in _FALSE:
+        return False
+    result = default if unreadable is None else unreadable
+    key = (name, value)
+    if key not in _warned:
+        _warned.add(key)
+        _logger.warning("%s=%r is not a boolean; using %s", name, raw, str(result).lower())
+    return result
+
+
+def public_mode() -> bool:
+    """``ARANGO_SPARQL_PUBLIC_MODE`` (default false; PRD §8.2), for every module that asks."""
+    return read_flag(os.getenv("ARANGO_SPARQL_PUBLIC_MODE"), name="ARANGO_SPARQL_PUBLIC_MODE", default=False)
+
+
 def _emit_deprecation_warning(*, caller: str, legacy_name: str, canonical_name: str) -> None:
     """Fire the once-per-(caller, env-name) deprecation log + warning."""
     key = (caller, legacy_name)

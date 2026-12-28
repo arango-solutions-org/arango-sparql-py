@@ -29,7 +29,9 @@ without touching the analyzer or the heuristic detector.
 
 from __future__ import annotations
 
+import dataclasses
 import os
+import sys
 from typing import Any
 
 import pytest
@@ -1250,3 +1252,161 @@ def test_unusable_bundle_is_the_typed_422_on_every_route(
     resp = client.request(method, url, headers={"X-Arango-Session": session_token})
     assert resp.status_code == 422, resp.text
     assert resp.json()["detail"] == {"error": "bundle has no entities key", "code": "E_MAPPING_SHAPE"}
+
+
+# ---------------------------------------------------------------------------
+# ARANGO_SPARQL_ALLOW_HEURISTIC=false — obeyed by every route that acquires a
+# schema, not only POST /schema/force-reacquire (PRD §6.3.4)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(params=["false", "off", "public mode"])
+def no_heuristic(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The heuristic detector is disallowed, by the setting or by public mode."""
+    if request.param == "public mode":
+        monkeypatch.setattr(sys.modules["arango_sparql.service.app"], "_PUBLIC_MODE", True)
+    else:
+        monkeypatch.setenv("ARANGO_SPARQL_ALLOW_HEURISTIC", request.param)
+
+
+@pytest.fixture
+def no_analyzer(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(schema_route_mod, "analyzer_available", lambda: False)
+
+
+def _heuristic_bundle() -> MappingBundle:
+    return dataclasses.replace(_bundle_pg(), source=MappingSource(kind="heuristic"))
+
+
+@pytest.mark.parametrize(
+    ("method", "url"),
+    [
+        ("GET", "/schema/introspect"),
+        ("GET", "/schema/introspect?force=true"),
+        ("GET", "/schema/owl"),
+        ("GET", "/schema/statistics"),
+        ("POST", "/schema/force-reacquire"),
+    ],
+)
+def test_no_schema_route_falls_back_when_the_heuristic_is_disallowed(
+    client: TestClient,
+    session_token: str,
+    stub_acquire: dict[str, Any],
+    no_heuristic: None,
+    no_analyzer: None,
+    method: str,
+    url: str,
+) -> None:
+    """The first answer already says why, instead of ``pending``."""
+    resp = client.request(method, url, headers={"X-Arango-Session": session_token})
+    assert resp.status_code == 503, resp.text
+    detail = resp.json()["detail"]
+    assert detail["code"] == "E_ANALYZER_NOT_INSTALLED"
+    assert "ARANGO_SPARQL_ALLOW_HEURISTIC" in detail["error"]
+    assert detail["install_hint"]
+    assert stub_acquire["calls"] == []
+
+
+def test_sparql_is_refused_when_the_heuristic_is_disallowed(
+    client: TestClient,
+    session_token: str,
+    stub_acquire: dict[str, Any],
+    no_heuristic: None,
+    no_analyzer: None,
+) -> None:
+    resp = client.get(
+        "/sparql", params={"query": "ASK { ?s ?p ?o }"}, headers={"X-Arango-Session": session_token}
+    )
+    assert resp.status_code == 503, resp.text
+    assert resp.json()["code"] == "E_SCHEMA_UNAVAILABLE"
+    assert stub_acquire["calls"] == []
+
+
+def test_translate_uses_no_heuristic_mapping_when_disallowed(
+    client: TestClient,
+    session_token: str,
+    stub_acquire: dict[str, Any],
+    no_heuristic: None,
+    no_analyzer: None,
+) -> None:
+    """``/translate`` needs no schema: it answers from the request's ontology alone."""
+    resp = client.post(
+        "/translate",
+        json={"sparql": "ASK { ?s a <http://example.org/Person> }", "ontology_ttl": _OWL_TTL},
+        headers={"X-Arango-Session": session_token},
+    )
+    assert resp.status_code == 200, resp.text
+    assert stub_acquire["calls"] == []
+
+
+@pytest.mark.parametrize(
+    ("method", "url"),
+    [("GET", "/schema/introspect"), ("GET", "/schema/owl"), ("POST", "/schema/force-reacquire")],
+)
+def test_the_heuristic_strategy_is_refused_when_disallowed(
+    client: TestClient,
+    session_token: str,
+    stub_acquire: dict[str, Any],
+    no_heuristic: None,
+    method: str,
+    url: str,
+) -> None:
+    """Even with the analyzer installed: the result would be cached for every session."""
+    resp = client.request(method, f"{url}?strategy=heuristic", headers={"X-Arango-Session": session_token})
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["detail"]["code"] == "E_SCHEMA_STRATEGY_REFUSED"
+    assert stub_acquire["calls"] == []
+
+
+def test_a_stored_heuristic_mapping_is_replaced_once_disallowed(
+    client: TestClient,
+    session_token: str,
+    stub_acquire: dict[str, Any],
+    no_heuristic: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One cached before the setting changed is analyzed again, not served."""
+    monkeypatch.setattr(schema_route_mod, "analyzer_available", lambda: True)
+    schema_route_mod._resolve_schema_cache().put("test_db", _heuristic_bundle())
+    for _ in range(2):  # the background analysis may land after the first answer
+        resp = client.get("/schema/introspect", headers={"X-Arango-Session": session_token})
+        assert resp.status_code == 200, resp.text
+        assert (resp.json()["source"] or {}).get("kind") != "heuristic"
+    assert [c["strategy"] for c in stub_acquire["calls"]] == ["auto"]
+
+
+def test_a_stored_heuristic_mapping_is_refused_without_the_analyzer(
+    client: TestClient, session_token: str, no_heuristic: None, no_analyzer: None
+) -> None:
+    schema_route_mod._resolve_schema_cache().put("test_db", _heuristic_bundle())
+    resp = client.get("/schema/introspect", headers={"X-Arango-Session": session_token})
+    assert resp.status_code == 503, resp.text
+
+
+def test_a_stored_analysis_is_still_served_without_the_analyzer(
+    client: TestClient,
+    session_token: str,
+    stub_acquire: dict[str, Any],
+    no_heuristic: None,
+    no_analyzer: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The setting is about heuristic mappings: an analyzer's stays usable, also
+    past its lifetime, when nothing here could refresh it."""
+    cache = schema_route_mod._resolve_schema_cache()
+    cache.put("test_db", dataclasses.replace(_bundle_pg(), source=MappingSource(kind="analyzer")))
+    entry, _expired = cache.peek("test_db")
+    monkeypatch.setattr(cache, "peek", lambda *_args, **_kwargs: (entry, True))
+    resp = client.get("/schema/introspect", headers={"X-Arango-Session": session_token})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "ready"
+    assert resp.json()["warming"] is False
+    assert stub_acquire["calls"] == []
+
+
+def test_the_heuristic_still_stands_in_by_default(
+    client: TestClient, session_token: str, stub_acquire: dict[str, Any], no_analyzer: None
+) -> None:
+    resp = client.get("/schema/introspect", headers={"X-Arango-Session": session_token})
+    assert resp.status_code == 200, resp.text
+    assert [c["strategy"] for c in stub_acquire["calls"]] == ["auto"]

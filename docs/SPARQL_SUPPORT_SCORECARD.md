@@ -137,6 +137,10 @@ than `i` are **ignored, with a `W_REGEX_FLAGS_DROPPED` warning** on the response
 such a query runs and can match differently. Some builtins return a value where
 SPARQL raises a type error (issues #82, #255).
 
+**Dataset clauses:** `FROM` and `FROM NAMED` are **ignored, with a
+`W_DATASET_CLAUSE_IGNORED` warning**: the query reads the whole dataset. Use a
+`GRAPH` pattern to read one named graph.
+
 **Search extensions** (not part of SPARQL 1.1; contract in PRD §6.9):
 
 - **Geospatial:** four GeoSPARQL functions, `geof:distance`, `geof:sfWithin`,
