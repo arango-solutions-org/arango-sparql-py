@@ -274,9 +274,12 @@ Source-of-truth modules:
 | --- | --- |
 | Public translate API | `arango_sparql/api.py` |
 | SPARQL parsing | `arango_sparql/translate/parser.py` |
-| Algebra walker | `arango_sparql/translate/visitor.py` |
-| AQL builder | `arango_sparql/translate/builder.py` |
-| Schema mapping (consumes Mapping Bundle / OWL) | `arango_sparql/translate/resolver.py` |
+| Parsed query → AQL, the steps every translation runs | `arango_sparql/translate/pipeline.py` |
+| Algebra walker | `arango_sparql/translate/visitor.py` (dispatch, joins, triple patterns), `binding_state.py` (what a scope knows about its variables), `bgp_order.py` (join order) |
+| Triple patterns | `arango_sparql/translate/{subjects,edges,rpt_triples,paths,variable_predicates,mixed_store,copies}.py`; scans in `scan_scope.py`, tenants in `tenant_scope.py`, compatible joins in `unbound_join.py`, a class's or range's collections in `class_ranges.py` |
+| Query forms, OPTIONAL, aggregates, expressions | `arango_sparql/translate/{query_forms,optional_inline,optional_subquery,optional_crosssubject,aggregates,expressions,filter_builtins}.py` |
+| AQL builder | `arango_sparql/translate/builder.py` (clauses), `aql_text.py` (names, attribute reads, identity and type tests), `bind_values.py` |
+| Schema mapping (consumes Mapping Bundle / OWL) | `arango_sparql/translate/resolver.py`, `resolved.py` (what it answers), `bundle_graph.py` (a bundle as an ontology graph), `edge_reach.py` |
 | Search extensions (§6.9) | `arango_sparql/translate/extension_iris.py` (reserved names), `arango_sparql/translate/geo_functions.py`, `arango_sparql/translate/predicates.py` (text), `arango_sparql/translate/near_text.py` (vector) |
 | Schema detection (heuristic + analyzer + RPT extension) | `arango_sparql/schema/detect.py`, `arango_sparql/schema/acquire.py` (the RPT detector is `detect.py::detect_rpt_pattern`) |
 | Schema cache | `arango_sparql/schema/cache.py` (in process), `arango_sparql/schema/persistent_cache.py` (stored in ArangoDB) |

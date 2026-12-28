@@ -195,7 +195,7 @@ WP-EXT-ED-VOCAB, WP-EXT-ED-CORE, WP-EXT-ED-UI.
 WP-EXT-CATALOG. Phase 4 needs Phase 0 and the catalog. Phase 5 follows whichever
 predicates have shipped. This matches ADR-0013's order: text, then geo, then vector.
 
-**Size limits.** `visitor.py` is about 4,900 lines against a 1,500-line cap, so new logic
+**Size limits.** `resolver.py` and `builder.py` are close to the 1,500-line cap, so new logic
 goes in new modules and the visitor only gains dispatch calls.
 
 ---

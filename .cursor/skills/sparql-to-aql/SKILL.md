@@ -25,11 +25,14 @@ semantics — never invented from scratch.
     `algebra.translateQuery`.
   - `visitor.py` — the Algebra visitor (one `visit_<NodeType>` per
     Algebra op).
-  - `builder.py` — the parameterized AQL builder.
+  - `builder.py` — the parameterized AQL builder; `aql_text.py` spells
+    attribute reads, identity and type tests.
   - `resolver.py` — `SchemaResolver` over the in-memory OWL graph.
-  - One module per concern beside them (`paths.py`, `subselect.py`,
-    `optional_subquery.py`, `minus_exists.py`, `term_joins.py`, …). `visitor.py`
-    is far past the 1,500-line cap, so new logic goes in a module of its own.
+  - One module per concern beside them (`edges.py`, `subjects.py`,
+    `rpt_triples.py`, `paths.py`, `aggregates.py`, `expressions.py`,
+    `optional_inline.py`, `term_joins.py`, …): functions that take the
+    visitor. New logic goes in one of those or a new one; the visitor only
+    gains a dispatch call (1,500-line cap).
   - `arango_sparql/errors.py` — `SparqlError` hierarchy.
 
 ## Workflow

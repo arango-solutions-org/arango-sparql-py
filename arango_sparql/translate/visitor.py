@@ -5,9 +5,12 @@ See ``.cursor/skills/sparql-to-aql/SKILL.md`` for the porting recipe;
 each method here corresponds to a function in the legacy
 ``references/arango-sparql/src/lib/*-translator.js`` files.
 
-This module owns the per-query *binding state* (SPARQL variable →
-AQL expression, SPARQL variable → physical document alias). The AQL
-builder stays SPARQL-agnostic; everything SPARQL-specific lives here.
+The visitor dispatches, and emits what is common to every pattern. Each larger
+concern is a module beside it of functions that take the visitor
+(:mod:`.edges`, :mod:`.subjects`, :mod:`.aggregates`, :mod:`.expressions`, …);
+its *binding state* (SPARQL variable → AQL expression, SPARQL variable →
+physical document alias) is :mod:`.binding_state`. The AQL builder stays
+SPARQL-agnostic.
 """
 
 from __future__ import annotations
