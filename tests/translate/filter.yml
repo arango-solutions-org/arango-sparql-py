@@ -17,7 +17,7 @@ cases:
       SELECT ?s WHERE { ?s a :Person ; :name ?n . FILTER(?n = "Alice") }
     expected_aql: |
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FILTER (doc1.name == @_p1)
       RETURN { s: NOT_NULL(doc1._uri, doc1._id) }
     expected_bind_vars:
@@ -30,7 +30,7 @@ cases:
       SELECT ?s WHERE { ?s a :Person ; :age ?a . FILTER(?a > 18 && ?a < 65) }
     expected_aql: |
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "age")
+      FILTER doc1.age != null
       FILTER ((doc1.age > @_p1) && (doc1.age < @_p2))
       RETURN { s: NOT_NULL(doc1._uri, doc1._id) }
     expected_bind_vars:
@@ -44,7 +44,7 @@ cases:
       SELECT ?s WHERE { ?s a :Person ; :name ?n . FILTER(REGEX(?n, "^a", "i")) }
     expected_aql: |
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FILTER REGEX_TEST(doc1.name, @_p1, true)
       RETURN { s: NOT_NULL(doc1._uri, doc1._id) }
     expected_bind_vars:
@@ -57,7 +57,7 @@ cases:
       SELECT ?s WHERE { ?s a :Person ; :name ?n . FILTER(BOUND(?n)) }
     expected_aql: |
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FILTER (doc1.name != null)
       RETURN { s: NOT_NULL(doc1._uri, doc1._id) }
     expected_bind_vars:
@@ -69,7 +69,7 @@ cases:
       SELECT ?s WHERE { ?s a :Person ; :name ?n . FILTER(!BOUND(?n)) }
     expected_aql: |
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FILTER !((doc1.name != null))
       RETURN { s: NOT_NULL(doc1._uri, doc1._id) }
     expected_bind_vars:
@@ -81,7 +81,7 @@ cases:
       SELECT ?s WHERE { ?s a :Person ; :name ?n . FILTER(STR(?n) = "Alice") }
     expected_aql: |
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FILTER (TO_STRING(doc1.name) == @_p1)
       RETURN { s: NOT_NULL(doc1._uri, doc1._id) }
     expected_bind_vars:
@@ -94,7 +94,7 @@ cases:
       SELECT ?s WHERE { ?s a :Person ; :name ?n . FILTER(CONTAINS(?n, "li")) }
     expected_aql: |
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FILTER CONTAINS(doc1.name, @_p1)
       RETURN { s: NOT_NULL(doc1._uri, doc1._id) }
     expected_bind_vars:
@@ -108,7 +108,7 @@ cases:
       SELECT ?s WHERE { ?s a :Person ; :name ?n . FILTER(CONTAINS(?n, "")) }
     expected_aql: |
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FILTER IS_STRING(doc1.name)
       RETURN { s: NOT_NULL(doc1._uri, doc1._id) }
     expected_bind_vars:
@@ -120,8 +120,8 @@ cases:
       SELECT ?s WHERE { ?s a :Person ; :name ?n ; :email ?e . FILTER(CONTAINS(?n, ?e)) }
     expected_aql: |
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "email")
-      FILTER HAS(doc1, "name")
+      FILTER doc1.email != null
+      FILTER doc1.name != null
       FILTER (doc1.email == "" ? IS_STRING(doc1.name) : CONTAINS(doc1.name, doc1.email))
       RETURN { s: NOT_NULL(doc1._uri, doc1._id) }
     expected_bind_vars:
@@ -133,7 +133,7 @@ cases:
       SELECT ?s WHERE { ?s a :Person ; :name ?n . FILTER((?n = "Alice" || ?n = "Bob") && BOUND(?n)) }
     expected_aql: |
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FILTER (((doc1.name == @_p1) || (doc1.name == @_p2)) && (doc1.name != null))
       RETURN { s: NOT_NULL(doc1._uri, doc1._id) }
     expected_bind_vars:
@@ -147,7 +147,7 @@ cases:
       SELECT ?s WHERE { ?s a :Person ; :age ?a . FILTER(?a + 1 > 21) }
     expected_aql: |
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "age")
+      FILTER doc1.age != null
       FILTER (FOR tv4 IN [(FOR num2 IN [doc1.age] FOR num3 IN [@_p1] RETURN IS_NUMBER(num2) && IS_NUMBER(num3) ? (num2 + num3) : null)[0]] RETURN tv4 == null ? null : (tv4 > @_p2))[0]
       RETURN { s: NOT_NULL(doc1._uri, doc1._id) }
     expected_bind_vars:
@@ -161,7 +161,7 @@ cases:
       SELECT ?s WHERE { ?s a :Person ; :name ?n . FILTER(?n != "Alice") }
     expected_aql: |
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FILTER (doc1.name != @_p1)
       RETURN { s: NOT_NULL(doc1._uri, doc1._id) }
     expected_bind_vars:
@@ -192,7 +192,7 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FILTER null
       RETURN { s: NOT_NULL(doc1._uri, doc1._id) }
     expected_bind_vars:
@@ -204,7 +204,7 @@ cases:
       SELECT ?s WHERE { ?s a :Person ; :name ?n . FILTER(STRSTARTS(?n, "Al")) }
     expected_aql: |
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FILTER STARTS_WITH(doc1.name, @_p1)
       RETURN { s: NOT_NULL(doc1._uri, doc1._id) }
     expected_bind_vars:
@@ -222,7 +222,7 @@ cases:
       SELECT ?s WHERE { ?s a :Person ; :age ?a . FILTER(?a IN (18, 21)) }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "age")
+      FILTER doc1.age != null
       FILTER (doc1.age IN [@_p1, @_p2])
       RETURN { s: NOT_NULL(doc1._uri, doc1._id) }
     expected_bind_vars:
@@ -243,7 +243,7 @@ cases:
       SELECT ?s WHERE { ?s a :Person ; :age ?a . FILTER(?a NOT IN ()) }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "age")
+      FILTER doc1.age != null
       FILTER (doc1.age NOT IN [])
       RETURN { s: NOT_NULL(doc1._uri, doc1._id) }
     expected_bind_vars:

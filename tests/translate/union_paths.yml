@@ -38,12 +38,12 @@ cases:
       FOR row3 IN UNION(
       (
         FOR doc1 IN @@c1_Document
-        FILTER HAS(doc1, "p")
+        FILTER doc1.p != null
         RETURN { o: doc1.p, s: NOT_NULL(doc1._uri, doc1._id) }
       ),
       (
         FOR doc2 IN @@c2_Document
-        FILTER HAS(doc2, "q")
+        FILTER doc2.q != null
         RETURN { o: doc2.q, s: NOT_NULL(doc2._uri, doc2._id) }
       )
       )
@@ -66,12 +66,12 @@ cases:
       FOR row3 IN UNION(
       (
         FOR doc1 IN @@c1_Document
-        FILTER HAS(doc1, "p")
+        FILTER doc1.p != null
         RETURN { o: doc1.p, s: NOT_NULL(doc1._uri, doc1._id), z: null }
       ),
       (
         FOR doc2 IN @@c2_Document
-        FILTER HAS(doc2, "q")
+        FILTER doc2.q != null
         RETURN { o: doc2.q, s: null, z: NOT_NULL(doc2._uri, doc2._id) }
       )
       )
@@ -95,16 +95,16 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FOR row4 IN UNION(
       (
         FOR empty2 IN [1]
-        FILTER HAS(doc1, "p")
+        FILTER doc1.p != null
         RETURN { o: doc1.p }
       ),
       (
         FOR empty3 IN [1]
-        FILTER HAS(doc1, "q")
+        FILTER doc1.q != null
         RETURN { o: doc1.q }
       )
       )
@@ -125,12 +125,12 @@ cases:
       FOR row3 IN UNION_DISTINCT(
       (
         FOR doc1 IN @@c1_Document
-        FILTER HAS(doc1, "p")
+        FILTER doc1.p != null
         RETURN { o: doc1.p, s: NOT_NULL(doc1._uri, doc1._id) }
       ),
       (
         FOR doc2 IN @@c2_Document
-        FILTER HAS(doc2, "q")
+        FILTER doc2.q != null
         RETURN { o: doc2.q, s: NOT_NULL(doc2._uri, doc2._id) }
       )
       )
@@ -151,17 +151,17 @@ cases:
       FOR row4 IN UNION_DISTINCT(
       (
         FOR doc1 IN @@c1_Document
-        FILTER HAS(doc1, "p")
+        FILTER doc1.p != null
         RETURN { o: doc1.p, s: NOT_NULL(doc1._uri, doc1._id) }
       ),
       (
         FOR doc2 IN @@c2_Document
-        FILTER HAS(doc2, "q")
+        FILTER doc2.q != null
         RETURN { o: doc2.q, s: NOT_NULL(doc2._uri, doc2._id) }
       ),
       (
         FOR doc3 IN @@c3_Document
-        FILTER HAS(doc3, "r")
+        FILTER doc3.r != null
         RETURN { o: doc3.r, s: NOT_NULL(doc3._uri, doc3._id) }
       )
       )

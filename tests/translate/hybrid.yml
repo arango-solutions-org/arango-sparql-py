@@ -63,7 +63,7 @@ cases:
       FILTER doc2.predicate == @_p3_pred
       FILTER doc2.subject_uri == doc1.subject_uri
       FOR doc3 IN @@c2_Person
-      FILTER HAS(doc3, "worksAt")
+      FILTER doc3.worksAt != null
       FILTER doc3.worksAt == doc1.subject_uri
       RETURN { p: NOT_NULL(doc3._uri, doc3._id), c: doc1.subject_uri, n: NOT_NULL(doc2.object_uri, doc2.object_value) }
     expected_bind_vars:
@@ -92,7 +92,7 @@ cases:
       FILTER doc2.subject_uri == doc1.subject_uri
       FOR doc3 IN @@c2_Records
       FILTER (doc3.kind == @_p4_kind || @_p4_kind IN doc3.kind)
-      FILTER HAS(doc3, "auditedBy")
+      FILTER doc3.auditedBy != null
       FILTER doc3.auditedBy == doc1.subject_uri
       RETURN { o: NOT_NULL(doc3._uri, doc3._id), a: doc1.subject_uri, msg: NOT_NULL(doc2.object_uri, doc2.object_value) }
     expected_bind_vars:
@@ -121,13 +121,13 @@ cases:
     expected_aql: |-
       FOR doc1 IN @@c1_Records
       FILTER (doc1.kind == @_p1_kind || @_p1_kind IN doc1.kind)
-      FILTER HAS(doc1, "auditedBy")
+      FILTER doc1.auditedBy != null
       FOR doc2 IN @@c2__triples
       FILTER doc2.predicate == @_p2_rdftype
       FILTER doc2.object_uri == @_p3_cls
       FILTER doc2.subject_uri == doc1.auditedBy
       FOR doc3 IN @@c3_Person
-      FILTER HAS(doc3, "placed")
+      FILTER doc3.placed != null
       FILTER doc3.placed == NOT_NULL(doc1._uri, doc1._id)
       RETURN { p: NOT_NULL(doc3._uri, doc3._id), o: NOT_NULL(doc1._uri, doc1._id), a: doc1.auditedBy }
     expected_bind_vars:

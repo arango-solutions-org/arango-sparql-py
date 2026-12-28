@@ -56,9 +56,9 @@ cases:
       SELECT ?f WHERE { ?d a :Doc ; :filter ?f }
     expected_aql: |
       FOR doc1 IN @@c1_Docs
-      FILTER HAS(doc1, @_p1_attr)
+      FILTER doc1.`filter` != null
       RETURN { f: doc1.`filter` }
-    expected_bind_vars: {"@c1_Docs": "Docs", "_p1_attr": "filter"}
+    expected_bind_vars: {"@c1_Docs": "Docs"}
 
   - name: keyword_attribute_is_case_insensitive
     sparql: |
@@ -66,9 +66,9 @@ cases:
       SELECT ?f WHERE { ?d a :Doc ; :FILTER ?f }
     expected_aql: |
       FOR doc1 IN @@c1_Docs
-      FILTER HAS(doc1, @_p1_attr)
+      FILTER doc1.`FILTER` != null
       RETURN { f: doc1.`FILTER` }
-    expected_bind_vars: {"@c1_Docs": "Docs", "_p1_attr": "FILTER"}
+    expected_bind_vars: {"@c1_Docs": "Docs"}
 
   - name: keyword_attribute_with_a_constant_object
     sparql: |
@@ -87,7 +87,7 @@ cases:
       SELECT ?c WHERE { ?d a :Doc ; :count ?c }
     expected_aql: |
       FOR doc1 IN @@c1_Docs
-      FILTER HAS(doc1, "count")
+      FILTER doc1.count != null
       RETURN { c: doc1.count }
     expected_bind_vars: {"@c1_Docs": "Docs"}
 
@@ -138,13 +138,13 @@ cases:
     expected_aql: |
       LET results4 = (
         FOR doc1 IN @@c1_Docs
-        FILTER HAS(doc1, @_p1_attr)
+        FILTER doc1.`graph` != null
         COLLECT grp2 = doc1.`graph` WITH COUNT INTO agg3
         RETURN { `graph`: grp2, _n: agg3 }
       )
       FOR result5 IN (LENGTH(results4) == 0 ? [{}] : results4)
       RETURN result5
-    expected_bind_vars: {"@c1_Docs": "Docs", "_p1_attr": "graph"}
+    expected_bind_vars: {"@c1_Docs": "Docs"}
 
   - name: rpt_mapping_columns_named_like_keywords
     # Column names from the mapping (phys:*Column) are read through the same

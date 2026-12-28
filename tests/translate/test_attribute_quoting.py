@@ -7,9 +7,8 @@ the visitor spliced it in bare — ``doc1.phys:typeValue`` — which ArangoDB
 rejects (ERR 1501). The hard rule is never to emit plausible-but-wrong AQL.
 
 Now (``translate/aql_text.py::attribute_ref``, mirroring arango-cypher-py's
-backtick rule): an identifier stays bare, anything else is backtick-quoted, a
-name AQL cannot quote (backtick / backslash) raises ``UnsupportedSparqlError``,
-and ``HAS()`` receives a non-identifier name as a bind variable.
+backtick rule): an identifier stays bare, anything else is backtick-quoted, and a
+name AQL cannot quote (backtick / backslash) raises ``UnsupportedSparqlError``.
 """
 
 from __future__ import annotations
@@ -80,9 +79,7 @@ def test_the_prod_demo_query_emits_valid_aql() -> None:
     res = _translate("SELECT DISTINCT ?t WHERE { ?d a :Doc . ?d :phys:typeValue ?t . }")
     assert "doc1.`phys:typeValue`" in res.aql
     assert "doc1.phys:typeValue" not in res.aql.replace("`phys:typeValue`", "")
-    # The HAS() existence check takes the name as a bind variable, not text.
-    assert "HAS(doc1, @" in res.aql
-    assert "phys:typeValue" in res.bind_vars.values()
+    assert "FILTER doc1.`phys:typeValue` != null" in res.aql
     assert any(w.get("code") == "W_SCHEMA_UNMAPPED_IRI" for w in res.warnings)
 
 
@@ -96,7 +93,7 @@ def test_a_constant_object_on_a_non_identifier_property_no_longer_crashes() -> N
 
 def test_identifier_attribute_output_is_unchanged() -> None:
     res = _translate("SELECT ?n WHERE { ?d a :Doc . ?d :file_name ?n . }")
-    assert 'HAS(doc1, "file_name")' in res.aql
+    assert "doc1.file_name != null" in res.aql
     assert "doc1.file_name" in res.aql
 
 

@@ -195,9 +195,7 @@ class BindingState:
     OPTIONAL, a UNION arm that not every arm binds, a VALUES ``UNDEF``, a
     sub-select column that can be unbound, or an expression over one of
     these. A null in such a variable is SPARQL's *unbound*, which is an
-    error inside SUM / AVG / MIN / MAX / GROUP_CONCAT (issue #59). A null
-    anywhere else is a stored null on a required triple — no triple, which
-    those aggregates already skip — and is left alone."""
+    error inside SUM / AVG / MIN / MAX / GROUP_CONCAT (issue #59)."""
     rarely_unbound: set[str] = field(default_factory=set)
     """Of ``maybe_unbound``: computed variables unbound only where their own
     expression errors (#226), so null in few rows. A join on an attribute

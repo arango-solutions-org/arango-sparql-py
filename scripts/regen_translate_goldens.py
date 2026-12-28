@@ -4,9 +4,7 @@ Re-runs :func:`arango_sparql.api.translate` for every case in every
 golden YAML file and replaces the ``expected_aql`` block (and the
 ``expected_bind_vars`` mapping when needed) in-place. Used after a
 translation change that's purely additive / corrective and shifts
-every existing golden's AQL the same way (e.g. the predicate-
-existence-filter slice that inserts ``FILTER HAS(alias, "attr")``
-after every variable-object BGP triple).
+every existing golden's AQL the same way.
 
 USAGE::
 

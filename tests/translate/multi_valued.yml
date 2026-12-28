@@ -47,7 +47,7 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_documents
-      FILTER HAS(doc1, "questions_served")
+      FILTER doc1.questions_served != null
       FOR lv2 IN FLATTEN([doc1.questions_served])
       RETURN { d: NOT_NULL(doc1._uri, doc1._id), q: lv2 }
     expected_bind_vars:
@@ -62,7 +62,7 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_documents
-      FILTER HAS(doc1, "questions_served")
+      FILTER doc1.questions_served != null
       FOR lv2 IN FLATTEN([doc1.questions_served])
       FILTER (lv2 == @_p1)
       RETURN { d: NOT_NULL(doc1._uri, doc1._id) }
@@ -92,7 +92,7 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_documents
-      FILTER HAS(doc1, "role")
+      FILTER doc1.role != null
       RETURN { d: NOT_NULL(doc1._uri, doc1._id), r: doc1.role }
     expected_bind_vars:
       "@c1_documents": "documents"
@@ -106,9 +106,9 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_documents
-      FILTER HAS(doc1, "role")
+      FILTER doc1.role != null
       FOR doc2 IN @@c1_documents
-      FILTER HAS(doc2, "questions_served")
+      FILTER doc2.questions_served != null
       FILTER doc1.role IN FLATTEN([doc2.questions_served])
       RETURN { d: NOT_NULL(doc1._uri, doc1._id), e: NOT_NULL(doc2._uri, doc2._id) }
     expected_bind_vars:
@@ -123,10 +123,10 @@ cases:
       }
     expected_aql: |-
       FOR doc1 IN @@c1_documents
-      FILTER HAS(doc1, "questions_served")
+      FILTER doc1.questions_served != null
       FOR lv2 IN FLATTEN([doc1.questions_served])
       FOR doc3 IN @@c1_documents
-      FILTER HAS(doc3, "role")
+      FILTER doc3.role != null
       FILTER doc3.role == lv2
       RETURN { d: NOT_NULL(doc1._uri, doc1._id), e: NOT_NULL(doc3._uri, doc3._id) }
     expected_bind_vars:

@@ -33,7 +33,7 @@ cases:
       SELECT ?s (IF(?n > 0, "pos", "neg") AS ?sign) WHERE { ?s :n ?n }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "n")
+      FILTER doc1.n != null
       LET bv3 = (FOR ifc2 IN [(doc1.n > @_p1)] RETURN ifc2 == null ? null : (ifc2 ? (@_p2) : (@_p3)))[0]
       RETURN { s: NOT_NULL(doc1._uri, doc1._id), sign: bv3 }
     expected_bind_vars:
@@ -50,7 +50,7 @@ cases:
       SELECT ?s WHERE { ?s :n ?n . FILTER (IF(?n > 0, true, false)) }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "n")
+      FILTER doc1.n != null
       FILTER (FOR ifc2 IN [(doc1.n > @_p1)] RETURN ifc2 == null ? null : (ifc2 ? (@_p2) : (@_p3)))[0]
       RETURN { s: NOT_NULL(doc1._uri, doc1._id) }
     expected_bind_vars:
@@ -71,8 +71,8 @@ cases:
       SELECT (CONCAT(?a, "-", ?b) AS ?c) WHERE { ?s :a ?a ; :b ?b }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "a")
-      FILTER HAS(doc1, "b")
+      FILTER doc1.a != null
+      FILTER doc1.b != null
       LET bv2 = CONCAT(doc1.a, @_p1, doc1.b)
       RETURN { c: bv2 }
     expected_bind_vars:
@@ -94,7 +94,7 @@ cases:
       SELECT ?s WHERE { ?s :n ?n . FILTER LANGMATCHES(LANG(?n), "en") }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "n")
+      FILTER doc1.n != null
       FILTER ("" != '' && (@_p1 == '*' || LOWER("") == LOWER(@_p1) || STARTS_WITH(LOWER(""), CONCAT(LOWER(@_p1), '-'))))
       RETURN { s: NOT_NULL(doc1._uri, doc1._id) }
     expected_bind_vars:
@@ -111,7 +111,7 @@ cases:
       SELECT ?s WHERE { ?s :n ?n . FILTER LANGMATCHES(LANG(?n), "*") }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "n")
+      FILTER doc1.n != null
       FILTER ("" != '' && (@_p1 == '*' || LOWER("") == LOWER(@_p1) || STARTS_WITH(LOWER(""), CONCAT(LOWER(@_p1), '-'))))
       RETURN { s: NOT_NULL(doc1._uri, doc1._id) }
     expected_bind_vars:
@@ -126,15 +126,13 @@ cases:
     # the emitter subtracts 1 in-line at execution time (works for
     # both literal and variable ``start`` values). The string is checked,
     # or the result is null; a constant integral start of at least 1 and
-    # length of at least 0 need nothing more (#255). The ``FILTER HAS
-    # (doc1, "name")`` guard is contributed by the variable-object
-    # BGP emitter (predicate-existence FILTER slice).
+    # length of at least 0 need nothing more (#255).
     sparql: |
       PREFIX : <http://ex.org/>
       SELECT ?s WHERE { ?s :name ?n FILTER (SUBSTR(?n, 1, 3) = "abc") }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FILTER ((FOR sub2 IN [doc1.name] FOR sub3 IN [@_p1] FOR sub4 IN [@_p2] RETURN IS_STRING(sub2) ? SUBSTRING(sub2, sub3 - 1, sub4) : null)[0] == @_p3)
       RETURN { s: NOT_NULL(doc1._uri, doc1._id) }
     expected_bind_vars:
@@ -154,7 +152,7 @@ cases:
       SELECT ?s WHERE { ?s :name ?n FILTER (SUBSTR(?n, 2) = "bc") }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FILTER ((FOR sub2 IN [doc1.name] FOR sub3 IN [@_p1] RETURN IS_STRING(sub2) ? SUBSTRING(sub2, sub3 - 1) : null)[0] == @_p2)
       RETURN { s: NOT_NULL(doc1._uri, doc1._id) }
     expected_bind_vars:
@@ -175,8 +173,8 @@ cases:
       SELECT (SUBSTR(?n, ?off) AS ?suffix) WHERE { ?s :name ?n ; :off ?off }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "name")
-      FILTER HAS(doc1, "off")
+      FILTER doc1.name != null
+      FILTER doc1.off != null
       LET bv4 = (FOR sub2 IN [doc1.name] FOR sub3 IN [doc1.off] RETURN IS_STRING(sub2) && IS_NUMBER(sub3) && FLOOR(sub3) == sub3 ? SUBSTRING(sub2, MAX([sub3 - 1, 0])) : null)[0]
       RETURN { suffix: bv4 }
     expected_bind_vars:
@@ -273,7 +271,7 @@ cases:
       SELECT ?s (BNODE(?n) AS ?b) WHERE { ?s :name ?n }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       LET bv2 = CONCAT('_:b', MD5(TO_STRING(doc1.name)))
       RETURN { s: NOT_NULL(doc1._uri, doc1._id), b: bv2 }
     expected_bind_vars:
@@ -296,7 +294,7 @@ cases:
       SELECT ?s (TZ(?d) AS ?x) WHERE { ?s :date ?d }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "date")
+      FILTER doc1.date != null
       LET bv2 = (REGEX_TEST(TO_STRING(doc1.date), "Z$") ? "Z" : (REGEX_TEST(TO_STRING(doc1.date), "[+-][0-9]{2}:[0-9]{2}$") ? SUBSTRING(TO_STRING(doc1.date), LENGTH(TO_STRING(doc1.date)) - 6) : ""))
       RETURN { s: NOT_NULL(doc1._uri, doc1._id), x: bv2 }
     expected_bind_vars:
@@ -318,7 +316,7 @@ cases:
       SELECT ?s (TIMEZONE(?d) AS ?x) WHERE { ?s :date ?d }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "date")
+      FILTER doc1.date != null
       LET bv2 = (REGEX_TEST(TO_STRING(doc1.date), "Z$") ? "PT0S" : (REGEX_TEST(TO_STRING(doc1.date), "[+-][0-9]{2}:[0-9]{2}$") ? ((TO_NUMBER(SUBSTRING(SUBSTRING(TO_STRING(doc1.date), LENGTH(TO_STRING(doc1.date)) - 6), 1, 2)) == 0 && TO_NUMBER(SUBSTRING(SUBSTRING(TO_STRING(doc1.date), LENGTH(TO_STRING(doc1.date)) - 6), 4, 2)) == 0) ? "PT0S" : CONCAT((SUBSTRING(SUBSTRING(TO_STRING(doc1.date), LENGTH(TO_STRING(doc1.date)) - 6), 0, 1) == "-" ? "-" : ""), "PT", (TO_NUMBER(SUBSTRING(SUBSTRING(TO_STRING(doc1.date), LENGTH(TO_STRING(doc1.date)) - 6), 1, 2)) > 0 ? CONCAT(TO_STRING(TO_NUMBER(SUBSTRING(SUBSTRING(TO_STRING(doc1.date), LENGTH(TO_STRING(doc1.date)) - 6), 1, 2))), "H") : ""), (TO_NUMBER(SUBSTRING(SUBSTRING(TO_STRING(doc1.date), LENGTH(TO_STRING(doc1.date)) - 6), 4, 2)) > 0 ? CONCAT(TO_STRING(TO_NUMBER(SUBSTRING(SUBSTRING(TO_STRING(doc1.date), LENGTH(TO_STRING(doc1.date)) - 6), 4, 2))), "M") : ""))) : null))
       RETURN { s: NOT_NULL(doc1._uri, doc1._id), x: bv2 }
     expected_bind_vars:
@@ -338,7 +336,7 @@ cases:
       SELECT (SHA256(?l) AS ?h) WHERE { ?s :str ?l }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "str")
+      FILTER doc1.str != null
       LET bv2 = SHA256(doc1.str)
       RETURN { h: bv2 }
     expected_bind_vars:
@@ -420,7 +418,7 @@ cases:
       SELECT (xsd:double(?v) AS ?d) WHERE { ?s :v ?v }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "v")
+      FILTER doc1.v != null
       LET bv2 = TO_NUMBER(doc1.v)
       RETURN { d: bv2 }
     expected_bind_vars:
@@ -433,7 +431,7 @@ cases:
       SELECT (xsd:integer(?v) AS ?i) WHERE { ?s :v ?v }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "v")
+      FILTER doc1.v != null
       LET bv2 = (TO_NUMBER(doc1.v) >= 0 ? FLOOR(TO_NUMBER(doc1.v)) : CEIL(TO_NUMBER(doc1.v)))
       RETURN { i: bv2 }
     expected_bind_vars:
@@ -446,7 +444,7 @@ cases:
       SELECT (xsd:string(?v) AS ?st) WHERE { ?s :v ?v }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "v")
+      FILTER doc1.v != null
       LET bv2 = TO_STRING(doc1.v)
       RETURN { st: bv2 }
     expected_bind_vars:
@@ -459,7 +457,7 @@ cases:
       SELECT (xsd:boolean(?v) AS ?b) WHERE { ?s :v ?v }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "v")
+      FILTER doc1.v != null
       LET bv2 = TO_BOOL(doc1.v)
       RETURN { b: bv2 }
     expected_bind_vars:

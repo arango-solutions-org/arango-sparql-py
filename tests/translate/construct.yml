@@ -43,7 +43,7 @@ cases:
       WHERE { ?s a :Person ; :name ?n }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       RETURN [{subject: NOT_NULL(doc1._uri, doc1._id), predicate: @_p1_uri, object: doc1.name}]
     expected_bind_vars:
       "@c1_Person": "Person"
@@ -66,8 +66,8 @@ cases:
       WHERE { ?s a :Person ; :name ?n ; :age ?a }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "age")
-      FILTER HAS(doc1, "name")
+      FILTER doc1.age != null
+      FILTER doc1.name != null
       RETURN [{subject: NOT_NULL(doc1._uri, doc1._id), predicate: @_p1_uri, object: doc1.age}, {subject: NOT_NULL(doc1._uri, doc1._id), predicate: @_p2_uri, object: doc1.name}]
     expected_bind_vars:
       "@c1_Person": "Person"
@@ -96,7 +96,7 @@ cases:
       WHERE { ?s a :Person ; :age ?a . FILTER (?a > 18) }
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "age")
+      FILTER doc1.age != null
       FILTER (doc1.age > @_p1)
       RETURN [{subject: NOT_NULL(doc1._uri, doc1._id), predicate: @_p2_uri, object: doc1.age}]
     expected_bind_vars:
@@ -117,7 +117,7 @@ cases:
       LIMIT 2
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       LIMIT 2
       RETURN [{subject: NOT_NULL(doc1._uri, doc1._id), predicate: @_p1_uri, object: doc1.name}]
     expected_bind_vars:
@@ -133,7 +133,7 @@ cases:
       ORDER BY DESC(?n) OFFSET 1 LIMIT 2
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       SORT doc1.name DESC
       LIMIT 1, 2
       RETURN [{subject: NOT_NULL(doc1._uri, doc1._id), predicate: @_p1_uri, object: doc1.name}]
@@ -148,7 +148,7 @@ cases:
       LIMIT 5
     expected_aql: |-
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       LIMIT 5
       RETURN [{subject: NOT_NULL(doc1._uri, doc1._id), predicate: @_p1_uri, object: @_p2_uri}, {subject: NOT_NULL(doc1._uri, doc1._id), predicate: @_p3_uri, object: doc1.name}]
     expected_bind_vars:

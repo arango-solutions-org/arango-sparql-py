@@ -932,18 +932,13 @@ class AlgebraVisitor:
                 # required BGP triple ``?s :p ?o`` only matches when
                 # the triple ``(s, p, o)`` actually exists in the
                 # graph. In our flattened doc model that means the
-                # attribute ``alias.<prop.attribute>`` must be present
-                # on the document — otherwise the subject contributes
-                # zero solutions and must be excluded from the result.
-                # ``HAS(alias, "attr")`` distinguishes "missing" from
-                # "explicit JSON null" cleanly, mirroring the legacy
-                # ``pgt-translator.js#L598`` HAS()-guarded property
-                # access. OPTIONAL doesn't enter here — ``visit_LeftJoin``
-                # has its own emission path that bypasses ``_emit_triple``
-                # so optional bindings still get the SPARQL-spec "leave
-                # unbound when missing" semantics. A nested value (issue
-                # #72) checks the same path the read above uses, level by
-                # level; a non-identifier name travels as a bind variable.
+                # attribute ``alias.<prop.attribute>`` must hold a value on
+                # the document — otherwise the subject contributes zero
+                # solutions and must be excluded from the result. A stored
+                # null is no value (``stored_exists``). OPTIONAL doesn't
+                # enter here — ``visit_LeftJoin`` has its own emission path
+                # that bypasses ``_emit_triple`` so optional bindings still
+                # get the SPARQL-spec "leave unbound when missing" semantics.
                 self.builder.filter_raw(stored_exists(self.builder, alias, prop))
                 existing = self.state.var_to_expr.get(str(o))
                 fan_out = self.resolver.fans_out(prop)

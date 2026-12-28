@@ -44,10 +44,10 @@ cases:
       SELECT ?s ?o WHERE { ?s :p/:q ?o }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "p")
+      FILTER doc1.p != null
       FOR doc2 IN @@c1_Document
       FILTER (doc1.p != null && (doc2._uri == doc1.p || (doc2._uri == null && doc2._id == doc1.p)))
-      FILTER HAS(doc2, "q")
+      FILTER doc2.q != null
       RETURN { s: NOT_NULL(doc1._uri, doc1._id), o: doc2.q }
     expected_bind_vars:
       "@c1_Document": "Document"
@@ -63,13 +63,13 @@ cases:
       SELECT ?s ?o WHERE { ?s :p/:q/:r ?o }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "p")
+      FILTER doc1.p != null
       FOR doc2 IN @@c1_Document
       FILTER (doc1.p != null && (doc2._uri == doc1.p || (doc2._uri == null && doc2._id == doc1.p)))
-      FILTER HAS(doc2, "q")
+      FILTER doc2.q != null
       FOR doc3 IN @@c1_Document
       FILTER (doc2.q != null && (doc3._uri == doc2.q || (doc3._uri == null && doc3._id == doc2.q)))
-      FILTER HAS(doc3, "r")
+      FILTER doc3.r != null
       RETURN { s: NOT_NULL(doc1._uri, doc1._id), o: doc3.r }
     expected_bind_vars:
       "@c1_Document": "Document"
@@ -87,7 +87,7 @@ cases:
       SELECT ?s WHERE { ?s :p/:q "Alice" }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "p")
+      FILTER doc1.p != null
       FOR doc2 IN @@c1_Document
       FILTER (doc1.p != null && (doc2._uri == doc1.p || (doc2._uri == null && doc2._id == doc1.p)))
       FILTER doc2.q == @_p1_q
@@ -106,7 +106,7 @@ cases:
       SELECT ?s WHERE { ?s :p/:q <http://ex.org/alice> }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "p")
+      FILTER doc1.p != null
       FOR doc2 IN @@c1_Document
       FILTER (doc1.p != null && (doc2._uri == doc1.p || (doc2._uri == null && doc2._id == doc1.p)))
       FILTER doc2.q == @_p1_q
@@ -129,7 +129,7 @@ cases:
       SELECT ?s ?o WHERE { ?s ^:p ?o }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "p")
+      FILTER doc1.p != null
       RETURN { s: doc1.p, o: NOT_NULL(doc1._uri, doc1._id) }
     expected_bind_vars:
       "@c1_Document": "Document"
@@ -164,10 +164,10 @@ cases:
       SELECT ?s ?o WHERE { ?s ^(:p/:q) ?o }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "p")
+      FILTER doc1.p != null
       FOR doc2 IN @@c1_Document
       FILTER (doc1.p != null && (doc2._uri == doc1.p || (doc2._uri == null && doc2._id == doc1.p)))
-      FILTER HAS(doc2, "q")
+      FILTER doc2.q != null
       RETURN { s: doc2.q, o: NOT_NULL(doc1._uri, doc1._id) }
     expected_bind_vars:
       "@c1_Document": "Document"
@@ -192,7 +192,7 @@ cases:
   - name: mul_path_zero_or_one
     # ``?s :p? ?o`` — identity arm + one-hop arm. No knob needed
     # because ``?`` is bounded at 1 by the SPARQL spec. The one-hop
-    # arm picks up the ``FILTER HAS(doc, "p")`` predicate-existence
+    # arm picks up the ``FILTER doc.p != null`` predicate-existence
     # guard the variable-object BGP emitter attaches to every
     # ``?s :p ?o`` triple. The identity arm pairs every node of the
     # graph with itself (SPARQL 1.1 §18.4, #243): each document with a
@@ -227,7 +227,7 @@ cases:
       ),
       (
         FOR doc6 IN @@c2_Document
-        FILTER HAS(doc6, "p")
+        FILTER doc6.p != null
         RETURN { o: doc6.p, s: NOT_NULL(doc6._uri, doc6._id) }
       )
       )
@@ -240,7 +240,7 @@ cases:
   - name: mul_path_one_or_more_depth_two
     # ``?s :p+ ?o`` with max_depth=2 → two arms (one-hop, two-hop),
     # plus the three-hop walk the depth guard compares them with.
-    # Every arm gains the per-step ``FILTER HAS(doc, "p")`` guard.
+    # Every arm gains the per-step ``FILTER doc.p != null`` guard.
     sparql: |
       PREFIX : <http://ex.org/>
       SELECT ?s ?o WHERE { ?s :p+ ?o }
@@ -249,27 +249,27 @@ cases:
       LET reach7 = UNION_DISTINCT(
       (
         FOR doc1 IN @@c1_Document
-        FILTER HAS(doc1, "p")
+        FILTER doc1.p != null
         RETURN { o: doc1.p, s: NOT_NULL(doc1._uri, doc1._id) }
       ),
       (
         FOR doc2 IN @@c2_Document
-        FILTER HAS(doc2, "p")
+        FILTER doc2.p != null
         FOR doc3 IN @@c2_Document
         FILTER (doc2.p != null && (doc3._uri == doc2.p || (doc3._uri == null && doc3._id == doc2.p)))
-        FILTER HAS(doc3, "p")
+        FILTER doc3.p != null
         RETURN { o: doc3.p, s: NOT_NULL(doc2._uri, doc2._id) }
       )
       )
       LET beyond8 = (
         FOR doc4 IN @@c3_Document
-        FILTER HAS(doc4, "p")
+        FILTER doc4.p != null
         FOR doc5 IN @@c3_Document
         FILTER (doc4.p != null && (doc5._uri == doc4.p || (doc5._uri == null && doc5._id == doc4.p)))
-        FILTER HAS(doc5, "p")
+        FILTER doc5.p != null
         FOR doc6 IN @@c3_Document
         FILTER (doc5.p != null && (doc6._uri == doc5.p || (doc6._uri == null && doc6._id == doc5.p)))
-        FILTER HAS(doc6, "p")
+        FILTER doc6.p != null
         RETURN { o: doc6.p, s: NOT_NULL(doc4._uri, doc4._id) }
       )
       FILTER LENGTH(MINUS(beyond8, reach7)) == 0 || FAIL(@_p1_path_depth)
@@ -315,27 +315,27 @@ cases:
       ),
       (
         FOR doc6 IN @@c2_Document
-        FILTER HAS(doc6, "p")
+        FILTER doc6.p != null
         RETURN { o: doc6.p, s: NOT_NULL(doc6._uri, doc6._id) }
       ),
       (
         FOR doc7 IN @@c3_Document
-        FILTER HAS(doc7, "p")
+        FILTER doc7.p != null
         FOR doc8 IN @@c3_Document
         FILTER (doc7.p != null && (doc8._uri == doc7.p || (doc8._uri == null && doc8._id == doc7.p)))
-        FILTER HAS(doc8, "p")
+        FILTER doc8.p != null
         RETURN { o: doc8.p, s: NOT_NULL(doc7._uri, doc7._id) }
       )
       )
       LET beyond13 = (
         FOR doc9 IN @@c4_Document
-        FILTER HAS(doc9, "p")
+        FILTER doc9.p != null
         FOR doc10 IN @@c4_Document
         FILTER (doc9.p != null && (doc10._uri == doc9.p || (doc10._uri == null && doc10._id == doc9.p)))
-        FILTER HAS(doc10, "p")
+        FILTER doc10.p != null
         FOR doc11 IN @@c4_Document
         FILTER (doc10.p != null && (doc11._uri == doc10.p || (doc11._uri == null && doc11._id == doc10.p)))
-        FILTER HAS(doc11, "p")
+        FILTER doc11.p != null
         RETURN { o: doc11.p, s: NOT_NULL(doc9._uri, doc9._id) }
       )
       FILTER LENGTH(MINUS(beyond13, reach12)) == 0 || FAIL(@_p1_path_depth)
@@ -360,11 +360,11 @@ cases:
       SELECT ?s ?o ?n WHERE { ?s :p/:q ?o . ?s :name ?n }
     expected_aql: |-
       FOR doc1 IN @@c1_Document
-      FILTER HAS(doc1, "p")
+      FILTER doc1.p != null
       FOR doc2 IN @@c1_Document
       FILTER (doc1.p != null && (doc2._uri == doc1.p || (doc2._uri == null && doc2._id == doc1.p)))
-      FILTER HAS(doc2, "q")
-      FILTER HAS(doc1, "name")
+      FILTER doc2.q != null
+      FILTER doc1.name != null
       RETURN { s: NOT_NULL(doc1._uri, doc1._id), o: doc2.q, n: doc1.name }
     expected_bind_vars:
       "@c1_Document": "Document"

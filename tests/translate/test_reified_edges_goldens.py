@@ -34,7 +34,7 @@ def test_the_node_binds_the_edge_and_the_exit_its_far_vertex() -> None:
         "FOR doc1 IN @@c1_Person\n"
         "FILTER (doc1._uri == @_p1_uri || (doc1._uri == null && doc1._id == @_p1_uri))\n"
         "FOR v2, e3 IN OUTBOUND doc1 @@c2_knows\n"
-        'FILTER HAS(e3, "creationDate")\n'
+        "FILTER e3.creationDate != null\n"
         "FILTER IS_SAME_COLLECTION(@_p2_coll, v2)\n"
         "RETURN { f: NOT_NULL(v2._uri, v2._id), d: e3.creationDate }"
     )

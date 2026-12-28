@@ -52,7 +52,7 @@ becomes a live regression test.
 | F9 | With default `nProbe` = 1, recall@10 was 0.2; 0.8 at 5 and 1.0 at 20 (20 lists; random vectors are a hard case) | `nProbe` is configurable, and recall is tested |
 | F10 | A non-sparse vector index rejects a document without an embedding | Fixtures and docs must say so |
 | F11 | **An unregistered extension IRI is translated as an ordinary predicate**: seven loops over a `Document` collection instead of an error | Refuse reserved namespaces (WP-EXT-SAFE) |
-| F12 | `pyoxigraph` 0.5.9, our pinned oracle, evaluates `geof:distance` and `geof:sfWithin` | Geo gets a real ground truth |
+| F12 | `pyoxigraph` 0.5.13, our pinned oracle, evaluates `geof:distance` and `geof:sfWithin` | Geo gets a real ground truth |
 | F13 | **`GEO_DISTANCE` measures between centroids.** A point inside a polygon was 33 km from it, and a point on a line 34 km. `pyoxigraph` gives no value for either | Distance between points only: `loc.type == "Point"` as a conjunct keeps the index, as a ternary it does not |
 | F14 | **A clockwise ring means everything outside it.** `sfWithin` with a clockwise polygon returned the far site and dropped the near one. `pyoxigraph` ignores direction, as WKT does | Write outer rings counter-clockwise |
 | F15 | ArangoDB answers null for a ring that is open or crosses itself, so the query comes back empty; it accepts latitude 91. An edge from 179° to -179° is 2° wide to ArangoDB and 358° to `pyoxigraph` | Check constants when translating, and refuse all three |

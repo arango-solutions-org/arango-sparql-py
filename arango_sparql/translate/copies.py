@@ -241,11 +241,6 @@ def read_from_own_copy(
     return not domain or set(domain) <= set(members)
 
 
-def _operand(test: str) -> str:
-    """*test* as an operand of ``==``, which binds tighter than ``&&``."""
-    return f"({test})" if " && " in test else test
-
-
 def drop_repeated_copies(visitor: AlgebraVisitor) -> None:
     """Drop a union row whose IRI an earlier member already holds (#124).
 
@@ -299,11 +294,7 @@ def drop_repeated_copies(visitor: AlgebraVisitor) -> None:
             # Class-tested just above: an unlisted class cannot reach the probe.
             enforce_classes_tenant_scope(visitor, other, by_collection[earlier], builder=probe)
             for prop in fields:
-                probe.filter_raw(
-                    f"{_operand(stored_exists(probe, other, prop))}"
-                    f" == {_operand(stored_exists(probe, alias, prop))}"
-                    f" && {stored_value(other, prop)} == {stored_value(alias, prop)}"
-                )
+                probe.filter_raw(f"{stored_value(other, prop)} == {stored_value(alias, prop)}")
             probe.limit(1)
             probe.return_scalar("1")
             text = builder.absorb_child(probe)
@@ -341,9 +332,9 @@ def emit_attribute_across_copies(
         LET vals = (row._uri != null) ? UNIQUE((
           FOR c IN UNION((FOR c1 IN Org FILTER c1._uri != null
                           FILTER c1._uri == row._uri … RETURN c1), …)
-          FILTER HAS(c, "name")
+          FILTER c.name != null
           RETURN c.name
-        )) : (HAS(row, "name") ? [row.name] : [])
+        )) : (row.name != null ? [row.name] : [])
         FOR n IN vals                          -- ?n unbound
         FILTER <bound value> IN vals           -- ?n bound, or a constant
     """

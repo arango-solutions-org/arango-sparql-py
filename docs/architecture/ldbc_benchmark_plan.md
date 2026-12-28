@@ -344,7 +344,7 @@ What it found, beyond §3.1, §3.2 and §3.4:
   This was 0.5.9. pyoxigraph 0.5.13 answers the whole corpus in under two
   minutes (2026-12-28), so the ten cells it had left unchecked (IS6, IC1
   standard-paths, IC5, IC9) are now checked, and all ten are correct (37 → 47,
-  none wrong). With 0.5.9, which `uv.lock` still names, they time out again.
+  none wrong). `uv.lock` names 0.5.13; with 0.5.9 they time out.
 - **The benchmark needs its own ArangoDB.** On a Docker VM shared with other
   containers, ArangoDB sizes its caches for the whole VM and was OOM-killed
   three times under the load, even with a per-query memory limit.

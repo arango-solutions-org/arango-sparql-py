@@ -33,7 +33,7 @@ cases:
       SELECT ?s ?n WHERE { ?s a :Person ; :name ?n }
     expected_aql: |
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       RETURN { s: NOT_NULL(doc1._uri, doc1._id), n: doc1.name }
     expected_bind_vars:
       "@c1_Person": "Person"
@@ -73,7 +73,7 @@ cases:
     expected_aql: |
       LET deduped2 = (
         FOR doc1 IN @@c1_Person
-        FILTER HAS(doc1, "name")
+        FILTER doc1.name != null
         RETURN DISTINCT { n: doc1.name }
       )
       FOR row3 IN deduped2
@@ -124,7 +124,7 @@ cases:
     # pattern binds ?s first; the property triple binds ?n second.
     expected_aql: |
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       RETURN { s: NOT_NULL(doc1._uri, doc1._id), n: doc1.name }
     expected_bind_vars:
       "@c1_Person": "Person"

@@ -94,7 +94,7 @@ cases:
     expected_aql: |-
       WITH @@c3_Company, @@c1_Person
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       FOR doc2 IN @@c1_Person
       FOR v3, e4 IN OUTBOUND doc2 @@c2_knows
       FILTER NOT_NULL(v3._uri, v3._id) == NOT_NULL(doc1._uri, doc1._id)
@@ -267,7 +267,7 @@ cases:
     expected_aql: |-
       WITH @@c3_Company, @@c1_Person
       FOR doc1 IN @@c1_Person
-      FILTER HAS(doc1, "name")
+      FILTER doc1.name != null
       LET optsub4 = (
         FOR v2, e3 IN OUTBOUND doc1 @@c2_knows
         FILTER doc1.email != null

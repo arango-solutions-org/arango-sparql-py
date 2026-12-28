@@ -82,7 +82,7 @@ def test_a_pg_union_domain_reads_each_collection() -> None:
         ")\n"
         ")\n"
         "FOR v4, e5 IN OUTBOUND doc3 @@c3_has_creator\n"
-        'FILTER HAS(v4, "firstName")\n'
+        "FILTER v4.firstName != null\n"
         "RETURN { m: NOT_NULL(doc3._uri, doc3._id), n: v4.firstName }"
     )
 
@@ -104,7 +104,7 @@ def test_a_constant_subject_in_a_pg_union_domain_is_looked_up_in_each_collection
         "  RETURN doc2\n"
         ")\n"
         ")\n"
-        'FILTER HAS(doc3, "content")\n'
+        "FILTER doc3.content != null\n"
     )
     # A Post copy repeating a Comment copy's content is dropped (#124).
     assert "FILTER repeated5 == 0\nRETURN { c: doc3.content }" in aql
@@ -135,7 +135,7 @@ def test_a_value_bound_subject_in_a_pg_union_is_matched_inside_each_arm() -> Non
         "  RETURN doc3\n"
         ")\n"
         ")\n"
-        'FILTER HAS(doc4, "content")\n'
+        "FILTER doc4.content != null\n"
     )
     assert aql.endswith("RETURN { m: row1.m, c: doc4.content }")
 

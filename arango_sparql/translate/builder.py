@@ -20,7 +20,7 @@ from enum import Enum
 from typing import Any
 
 from ..errors import AqlEmitError
-from .aql_text import attribute_ref, indent_aql, is_aql_identifier, object_key
+from .aql_text import attribute_path_ref, attribute_ref, indent_aql, object_key
 
 # ``\Z``, not ``$``, which also matches before a trailing newline.
 _AQL_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -743,29 +743,27 @@ class AqlQueryBuilder:
         return self
 
     def attribute_exists(self, alias: str, path: tuple[str, ...]) -> str:
-        """Return the AQL test that the value at *path* is stored on *alias*.
+        """Return the AQL test that the value at *path* is a triple of *alias*.
 
-        ``HAS()`` tells a missing attribute from a stored ``null``, but sees
-        only one level, so a nested path first requires each enclosing level
-        to be an object (issue #72)::
+        A stored ``null`` is no triple, like a missing attribute (the direct
+        mapping makes none for a NULL), so the test is ``!= null``. ``HAS()``
+        would admit it: ``FILTER(?age < 1)`` then kept a null age, because AQL
+        orders null below every number. AQL reads null through a missing or
+        non-object level, so a nested path needs no test per level (issue #72)::
 
-            ("name",)            -> HAS(doc, "name")
-            ("address", "city")  -> IS_OBJECT(doc.address) && HAS(doc.address, "city")
+            ("name",)            -> doc.name != null
+            ("address", "city")  -> VALUE(doc, @path) != null
+            ("address.city",)    -> VALUE(doc, @path) != null
 
-        A list where an object is expected counts as absent. The final name
-        is bound when it is not an identifier, never spliced into the text.
+        A nested path or a name holding a dot goes through ``VALUE()``, which
+        keeps the segments apart. ArangoDB's ``remove-redundant-calculations``
+        rule (seen on 3.12.10) takes ``doc.address.city != null`` and
+        ``doc.`address.city` != null`` for one expression and drops the second.
         """
-        if not path:
-            raise ValueError("attribute path must name at least one field")
-        *parents, last = path
-        parent = alias
-        conditions: list[str] = []
-        for segment in parents:
-            parent = attribute_ref(parent, segment)
-            conditions.append(f"IS_OBJECT({parent})")
-        name = f'"{last}"' if is_aql_identifier(last) else self.bind(last, hint="attr")
-        conditions.append(f"HAS({parent}, {name})")
-        return " && ".join(conditions)
+        value = attribute_path_ref(alias, path)
+        if len(path) > 1 or "." in path[0]:
+            value = f"VALUE({alias}, {self.bind(list(path), hint='path')})"
+        return f"{value} != null"
 
     def create_child(self) -> AqlQueryBuilder:
         """Spawn a child builder seeded with this builder's counter state.
@@ -1030,7 +1028,7 @@ class AqlQueryBuilder:
 
         A sub-query body whose patterns only read an outer document (a
         UNION arm ``{ ?s :p ?o }`` with ``?s`` bound outside: ``FILTER
-        HAS(doc1, "p")`` and ``doc1.p``) opens no FOR of its own. The
+        doc1.p != null`` and ``doc1.p``) opens no FOR of its own. The
         one-row scope goes first so those FILTERs sit inside it.
         """
         if self.has_for_clause():

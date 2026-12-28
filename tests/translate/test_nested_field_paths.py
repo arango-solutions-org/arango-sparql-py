@@ -213,7 +213,7 @@ def test_nested_property_translates_end_to_end_from_csi() -> None:
         _PREFIX + "SELECT ?c WHERE { ?p a :Person ; :city ?c }",
         resolver=_resolver({"city": {"path": ["address", "city"]}}),
     )
-    assert 'IS_OBJECT(doc1.address) && HAS(doc1.address, "city")' in result.aql
+    assert "VALUE(doc1, @_p1_path) != null" in result.aql
     assert "c: doc1.address.city" in result.aql
 
 
@@ -234,18 +234,12 @@ def test_attribute_path_ref_refuses_an_empty_path() -> None:
         attribute_path_ref("doc1", ())
 
 
-def test_attribute_exists_keeps_the_flat_shape_for_one_level() -> None:
+def test_attribute_exists_reads_the_value_so_a_stored_null_is_absent() -> None:
     builder = AqlQueryBuilder()
-    assert builder.attribute_exists("doc1", ("name",)) == 'HAS(doc1, "name")'
-    # A non-identifier name is bound, never spliced (bound value pinned in
-    # nested_paths.yml, case literal_dotted_name_unchanged).
-    assert builder.attribute_exists("doc1", ("address.city",)) == "HAS(doc1, @_p1_attr)"
-
-
-def test_attribute_exists_requires_every_enclosing_level_to_be_an_object() -> None:
-    assert AqlQueryBuilder().attribute_exists("doc1", ("a", "b", "c")) == (
-        'IS_OBJECT(doc1.a) && IS_OBJECT(doc1.a.b) && HAS(doc1.a.b, "c")'
-    )
+    assert builder.attribute_exists("doc1", ("name",)) == "doc1.name != null"
+    assert builder.attribute_exists("doc1", ("address.city",)) == "VALUE(doc1, @_p1_path) != null"
+    assert builder.attribute_exists("doc1", ("a", "b", "c")) == "VALUE(doc1, @_p2_path) != null"
+    assert builder._bind_vars == {"_p1_path": ["address.city"], "_p2_path": ["a", "b", "c"]}
 
 
 def test_attribute_exists_refuses_an_empty_path() -> None:

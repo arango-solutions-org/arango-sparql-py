@@ -929,8 +929,11 @@ an ignored location key is how a reader answers from the wrong field
 rule. A property that sets both forms, or a malformed path, is refused (`MappingError` at import, `SchemaResolutionError`
 for an OWL annotation) rather than falling back to the local name and
 answering empty. The existence check walks the same path the read uses
-(`IS_OBJECT(doc.address) && HAS(doc.address, "city")`,
-`AqlQueryBuilder.attribute_exists`), so the two cannot disagree. Known limits
+(`VALUE(doc, ["address", "city"]) != null`, `AqlQueryBuilder.attribute_exists`), so the two
+cannot disagree. A stored `null` is no triple, exactly like a missing attribute:
+a pattern that requires the property does not match the document. Scans over
+every attribute (`?s ?p ?o`, a negated property path, `DESCRIBE`) do not apply
+this test yet and still return a stored `null`. Known limits
 of the first version: a list where an object is expected counts as absent;
 and while any property is nested, or is a point in two fields, a variable predicate (`?s ?p ?o`) and a
 negated property path are refused, because their `ATTRIBUTES()` scan sees top-level
@@ -1442,7 +1445,7 @@ interpolated:
 FOR doc1 IN @@c1_Person
 FILTER (doc1.type == @_p1_type || @_p1_type IN doc1.type)
 FILTER doc1.org_id == @_p2_tenant
-FILTER HAS(doc1, "name")
+FILTER doc1.name != null
 RETURN { name: doc1.name }
 ```
 
@@ -1745,7 +1748,7 @@ route's `X-Schema-Warnings-Count` is the count of the translation's
 
 | Code | Trigger |
 | --- | --- |
-| `W_SCHEMA_UNMAPPED_IRI` | A predicate IRI is not declared in the ontology. Resolver falls back to the IRI's local name as the AQL attribute. An attribute name AQL cannot take bare (not an identifier, `_2`-shaped, or an AQL keyword; §6.6.1) is emitted **backtick-quoted** (`` doc.`phys:typeValue` ``), and `HAS()` receives it as a bind variable; a name containing a backtick or backslash cannot be quoted safely and raises `E_SPARQL_UNSUPPORTED` — never bare, invalid AQL (`translate/aql_text.py::attribute_ref`, mirroring `arango-cypher-py`'s escaped-name rule). In NL generation a fallback name containing `:` is rejected instead (§7.3.2). |
+| `W_SCHEMA_UNMAPPED_IRI` | A predicate IRI is not declared in the ontology. Resolver falls back to the IRI's local name as the AQL attribute. An attribute name AQL cannot take bare (not an identifier, `_2`-shaped, or an AQL keyword; §6.6.1) is emitted **backtick-quoted** (`` doc.`phys:typeValue` ``); a name containing a backtick or backslash cannot be quoted safely and raises `E_SPARQL_UNSUPPORTED` — never bare, invalid AQL (`translate/aql_text.py::attribute_ref`, mirroring `arango-cypher-py`'s escaped-name rule). In NL generation a fallback name containing `:` is rejected instead (§7.3.2). |
 | `W_SCHEMA_UNMAPPED_CLASS` | A class IRI the query names is not declared in the ontology. |
 | `W_SCHEMA_AMBIGUOUS_ATTRIBUTE` | Two declared properties share a stored attribute, so a variable predicate reports one IRI for both (the lexically smallest; §6.6). |
 | `W_SCHEMA_UNDECLARED_DOMAIN_CLASS`, `W_SCHEMA_UNDECLARED_RANGE_CLASS` | A property's `rdfs:domain` or `rdfs:range` names a class the ontology does not declare. |
@@ -4266,7 +4269,7 @@ fixed-length path arms bounded by the new
 `SchemaResolver.property_path_max_depth` knob (default 10).
 The zero-hop arm (for `:p*` / `:p?`) emits an identity
 triple over the bound subject's collection without a
-`FOR doc IN ... FILTER HAS(...)` guard; subsequent arms
+`FOR doc IN ... FILTER doc.<attr> != null` guard; subsequent arms
 chain via `_path_<n>` aliases that the union emitter filters
 out of the final RETURN projection. (Issue #183 later made a
 `*` / `+` path longer than the knob fail at run time with
