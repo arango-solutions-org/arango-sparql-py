@@ -105,7 +105,7 @@ def translate(
     tenant_id:
         Per-request tenant identifier sourced upstream from the session's
         ``X-Tenant-Id`` header (PRD §6.5.1). Each entity whose
-        :class:`~arango_sparql.translate.resolver.ResolvedClass` carries a
+        :class:`~arango_sparql.translate.resolved.ResolvedClass` carries a
         ``tenant_field`` gets gated with
         ``FILTER doc.<tenant_field> == @tenant``. ``None`` is fine for
         single-tenant deployments (no class declares ``phys:tenantField``);

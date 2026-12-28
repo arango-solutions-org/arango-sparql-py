@@ -24,7 +24,7 @@ from .optional_subquery import (
     group_scoped_variables,
 )
 from .optional_subquery import needs_subquery as needs_optional_subquery
-from .resolver import ResolvedProperty
+from .resolved import ResolvedProperty
 from .stored_geometry import read_property
 from .tenant_scope import guard_tenants
 from .unbound_join import fan_out_source

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 from ..errors import SchemaResolutionError, UnsupportedSparqlError
 from .aql_text import is_aql_identifier, type_predicate
 from .builder import AqlQueryBuilder
-from .resolver import ResolvedClass, ResolvedProperty
+from .resolved import ResolvedClass, ResolvedProperty
 
 if TYPE_CHECKING:
     from .visitor import AlgebraVisitor

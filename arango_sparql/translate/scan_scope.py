@@ -14,7 +14,7 @@ from rdflib import URIRef
 from ..errors import UnsupportedSparqlError
 from .aql_text import attribute_ref
 from .predicates import LoopEmitter, LoopPlan, PredicateCall, resolve_call
-from .resolver import ResolvedClass
+from .resolved import ResolvedClass
 from .tenant_scope import guard_tenants, refuse_tenant_scoped_triples
 
 if TYPE_CHECKING:

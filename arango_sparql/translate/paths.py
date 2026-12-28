@@ -205,7 +205,7 @@ def _emit_sequence_path(
     RPT subjects are rejected with a typed error: an RPT-mapped
     subject's intermediate variables need to *also* be RPT-bound
     so each step reads from the triples table, which requires
-    propagating :class:`~arango_sparql.translate.resolver.ResolvedClass`
+    propagating :class:`.resolved.ResolvedClass`
     through ``state.var_to_rpt_class``. The plumbing is straight-
     forward but adds enough surface area to deserve its own slice;
     until then, RPT + property-paths surfaces a clean

@@ -33,6 +33,7 @@ from ..errors import AqlEmitError, UnsupportedSparqlError
 from .aql_text import attribute_ref, subject_ref, triple_object_is_iri, triple_object_ref
 from .bind_values import term_to_python
 from .edges import walk_edge
+from .resolved import ResolvedProperty
 from .scan_scope import open_collection
 from .stored_geometry import scanned_value
 from .subjects import ensure_subject_alias
@@ -41,7 +42,6 @@ from .unbound_join import fan_out_source, record_var_expr, value_match_expr
 
 if TYPE_CHECKING:
     from .builder import AqlQueryBuilder
-    from .resolver import ResolvedProperty
     from .visitor import AlgebraVisitor
 
 # System-attribute names we strip out of an ATTRIBUTES() fan-out

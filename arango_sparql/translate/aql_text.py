@@ -11,12 +11,9 @@ index-friendly forms of comparing it.
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING
 
 from ..errors import AqlEmitError, UnsupportedSparqlError
-
-if TYPE_CHECKING:
-    from .resolver import ResolvedClass
+from .resolved import ResolvedClass
 
 # What ArangoDB's lexer accepts as an unquoted name after a dot: a leading
 # underscore must be followed by a letter (``_key``, ``__x``), so ``_2``, ``_``

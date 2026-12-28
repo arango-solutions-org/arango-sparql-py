@@ -237,7 +237,7 @@ def test_fixture_builds_resolver(name: str) -> None:
 @pytest.mark.parametrize("name", FIXTURE_NAMES)
 def test_fixture_resolves_every_conceptual_entity(name: str) -> None:
     """For every entity name in the conceptual half of the fixture,
-    the resolver must return a :class:`ResolvedClass` without raising
+    the resolver must return a :class:`~arango_sparql.translate.resolved.ResolvedClass` without raising
     ``SchemaResolutionError``.
 
     This is the §13.3 contract #2: "no MAPPING_NOT_FOUND for any
@@ -277,7 +277,7 @@ def test_fixture_resolves_every_conceptual_entity(name: str) -> None:
 @pytest.mark.parametrize("name", FIXTURE_NAMES)
 def test_fixture_resolves_every_conceptual_relationship(name: str) -> None:
     """For every relationship type the conceptual half declares, the
-    resolver must return a :class:`ResolvedProperty` flagged
+    resolver must return a :class:`~arango_sparql.translate.resolved.ResolvedProperty` flagged
     ``is_object_property=True`` without raising.
     """
 

@@ -65,7 +65,7 @@ from .builder import (
     AqlQueryBuilder,
 )
 from .class_ranges import class_tests, range_classes, usable_range
-from .resolver import ResolvedClass, ResolvedProperty
+from .resolved import ResolvedClass, ResolvedProperty
 from .scan_scope import graph_scope_test
 from .stored_geometry import stored_exists, stored_value
 from .tenant_scope import enforce_classes_tenant_scope

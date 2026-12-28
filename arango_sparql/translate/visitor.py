@@ -137,7 +137,7 @@ class AlgebraVisitor:
     tenant_id: str | None = None
     """Per-request tenant identifier sourced from the session's
     ``X-Tenant-Id`` header (or ``ARANGO_SPARQL_DEFAULT_TENANT`` env
-    fallback). Visited entities whose :class:`ResolvedClass` carries
+    fallback). Visited entities whose :class:`.resolved.ResolvedClass` carries
     a ``tenant_field`` get gated with
     ``FILTER doc.<tenant_field> == @tenant``. ``None`` means the
     caller has no tenant context — entities that *require* a tenant

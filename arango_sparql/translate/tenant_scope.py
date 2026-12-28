@@ -40,9 +40,9 @@ from typing import TYPE_CHECKING, Any
 from ..errors import CrossTenantJoinError, UnsupportedSparqlError
 from .aql_text import attribute_ref, is_aql_identifier, type_predicate
 from .builder import AqlQueryBuilder
+from .resolved import ResolvedClass
 
 if TYPE_CHECKING:
-    from .resolver import ResolvedClass
     from .visitor import AlgebraVisitor
 
 

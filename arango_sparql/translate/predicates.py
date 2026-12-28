@@ -47,10 +47,10 @@ from rdflib import RDF, BNode, Literal, URIRef, Variable
 
 from ..errors import SparqlError, UnsupportedSparqlError
 from .aql_text import attribute_path_ref
+from .resolved import ResolvedClass, ResolvedProperty
 
 if TYPE_CHECKING:
     from .builder import AqlQueryBuilder
-    from .resolver import ResolvedClass, ResolvedProperty
 
 #: The error code every refusal from this seam carries.
 PREDICATE_ERROR = "E_PREDICATE"

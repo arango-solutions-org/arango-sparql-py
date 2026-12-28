@@ -78,7 +78,7 @@ from .aql_text import (
 )
 from .bind_values import term_to_python
 from .class_ranges import class_tests, concrete_classes
-from .resolver import ResolvedClass
+from .resolved import ResolvedClass
 from .rpt_triples import refuse_generated_iri_on_triples
 from .scan_scope import graph_scope_test, refuse_graph_var_without_documents
 from .stored_geometry import stored_exists, stored_value

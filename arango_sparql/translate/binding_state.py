@@ -17,7 +17,7 @@ from rdflib import Variable
 from .copies import CopyRow
 from .geo_functions import GeoScope
 from .predicates import PredicateCall
-from .resolver import ResolvedClass
+from .resolved import ResolvedClass
 from .term_boxes import TermPlan
 
 
@@ -205,7 +205,7 @@ class BindingState:
     for an OPTIONAL or VALUES value, often null, the split cost more than
     the FILTER, so they keep it."""
     var_to_rpt_class: dict[str, ResolvedClass] = field(default_factory=dict)
-    """SPARQL subject variable → :class:`ResolvedClass` for the RPT
+    """SPARQL subject variable → :class:`.resolved.ResolvedClass` for the RPT
     triples table that backs this subject's class.
 
     Populated by :meth:`AlgebraVisitor._emit_triple` when a type

@@ -51,7 +51,7 @@ from rdflib import URIRef, Variable
 from ..errors import UnsupportedSparqlError
 from .aql_text import attribute_ref, indent_aql, triple_object_ref
 from .mixed_store import route_subject
-from .resolver import ResolvedClass
+from .resolved import ResolvedClass
 from .rpt_triples import refuse_generated_iri_on_triples
 from .scan_scope import graph_scope_test
 from .tenant_scope import refuse_tenant_scoped_triples

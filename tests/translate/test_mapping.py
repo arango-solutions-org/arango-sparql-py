@@ -478,7 +478,7 @@ def test_resolver_from_bundle_collection_style() -> None:
 def test_resolver_property_generic_with_type_carries_discriminator() -> None:
     """An object property with ``phys:typeField`` / ``phys:typeValue`` —
     the LPG-typed-edge style (PRD §6.1) — must surface those fields
-    on the :class:`ResolvedProperty` so the visitor can emit the
+    on the :class:`~arango_sparql.translate.resolved.ResolvedProperty` so the visitor can emit the
     ``FILTER e.<typeField> == @<typeValue>`` discriminator alongside
     the OUTBOUND traversal.
     """

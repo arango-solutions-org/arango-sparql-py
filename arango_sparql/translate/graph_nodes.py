@@ -66,13 +66,13 @@ from rdflib import OWL, RDF, URIRef, Variable
 from ..errors import UnsupportedSparqlError
 from .aql_text import attribute_ref, indent_aql, subject_ref, triple_object_ref
 from .class_ranges import class_tests
+from .resolved import ResolvedClass, ResolvedProperty
 from .scan_scope import graph_scope_test
 from .tenant_scope import enforce_classes_tenant_scope, refuse_tenant_scoped_triples, tenant_test
 from .union_paths import _spawn_child
 from .variable_predicates import attribute_triple_loop, document_triple_arms, refuse_nested_attribute_scan
 
 if TYPE_CHECKING:
-    from .resolver import ResolvedClass, ResolvedProperty
     from .visitor import AlgebraVisitor
 
 #: How refusals name the pattern that needs the nodes.

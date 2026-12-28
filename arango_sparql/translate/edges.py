@@ -26,7 +26,7 @@ from .builder import (
     AqlQueryBuilder,
 )
 from .class_ranges import class_tests, concrete_classes, range_classes, usable_range
-from .resolver import ResolvedProperty
+from .resolved import ResolvedProperty
 from .scan_scope import apply_graph_scope, graph_scope_test, open_collection
 from .stored_geometry import stored_exists
 from .subjects import (

@@ -17,7 +17,7 @@ from ..errors import SchemaResolutionError, UnsupportedSparqlError
 from .aql_text import subject_matches, subject_matches_value, subject_ref
 from .class_ranges import class_tests, concrete_classes
 from .copies import CopyRow, copies_interchangeable
-from .resolver import ResolvedClass
+from .resolved import ResolvedClass
 from .scan_scope import apply_graph_scope, open_collection
 from .tenant_scope import (
     enforce_classes_tenant_scope,
