@@ -52,15 +52,13 @@ from typing import Any
 from fastapi import HTTPException
 from rdflib import OWL, RDF, BNode, Graph, Literal, URIRef
 
+from ..translate.bundle_graph import _PHYS_NAMESPACES, _SYNTHETIC_PHYS_NS, triples_tables
 from ..translate.mapping import MappingBundle
 from ..translate.resolver import (
-    _PHYS_NAMESPACES,
-    _SYNTHETIC_PHYS_NS,
     SchemaResolver,
     analyze_geo_indexes,
     analyze_uri_indexes,
     local_name,
-    triples_tables,
 )
 from ..translate.tenant_inference import apply_inferred_tenants
 from . import control_plane

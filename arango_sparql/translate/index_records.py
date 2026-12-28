@@ -84,7 +84,7 @@ def analyze_uri_indexes(bundle: MappingBundle | None) -> UriIndexes | None:
     It is indexed when an entity on it lists an index of an equality type
     whose first field is ``_uri``. The analyzer writes ``indexes`` only for a
     collection that has a non-primary index, so an entity without the key
-    has none. Malformed entries are skipped, as :func:`_project_shard_families`
+    has none. Malformed entries are skipped, as :func:`.bundle_graph.project_shard_families`
     skips them.
     """
     if bundle is None or not _records_indexes(bundle):

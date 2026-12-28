@@ -13,8 +13,8 @@ from rdflib import RDF, Literal, URIRef, Variable
 from ..errors import AqlEmitError, SchemaResolutionError, UnsupportedSparqlError
 from .aql_text import attribute_ref, subject_ref, triple_object_is_iri, triple_object_ref
 from .bind_values import term_to_python
+from .bundle_graph import is_synthetic_iri
 from .resolved import ResolvedClass
-from .resolver import is_synthetic_iri
 from .scan_scope import open_collection
 from .unbound_join import column_equals, join_maybe_unbound
 

@@ -15,7 +15,7 @@ information-preserving:
   carries an inline ``owl_turtle`` it is returned verbatim (the
   analyzer's serialisation is the canonical form), otherwise the
   bundle's ``physical_mapping`` is round-tripped through
-  :func:`_synthesize_graph_from_bundle` and serialised by ``rdflib``.
+  :func:`.bundle_graph.synthesize_graph_from_bundle` and serialised by ``rdflib``.
 
 Both halves understand the OWL-bomb defences mandated by PRD §8.6
 T7 — the route layer is the canonical enforcement site for the byte
@@ -50,6 +50,7 @@ from rdflib import OWL, RDF, RDFS, Graph, Literal, URIRef
 from rdflib.collection import Collection
 
 from ..errors import SparqlError
+from .bundle_graph import _PHYS_NAMESPACES, _SYNTHETIC_PHYS_NS, synthesize_graph_from_bundle
 from .mapping import (
     MappingBundle,
     MappingError,
@@ -58,9 +59,6 @@ from .mapping import (
     is_valid_field_name,
 )
 from .resolver import (
-    _PHYS_NAMESPACES,
-    _SYNTHETIC_PHYS_NS,
-    _synthesize_graph_from_bundle,
     local_name,
 )
 
@@ -668,7 +666,7 @@ def mapping_to_turtle(
       that format (still avoiding the synthesizer).
 
     * Otherwise we synthesise a graph via
-      :func:`_synthesize_graph_from_bundle` (the same helper the
+      :func:`.bundle_graph.synthesize_graph_from_bundle` (the same helper the
       resolver uses) and serialise it in the requested format.
       ``rdflib`` picks sensible default prefix bindings; we
       additionally bind ``phys:`` for the synthesizer's annotation
@@ -692,7 +690,7 @@ def mapping_to_turtle(
         graph = parse_owl_graph(bundle.owl_turtle, "turtle")
         return graph.serialize(format=resolved_format)
 
-    graph = _synthesize_graph_from_bundle(bundle)
+    graph = synthesize_graph_from_bundle(bundle)
     if rebind_prefixes:
         graph.bind("phys", _SYNTHETIC_PHYS_NS, replace=True)
         graph.bind("owl", OWL, replace=True)

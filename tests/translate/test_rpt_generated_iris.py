@@ -23,8 +23,9 @@ import pytest
 from arango_sparql.api import translate
 from arango_sparql.errors import SchemaResolutionError, UnsupportedSparqlError
 from arango_sparql.service.mapping import _resolver_from_request
+from arango_sparql.translate.bundle_graph import triples_tables
 from arango_sparql.translate.mapping import MappingBundle, MappingSource
-from arango_sparql.translate.resolver import SchemaResolver, triples_tables
+from arango_sparql.translate.resolver import SchemaResolver
 from tests.helpers.aql_interp import run_aql_subset
 
 _C = "urn:arango-sparql:concept#"

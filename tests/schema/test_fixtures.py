@@ -44,6 +44,7 @@ import pytest
 
 from arango_sparql.api import translate
 from arango_sparql.errors import SchemaResolutionError, UnsupportedSparqlError
+from arango_sparql.translate.bundle_graph import _SYNTHETIC_PHYS_NS
 from arango_sparql.translate.mapping import (
     MappingBundle,
     mapping_from_wire_dict,
@@ -90,7 +91,7 @@ def _load_fixture(name: str) -> dict[str, object]:
 
 
 def _synthetic_iri(label: str) -> str:
-    """Return the URI that :func:`_synthesize_graph_from_bundle`
+    """Return the URI that :func:`~arango_sparql.translate.bundle_graph.synthesize_graph_from_bundle`
     assigns to *label* (must stay in sync with the resolver)."""
 
     return f"urn:arango-sparql:concept#{quote(label, safe='')}"
@@ -436,8 +437,6 @@ def test_multitenant_fixture_resolver_carries_tenant_annotations() -> None:
     """
 
     from rdflib import Literal, URIRef
-
-    from arango_sparql.translate.resolver import _SYNTHETIC_PHYS_NS
 
     bundle = mapping_from_wire_dict(_load_fixture("multitenant"))
     resolver = SchemaResolver.from_mapping_bundle(bundle)
