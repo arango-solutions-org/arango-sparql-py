@@ -39,7 +39,7 @@ matching.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -209,10 +209,13 @@ class TextIndex:
             raise ValueError("a text index needs a view, an analyzer and at least one field")
 
 
-def text_match_handler(indexes: Mapping[str, TextIndex]) -> PredicateHandler:
+def text_match_handler(indexes: Mapping[str, TextIndex | Sequence[TextIndex]]) -> PredicateHandler:
     """A handler for ``(?entity [?score]) <p> (:property "terms" [limit])``.
 
-    ``indexes`` is by collection. An entity matches when every term of
+    ``indexes`` is by collection, with several where its fields are in different
+    views or use different analyzers: the first that has the searched field is
+    used (:func:`~arango_sparql.schema.search_catalog.text_indexes` makes them
+    from a mapping). An entity matches when every term of
     ``"terms"``, tokenized by the view's analyzer, occurs in the searched
     property's field; terms the analyzer keeps no token of match nothing.
     The entity's loop iterates the view, restricted to the
@@ -237,16 +240,19 @@ def text_match_handler(indexes: Mapping[str, TextIndex]) -> PredicateHandler:
             limit = value
         if len(call.subjects) > 2:
             raise call.refuse("binds at most a score: (?entity ?score)")
-        index = indexes.get(call.collection)
-        if index is None:
+        found = indexes.get(call.collection) or ()
+        candidates = (found,) if isinstance(found, TextIndex) else tuple(found)
+        if not candidates:
             raise call.refuse(f"collection {call.collection!r} has no text index")
         if call.searched is None:
             raise call.refuse(f"{prop_iri.n3()} is not a mapped datatype property of {call.class_iri}")
         if call.searched.is_field_pair:
             raise call.refuse(f"{prop_iri.n3()} is a point stored in two fields, not text")
         path = call.searched.field_path
-        if ".".join(path) not in index.fields:
-            raise call.refuse(f"view {index.view!r} does not index {call.collection}.{'.'.join(path)}")
+        index = next((i for i in candidates if ".".join(path) in i.fields), None)
+        if index is None:
+            views = " or ".join(dict.fromkeys(repr(i.view) for i in candidates))
+            raise call.refuse(f"view {views} does not index {call.collection}.{'.'.join(path)}")
         query = emit.bind(str(terms), hint="text")
         analyzer = emit.bind(index.analyzer, hint="analyzer")
         collection = emit.bind(call.collection, hint="collection")

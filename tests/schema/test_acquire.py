@@ -35,6 +35,7 @@ from typing import Any
 import pytest
 
 import arango_sparql.schema.acquire as acquire_mod
+from arango_sparql.schema import search_catalog
 from arango_sparql.schema.acquire import (
     ANALYZER_INSTALL_HINT,
     W_ANALYZER_NOT_INSTALLED,
@@ -96,13 +97,36 @@ class MockDb:
         collections: list[dict[str, Any]],
         samples: dict[str, list[dict[str, Any]]] | None = None,
         name: str = "test_db",
+        views: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         self._collections = collections
+        self._views = views or {}
         self.aql = _MockAql(samples or {})
         self.name = name
 
     def collections(self) -> list[dict[str, Any]]:
         return list(self._collections)
+
+    def views(self) -> list[dict[str, Any]]:
+        return [{"id": "1", "name": n, "type": v["type"]} for n, v in self._views.items()]
+
+    def view(self, name: str) -> dict[str, Any]:
+        return self._views[name]
+
+    def analyzers(self) -> list[dict[str, Any]]:
+        return [dict(_TEXT_EN)]
+
+
+_TEXT_EN = {
+    "name": "text_en",
+    "type": "text",
+    "properties": {"locale": "en", "case": "lower", "stemming": True},
+    "features": ["frequency", "position", "norm"],
+}
+
+
+def _body_view(collection: str) -> dict[str, Any]:
+    return {"type": "arangosearch", "links": {collection: {"fields": {"body": {"analyzers": ["text_en"]}}}}}
 
 
 def _doc(name: str) -> dict[str, Any]:
@@ -999,6 +1023,25 @@ def test_db_counts_fingerprint_returns_value_when_analyzer_available(
     assert db_counts_fingerprint(_empty_db()) == "counts-fp-67890"
 
 
+def test_the_views_of_a_database_are_part_of_its_fingerprints(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The analyzer's fingerprints leave views out, and a mapping records what
+    they index: a new view must not leave a cached mapping standing."""
+    import schema_analyzer
+
+    for kind in ("shape", "counts"):
+        monkeypatch.setattr(
+            schema_analyzer, f"fingerprint_physical_{kind}", lambda _db, exclude_collections=None: "same"
+        )
+    for fingerprint in (db_shape_fingerprint, db_counts_fingerprint):
+        seen = [
+            fingerprint(MockDb(collections=[], views=views))
+            for views in ({}, {"v": _body_view("a")}, {"v": _body_view("b")}, {"w": _body_view("a")})
+        ]
+        assert seen[0] == "same"  # without views, the analyzer's own
+        assert len(set(seen)) == len(seen)
+        assert fingerprint(MockDb(collections=[], views={"v": _body_view("a")})) == seen[1]
+
+
 def test_db_shape_fingerprint_returns_none_when_analyzer_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1281,15 +1324,16 @@ def test_refresh_statistics_without_the_analyzer_is_a_no_op(monkeypatch: pytest.
 
 
 # ---------------------------------------------------------------------------
-# The geoJson flag of a geo index, which the analyzer leaves out
+# What a search needs of an index, which the analyzer leaves out
 # ---------------------------------------------------------------------------
 
 
-class _IndexedDb:
-    """What ``_record_geo_index_flags`` asks of python-arango's database:
-    ``collection(name).indexes()``, whose records spell the flag ``geo_json``."""
+class _IndexedDb(MockDb):
+    """Adds ``collection(name).indexes()``, whose records spell the flag
+    ``geo_json``."""
 
-    def __init__(self, indexes: dict[str, list[dict[str, Any]]]) -> None:
+    def __init__(self, indexes: dict[str, list[dict[str, Any]]], **kwargs: Any) -> None:
+        super().__init__(collections=[], **kwargs)
         self._indexes = indexes
         self.asked: list[str] = []
 
@@ -1333,3 +1377,22 @@ def test_analysis_records_the_geojson_flag_of_each_geo_index(
     assert "yards" in caplog.text
     # A collection with no geo index costs no request.
     assert db.asked == ["sites", "yards"]
+
+
+def test_analysis_records_what_a_text_and_a_vector_search_need(monkeypatch: pytest.MonkeyPatch) -> None:
+    ticket = {
+        "style": "COLLECTION",
+        "collectionName": "tickets",
+        "properties": {"body": {"field": "body"}, "e": {"field": "e"}, "status": {"field": "status"}},
+        "indexes": [{"type": "vector", "fields": ["e"], "name": "x"}],
+    }
+    analyzer_cls, export_fn = _make_analyzer_mock(
+        physical={"entities": {"Ticket": ticket}, "relationships": {}}
+    )
+    _install_analyzer_mock(monkeypatch, analyzer_cls=analyzer_cls, export_fn=export_fn, owl_fn=lambda _: "")
+    params = {"dimension": 8, "metric": "cosine", "nLists": 1, "defaultNProbe": 1}
+    db = _IndexedDb({"tickets": [{"name": "x", "params": params}]}, views={"v": _body_view("tickets")})
+    catalog = search_catalog(acquire_mod._acquire_via_analyzer(db, include_owl=False))
+    assert catalog.names("text") == ("Ticket.body",)
+    [vector] = catalog.of("vector")
+    assert (vector.prop, vector.index, vector.metric, vector.dimensions) == ("e", "x", "cosine", 8)

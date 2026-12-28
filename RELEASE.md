@@ -33,17 +33,18 @@ dependency, `arangodb-schema-analyzer[...]` — whose band is declared only in
 
 ```toml
 # core dependency (only an extra's through 0.16.0)
-"arango-query-core>=0.3.2,<0.4.0"
+"arango-query-core>=0.3.3,<0.4.0"
 # [dense] extra
-"arango-query-core[dense]>=0.3.2,<0.4.0"
+"arango-query-core[dense]>=0.3.3,<0.4.0"
 ```
 
 It is a core dependency because the translator imports it when it loads, so a
 plain install needs it to translate anything
 (`tests/test_packaging_smoke.py::test_a_plain_install_can_translate`).
 
-The floor is 0.3.2, the first release with the WKT rules the `geof:` functions
-use (`geometry_from_wkt`, PRD §6.9.3). It must never drop below 0.2.3, the first
+The floor is 0.3.3, the first release with the search catalog that the schema
+analysis records (`search_catalog`, PRD §6.9.5); the WKT rules of the `geof:`
+functions came in 0.3.2. It must never drop below 0.2.3, the first
 with `PostconditionViolation.soft` (PRD §7.3.1): on 0.2.0–0.2.2 a soft
 postcondition silently fails closed.
 `tests/nl2sparql/test_postconditions.py::test_the_declared_query_core_floor_ships_soft_postconditions`
@@ -124,7 +125,7 @@ the same tag is a clean no-op on arango-solutions-org.
 ## Notes
 
 - `arango-sparql-py` now depends on the **published** `arango-query-core`
-  (`>=0.3.2,<0.4.0`), so a future engine release within that band is picked up by
+  (`>=0.3.3,<0.4.0`), so a future engine release within that band is picked up by
   a normal `uv lock` / reinstall — no more git-pin bumps for minor engine work.
 - `arango-cypher-py` depends on the same published package with the same ceiling
   (`>=0.3.0,<0.4.0`). Raise the ceilings together. Its floor rises to 0.3.2 when it

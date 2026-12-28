@@ -1158,7 +1158,8 @@ restarts) and `created_at`. Field names match `arango-cypher-py`'s document.
 
 * **`producer`** (deviation from cypher, which relies on a hand-bumped format
   version): a digest of the code that builds bundles (`schema/acquire.py`,
-  `schema/detect.py`, `translate/mapping.py`) plus the analyzer version. A
+  `schema/detect.py`, `translate/mapping.py`,
+  `arango_query_core.search_catalog`) plus the analyzer version. A
   stored bundle with a different producer is still served but replaced in the
   background, so a release's schema fixes take effect without waiting for the
   database to change. The cost: an edit to those files — even a comment —
@@ -1189,6 +1190,12 @@ Refresh policy uses the analyzer's two cheap fingerprints:
   doc/edge kind + index digests. **Fires when topology changes.**
 - `fingerprint_physical_counts(db)` — shape fingerprint + per-collection
   `count()`. **Fires when row volume drifts** (used by `/schema/status`).
+
+Neither covers views, whose fields and analyzers a mapping records (§6.9.5). In
+a database that has a view, both are combined with `search_fingerprint(db)`: the
+views' links, the inverted indexes behind `search-alias` views, and the
+database's own analyzers. An index replaced by one that differs only in
+`geoJson` or in its vector `params` is not noticed (arango-schema-analyzer #45).
 
 Both are taken just before each analysis and stored with the bundle (L1 entry
 and L2 document). When the TTL runs out, the background warm **checks
@@ -1995,7 +2002,6 @@ keys on a CSI property mapping are those proposed in arango-schema-analyzer
 | --- | --- | --- |
 | `geometry` | `encoding` (`geojson`, `latLonPair` with its two `fields`, `lonLatArray`, or `wkt`), `model` (`geography` or `planar`), `srid` | ✅ |
 | `embedding` | `dimensions`, `metric`, `index`, `space` (which model) | WP-EXT-VEC |
-| Text views: view, analyzer, indexed fields | Not in #45, so configured by the caller (`TextIndex`) | ✅ library; WP-EXT-CATALOG for the service |
 
 - The reader accepts a key **before** any producer writes it: a CSI property
   mapping is strict (§6.2), so a producer that went first would have every
@@ -2029,8 +2035,46 @@ keys on a CSI property mapping are those proposed in arango-schema-analyzer
   as GeoJSON, so that a mapping written before this section works. An array
   there has no value: nothing says which coordinate comes first, and ArangoDB
   would take it as longitude, latitude.
-- One catalog (WP-EXT-CATALOG) tells the translator, the editor and the NL
-  prompt what is searchable, so that they cannot disagree.
+
+**What an index serves** is recorded on the class, when the service analyses a
+database, or by hand:
+
+| Key on an entity | Content | Status |
+| --- | --- | --- |
+| `textIndexes` | A list of `view`, `analyzer` and `fields` (nested ones dotted). Read from `arangosearch` and `search-alias` views | ✅ |
+| `indexes`, type `geo` | ArangoDB's `geoJson` flag beside `fields` and `name` | ✅ |
+| `indexes`, type `vector` | ArangoDB's `params`: `metric` and `dimension` | ✅ |
+
+A view is not listed among `indexes`: consumers take index hints from there.
+
+A field is recorded for text search only where `fn:matchesText` would answer
+rightly (§6.9.4), as a required test against a server:
+
+- its analyzer splits text into words. `identity` compares whole values, and
+  n-grams (`edgeNgram` too) match other words: "delivery" finds "deliverance";
+- the analyzer stores frequencies; without them every score is 0;
+- the property has one value, as far as the mapping says. ArangoDB finds words
+  spread over the elements of an array, though no one value has them all.
+
+**One catalog** (`schema/search_catalog.py`, ✅) lists the searchable
+properties of each class from these keys, and nothing else, so that the
+translator, the editor and the NL prompt cannot disagree.
+
+- A geometry is listed when its declaration can be answered, with or without an
+  index. Undeclared, it is listed only where a geo index made with
+  `geoJson: true` serves it.
+- Text and vector need an index. When several serve one property, the first
+  recorded is used: views in order of name, for an analysed database.
+- A property is listed for a class only when the mapping gives that class the
+  property, also where several classes share the indexed collection. A mapping
+  that lists no properties, as the heuristic one (§6.3.1), has an empty catalog.
+- Its rules and its reading of the database are in
+  `arango_query_core.search_catalog`, which `arango-cypher-py` is to use too.
+- View, index and analyzer names go to the translator only. The editor and the
+  prompt get `Class.property` (§17.4).
+- The users of the catalog follow: the service registers the text handler from
+  it (WP-EXT-SERVICE), then the editor (WP-ED-VOCAB) and the prompt
+  (WP-EXT-NL-PROMPT).
 
 #### 6.9.6 Refusals
 
@@ -3740,9 +3784,9 @@ Not a dependency in either direction. Both depend on the shared
   workbench so a developer fluent in one is immediately productive
   in the other.
 - **Shared core** (`arango-query-core`, on PyPI, a core dependency here): the NL
-  engine, its postconditions and few-shot retrieval, the conceptual mapping model
-  and the WKT rules of §6.9.3 live there. The translator imports those rules when
-  it loads. Translating MUST need no extra; `[nl]` adds only what the NL engine
+  engine, its postconditions and few-shot retrieval, the conceptual mapping model,
+  the WKT rules of §6.9.3 and the search catalog of §6.9.5 live there. The
+  translator imports the WKT rules when it loads. Translating MUST need no extra; `[nl]` adds only what the NL engine
   needs. The resolver, the schema cache, the fingerprint policy and the analyzer
   integration are still separate in each project; moving them is a v1.x
   carve-out, not a v1.0 deliverable.

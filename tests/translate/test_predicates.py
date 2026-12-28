@@ -190,6 +190,36 @@ def test_the_score_orders_like_any_variable() -> None:
     assert "SORT BM25(doc1) DESC\nRETURN" in result.aql
 
 
+def test_a_collection_may_have_a_text_index_for_each_analyzer_and_view() -> None:
+    handler = text_match_handler(
+        {
+            "chunks": [
+                TextIndex("bodies", "text_en", ("text",)),
+                TextIndex("titles", "text_de", ("title", "text")),
+            ]
+        }
+    )
+    resolver = SchemaResolver.from_turtle(_TTL, predicates={MATCHES: handler})
+
+    def bind_vars(prop: str) -> list:
+        query = f'SELECT ?c WHERE {{ ?c a :Chunk ; f:matchesText (:{prop} "x") }}'
+        return list(translate(_PREFIX + query, resolver=resolver).bind_vars.values())
+
+    # The first that has the field, with that one's own analyzer.
+    assert {"bodies", "text_en"} <= set(bind_vars("text"))
+    assert {"titles", "text_de"} <= set(bind_vars("title"))
+    with pytest.raises(
+        UnsupportedSparqlError, match="view 'bodies' or 'titles' does not index chunks.embedd"
+    ):
+        bind_vars("embedding")
+
+
+def test_an_empty_list_of_text_indexes_is_no_index() -> None:
+    resolver = SchemaResolver.from_turtle(_TTL, predicates={MATCHES: text_match_handler({"chunks": ()})})
+    with pytest.raises(UnsupportedSparqlError, match="collection 'chunks' has no text index"):
+        translate(_PREFIX + 'SELECT ?c WHERE { ?c a :Chunk ; f:matchesText (:text "x") }', resolver=resolver)
+
+
 def test_an_unregistered_iri_stays_an_ordinary_predicate() -> None:
     resolver = SchemaResolver.from_turtle(_TTL)
     result = translate(_PREFIX + 'SELECT ?c WHERE { ?c a :Chunk ; f:matchesText "x" }', resolver=resolver)

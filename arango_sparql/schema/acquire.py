@@ -64,11 +64,14 @@ straightforward.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import logging
 import os
 import re
 from datetime import UTC, datetime
 from typing import Any, Literal
+
+from arango_query_core import record_search_indexes, search_fingerprint
 
 from arango_sparql.query_mining.store import example_collections
 from arango_sparql.schema.cache import SCHEMA_CACHE_COLLECTIONS
@@ -614,40 +617,11 @@ def _acquire_via_analyzer(db: Any, *, include_owl: bool) -> MappingBundle:
         },
     }
     bundle = mapping_from_wire_dict(wire_dict)
-    _record_geo_index_flags(db, bundle)
+    # The analyzer reads no views, and leaves out of its index entries what tells
+    # whether a geo or vector index serves a query (F25 in
+    # docs/architecture/search_extensions_plan.md).
+    record_search_indexes(db, bundle.physical_mapping)
     return bundle
-
-
-# upstream: arango-solutions-org/arango-schema-analyzer#45 — remove when its index entries carry geoJson
-def _record_geo_index_flags(db: Any, bundle: MappingBundle) -> None:
-    """Add ``geoJson`` to the geo index entries of *bundle*, a fresh analysis.
-
-    The analyzer reads the flag and leaves it out of the mapping, and an index
-    made without it answers a GeoJSON query with no rows
-    (:meth:`~arango_sparql.translate.index_records.GeoIndexes.misreads`). Only
-    collections with a geo index are asked, once each. An index that cannot be
-    read is left as the analyzer wrote it, and logged.
-    """
-    by_collection: dict[str, list[dict[str, Any]]] = {}
-    for entity in bundle.entities().values():
-        for index in entity.get("indexes") or []:
-            if isinstance(index, dict) and index.get("type") == "geo" and "geoJson" not in index:
-                by_collection.setdefault(str(entity.get("collectionName")), []).append(index)
-    for collection, entries in by_collection.items():
-        try:
-            flags = {i.get("name"): i.get("geo_json") for i in db.collection(collection).indexes()}
-        except Exception:  # noqa: BLE001 — the mapping is still valid without the flag
-            logger.warning(
-                "could not read the geo indexes of collection %r; a query on it cannot tell whether "
-                "they were made with geoJson: true",
-                collection,
-                exc_info=True,
-            )
-            continue
-        for entry in entries:
-            flag = flags.get(entry.get("name"))
-            if isinstance(flag, bool):
-                entry["geoJson"] = flag
 
 
 def _coerce_metadata_to_dict(metadata: Any) -> dict[str, Any]:
@@ -1181,6 +1155,9 @@ def _live_fingerprint(db: Any, *, kind: Literal["shape", "counts"]) -> str | Non
     :func:`db_counts_fingerprint`. Returns ``None`` on missing
     analyzer or unexpected error so the cache layer never has to
     deal with exceptions from this code path.
+
+    The analyzer's fingerprint does not cover views, and a mapping records
+    what they index, so a database that has any adds theirs.
     """
 
     try:
@@ -1192,22 +1169,16 @@ def _live_fingerprint(db: Any, *, kind: Literal["shape", "counts"]) -> str | Non
         return None
 
     try:
-        return fn(db, exclude_collections=set(service_collections()))
-    except TypeError:
-        # Older analyzer releases (< 0.5) did not accept
-        # exclude_collections. Re-try without it; the cache row will
-        # then count toward the fingerprint, but the cache is still
-        # functionally correct (it just refreshes one extra time
-        # after each write).
         try:
-            return fn(db)
-        except Exception:
-            logger.warning(
-                "Live DB fingerprint (%s) failed; cache will fall back to bundle-side fingerprints.",
-                kind,
-                exc_info=True,
-            )
-            return None
+            fingerprint = fn(db, exclude_collections=set(service_collections()))
+        except TypeError:
+            # Older analyzer releases (< 0.5) did not accept
+            # exclude_collections. Re-try without it; the cache row will
+            # then count toward the fingerprint, but the cache is still
+            # functionally correct (it just refreshes one extra time
+            # after each write).
+            fingerprint = fn(db)
+        views = search_fingerprint(db)
     except Exception:
         logger.warning(
             "Live DB fingerprint (%s) failed; cache will fall back to bundle-side fingerprints.",
@@ -1215,6 +1186,7 @@ def _live_fingerprint(db: Any, *, kind: Literal["shape", "counts"]) -> str | Non
             exc_info=True,
         )
         return None
+    return hashlib.sha256(f"{fingerprint}|{views}".encode()).hexdigest() if views else fingerprint
 
 
 __all__ = [
