@@ -74,6 +74,7 @@ from .builder import indent_aql, subject_ref
 from .class_ranges import usable_range
 from .graph_nodes import WHAT, emit_graph_nodes, graph_var_in_scope, node_list
 from .stored_geometry import scanned_value
+from .subjects import ensure_subject_alias, record_vertex_home
 from .tenant_scope import tenant_test
 from .unbound_join import record_var_expr
 
@@ -573,7 +574,7 @@ def _emit_edge_closure_arm(visitor: AlgebraVisitor, start: Any, prop: Any, end: 
     start. What each hop enforces is kept:
 
     * The start is read as the first hop's subject is
-      (:meth:`AlgebraVisitor._ensure_subject_alias` with the property):
+      (:func:`.subjects.ensure_subject_alias` with the property):
       its domain collection and class, its tenant filter, the named-graph
       scope, a constant IRI or a value bound earlier. Later hops start from
       a reached vertex, which the arms do not re-read, so neither does this.
@@ -614,7 +615,7 @@ def _emit_edge_closure_arm(visitor: AlgebraVisitor, start: Any, prop: Any, end: 
     depth = builder.bind(EDGE_CLOSURE_MAX_DEPTH, hint="depth")
     refusal = builder.bind(_edge_count_message(path, prop.edge_collection), hint="path_depth")
     builder.filter_raw(f"LENGTH({edges}) <= {depth} || FAIL({refusal})")
-    source = visitor._ensure_subject_alias(start, prop)
+    source = ensure_subject_alias(visitor, start, prop)
     direction = "ANY" if prop.symmetric else "OUTBOUND"
 
     # Every vertex reachable in one or more steps, except (see ``back``) the
@@ -663,7 +664,7 @@ def _emit_edge_closure_arm(visitor: AlgebraVisitor, start: Any, prop: Any, end: 
     reached = builder.fresh_alias(prefix="v")
     builder.for_inline(reached, f"APPEND({reach}, {back})")
     visitor.state.doc_to_collection[reached] = prop.edge_collection
-    visitor._record_vertex_home(reached, usable_range(visitor, prop))
+    record_vertex_home(visitor, reached, usable_range(visitor, prop))
     visitor._bind_vertex_object(end, reached, prop)
 
 
@@ -795,7 +796,7 @@ def _emit_negated_path(
     # adds the ``alias._uri == @uri`` FILTER. For Variable it
     # opens a default-collection FOR if no prior binding exists,
     # or reuses the existing alias.
-    subject_alias = visitor._ensure_subject_alias(subject)
+    subject_alias = ensure_subject_alias(visitor, subject)
 
     # ---- ATTRIBUTES fan-out + NOT IN guard -------------------------
     # Same skip-list construction as the variable-predicates
@@ -888,7 +889,7 @@ def _emit_zero_hop_path(
         and not resolver.strict_subject_resolution
         and resolver.triple_store_class() is None
     ):
-        uri_expr = subject_ref(visitor._ensure_subject_alias(subject))
+        uri_expr = subject_ref(ensure_subject_alias(visitor, subject))
         _bind_zero_hop_end(visitor, obj, uri_expr)
         return
     ends = [(term, _zero_hop_value(visitor, term)) for term in (subject, obj)]

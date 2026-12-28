@@ -114,7 +114,7 @@ def open_collection(
     so the cluster optimiser locks the family at parse time.
 
     ``resolved`` is optional because some FOR sites (notably the
-    default-collection fallback in :meth:`_ensure_subject_alias`)
+    default-collection fallback in :func:`.subjects.ensure_subject_alias`)
     have no ``ResolvedClass`` in hand — the default collection
     cannot, by definition, belong to a customer-declared shard
     family, so plain FOR is the only correct emission there.

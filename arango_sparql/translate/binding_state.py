@@ -86,7 +86,7 @@ class BindingState:
     """Inside a GRAPH: a subject (variable name or IRI) bound to a document
     outside it → that document's collection and class. A subject with no
     domain to route it is re-read there, on its IRI, under the scope's filter
-    (:meth:`AlgebraVisitor._ensure_subject_alias`), rather than in the
+    (:func:`.subjects.ensure_subject_alias`), rather than in the
     default collection, which may not hold it."""
     relationship_nodes: dict[str, set[str]] = field(default_factory=dict)
     """SPARQL variable → the reified relationships whose entry predicate bound

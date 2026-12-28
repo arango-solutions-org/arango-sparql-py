@@ -12,7 +12,7 @@ exactly the same reason that one does: keeping ``visitor.py`` under
 the 1500-line cap from ``.cursor/rules/modularity-and-structure.mdc``.
 Every helper here takes the visitor instance as its first argument
 and reaches into its public-ish surface
-(``builder``, ``state``, ``open_collection``, ``_ensure_subject_alias``,
+(``builder``, ``state``, ``open_collection``, ``ensure_subject_alias``,
 ``record_var_expr``) — the same convention :mod:`paths` uses.
 
 Legacy reference: ``references/arango-sparql/src/lib/pgt-translator.js``
@@ -33,6 +33,7 @@ from ..errors import AqlEmitError, UnsupportedSparqlError
 from .builder import attribute_ref, subject_ref, triple_object_is_iri, triple_object_ref
 from .scan_scope import open_collection
 from .stored_geometry import scanned_value
+from .subjects import ensure_subject_alias
 from .tenant_scope import guard_tenants
 from .unbound_join import fan_out_source, record_var_expr, value_match_expr
 
@@ -236,7 +237,7 @@ def _emit_attributes_branch(
     downstream triple that re-binds either variable gets the
     standard equality-FILTER join.
     """
-    subject_alias = visitor._ensure_subject_alias(subject)
+    subject_alias = ensure_subject_alias(visitor, subject)
     edge_properties = visitor.resolver.edge_properties()
     if edge_properties:
         _emit_document_edge_union(

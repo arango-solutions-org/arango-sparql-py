@@ -103,7 +103,7 @@ def _emit_subselect(
       to ``<row>.<var>`` in the OUTER ``var_to_expr``. If the
       outer scope already binds any of those variables (a shared
       variable forces the SPARQL join), we emit an equality
-      FILTER — the same recipe ``_emit_triple`` / ``_bind_subject``
+      FILTER — the same recipe ``_emit_triple`` / ``bind_subject``
       use for BGP-level shared vars.
 
     Carry-overs to the child visitor:

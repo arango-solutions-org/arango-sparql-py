@@ -53,7 +53,7 @@ from .builder import (
     type_predicate,
 )
 from .class_ranges import class_tests, concrete_classes, range_classes, usable_range
-from .copies import CopyRow, copies_interchangeable, drop_repeated_copies, emit_attribute_across_copies
+from .copies import drop_repeated_copies, emit_attribute_across_copies
 from .date_arithmetic import compare_instants, date_shift, instant, is_date_shift, is_duration_literal
 from .expression_errors import can_be_null, can_error, certainly_error, operands, unbound_variables
 from .filter_builtins import translate_builtin, translate_function
@@ -84,14 +84,21 @@ from .scan_scope import (
     refuse_graph_var_without_documents,
 )
 from .stored_geometry import read_property, stored_exists, stored_point
+from .subjects import (
+    bind_subject,
+    doc_collections,
+    ensure_subject_alias,
+    keep_subject_collections,
+    open_classes,
+    record_vertex_home,
+    subject_homes,
+)
 from .subselect import emit_to_multiset
 from .tenant_scope import (
     enforce_classes_tenant_scope,
     enforce_tenant_scope,
-    guard_relationship_endpoints,
     guard_tenants,
     refuse_tenant_scoped_triples,
-    tenant_placeholder,
     tenant_test,
 )
 from .term_boxes import BOX_TAG, unbox
@@ -216,7 +223,7 @@ class AlgebraVisitor:
         # Homes are keyed by variable name or IRI. A variable name has no
         # colon and an absolute IRI has one; a relative IRI is left out.
         child.state.outer_subject_homes = {
-            subject: home for subject, home in self._subject_homes().items() if ":" in subject
+            subject: home for subject, home in subject_homes(self).items() if ":" in subject
         }
         return child
 
@@ -1611,7 +1618,7 @@ class AlgebraVisitor:
     # ------------------------------------------------------------------
     # JOIN — Join(p1, p2). Visit both sides; the BGP emitter's
     # already-bound-variable detection (in ``_emit_triple`` /
-    # ``_bind_subject``) turns shared variables into AQL equality
+    # ``bind_subject``) turns shared variables into AQL equality
     # FILTERs, so the AQL plan ends up with one FOR per FOR-eligible
     # pattern and the cross-product gets pruned to the SPARQL join.
     # ------------------------------------------------------------------
@@ -1684,7 +1691,7 @@ class AlgebraVisitor:
         # probes spawned inside copy what is visible.
         outer_docs, outer_consts = self.state.var_to_doc_alias, self.state.const_subject_alias
         outer_homes = self.state.outer_subject_homes
-        self.state.outer_subject_homes = self._subject_homes()
+        self.state.outer_subject_homes = subject_homes(self)
         self.state.var_to_doc_alias, self.state.const_subject_alias = {}, {}
         graph_var = str(term) if isinstance(term, Variable) else None
         bound_before = graph_var is not None and graph_var in self.state.var_to_expr
@@ -1980,7 +1987,7 @@ class AlgebraVisitor:
                         f"supertype {str(o)!r} has members stored as RDF triples (RPT); "
                         f"reading a supertype from the triples table is not supported"
                     )
-                self._open_classes(s, members, f"supertype {str(o)!r}")
+                open_classes(self, s, members, f"supertype {str(o)!r}")
                 return
             call = self.state.pending_calls.pop(str(s), None) if isinstance(s, Variable) else None
             if call is not None:
@@ -2011,7 +2018,7 @@ class AlgebraVisitor:
                     self.builder.filter_raw(subject_matches(alias, uri_bind))
                     self.state.const_subject_alias[str(s)] = alias
                 return
-            self._bind_subject(s, alias)
+            bind_subject(self, s, alias)
             if call is not None and plan is not None:
                 finish_predicate_loop(self, call, plan)
             return
@@ -2047,7 +2054,7 @@ class AlgebraVisitor:
             if prop.is_object_property:
                 self._emit_edge_triple(s, prop, o, triple)
                 return
-            alias = self._ensure_subject_alias(s, prop)
+            alias = ensure_subject_alias(self, s, prop)
             if emit_attribute_across_copies(self, alias, prop, o, triple):
                 return
             if alias not in self.state.copy_members:
@@ -2447,7 +2454,7 @@ class AlgebraVisitor:
         object the same way the BGP entity reader binds subject ``_uri``,
         so a chain like ``?a :knows ?b . ?b a :Person ; :name ?n``
         joins on ``?b._uri`` automatically via the existing
-        :meth:`_bind_subject` machinery — no new join logic needed.
+        :func:`.subjects.bind_subject` machinery — no new join logic needed.
         """
         if prop.mapping_style == "RPT_EDGE":
             # Reached only when the subject is NOT RPT-bound (an RPT-bound
@@ -2483,21 +2490,21 @@ class AlgebraVisitor:
             # edges), which duplicated rows (W3C ``sparqldl-07``). So keep
             # the vertices in the collections the forward plan reads.
             v_alias, _ = self._walk_edge(prop, reverse_source, backwards=True)
-            self._keep_subject_collections(v_alias, prop)
+            keep_subject_collections(self, v_alias, prop)
             guard_tenants(self, v_alias)
             self.state.doc_to_collection[v_alias] = prop.edge_collection
-            self._record_vertex_home(v_alias, self.resolver.domain_classes(prop.iri), domain_of=prop.iri)
-            self._bind_subject(subject, v_alias)
+            record_vertex_home(self, v_alias, self.resolver.domain_classes(prop.iri), domain_of=prop.iri)
+            bind_subject(self, subject, v_alias)
             return
 
-        subject_alias = self._ensure_subject_alias(subject, prop)
+        subject_alias = ensure_subject_alias(self, subject, prop)
         v_alias, _ = self._walk_edge(prop, subject_alias)
         guard_tenants(self, v_alias)
         # ``v_alias`` is the traversal vertex and is what binds to the SPARQL
         # object (a reified relationship binds the edge instead:
         # :meth:`_emit_reified_entry`).
         self.state.doc_to_collection[v_alias] = prop.edge_collection
-        self._record_vertex_home(v_alias, usable_range(self, prop))
+        record_vertex_home(self, v_alias, usable_range(self, prop))
         self._bind_vertex_object(obj, v_alias, prop, triple)
 
     def _emit_reified_entry(self, subject: Any, prop: Any, obj: Any) -> None:
@@ -2520,7 +2527,7 @@ class AlgebraVisitor:
                 self.builder.filter_raw("false")
             self._bind_vertex_object(subject, source, prop)
             return
-        subject_alias = self._ensure_subject_alias(subject, prop)
+        subject_alias = ensure_subject_alias(self, subject, prop)
         v_alias, e_alias = self._walk_edge(prop, subject_alias)
         guard_tenants(self, v_alias)
         self.state.reified_edges[e_alias] = (prop.iri, v_alias)
@@ -2592,7 +2599,7 @@ class AlgebraVisitor:
         self.state.reified_edges[e_alias] = (relationship.iri, target)
         self.state.reified_sources[e_alias] = src_alias
         self.state.relationship_nodes.setdefault(str(node), set()).add(relationship.iri)
-        self._bind_subject(node, e_alias)
+        bind_subject(self, node, e_alias)
         if isinstance(obj, Variable) and str(obj) not in self.state.var_to_doc_alias:
             self.state.var_to_doc_alias[str(obj)] = target
         return True
@@ -2614,7 +2621,7 @@ class AlgebraVisitor:
             existing_alias = self.state.var_to_doc_alias.get(name)
             existing_expr = self.state.var_to_expr.get(name)
             if existing_alias is None and existing_expr is None:
-                self._bind_subject(obj, alias)
+                bind_subject(self, obj, alias)
                 return
             existing = subject_ref(existing_alias) if existing_alias else existing_expr
             if (
@@ -2692,7 +2699,7 @@ class AlgebraVisitor:
         subject (LDBC: ``?m :hasCreator ?fr`` with ``?fr`` from a sub-select
         scanned every message). ``None`` when the object cannot be found
         that way. The range is trusted as where the object is stored, as
-        :meth:`_route_by_domain` trusts the domain: an object stored outside
+        :func:`.subjects._route_by_domain` trusts the domain: an object stored outside
         it is not found (PRD §6.1). An object already bound to a document
         is walked from every document carrying its IRI
         (:meth:`_every_copy`).
@@ -2789,7 +2796,7 @@ class AlgebraVisitor:
         by_collection = range_classes(self, domain)
         if not by_collection:
             return alias
-        known = self._doc_collections(alias)
+        known = doc_collections(self, alias)
         if not known or known <= set(by_collection):
             # Unknown (a vertex walked over a property with no declared
             # range): read the bound document, as for a backward walk with no
@@ -2798,19 +2805,6 @@ class AlgebraVisitor:
             # ``id`` names ten), for a layout that rarely needs it.
             return alias
         return self._every_copy(alias, domain, only_outside=True, missing=prop)
-
-    def _doc_collections(self, alias: str) -> frozenset[str]:
-        """The collections the document at *alias* is known to be in; empty
-        when that is not known (a traversal vertex with no class home)."""
-        known = self.state.doc_collections.get(alias)
-        if known is not None:
-            return known
-        resolved = self.state.doc_to_class.get(alias)
-        if resolved is not None:
-            return frozenset(resolved.shard_family or (resolved.collection,))
-        # Not ``doc_to_collection``: a traversal vertex is recorded there
-        # under the edge collection it was reached through.
-        return frozenset()
 
     def _every_copy(
         self,
@@ -3001,399 +2995,7 @@ class AlgebraVisitor:
         enforce_tenant_scope(self, v_alias, resolved)
         self.state.doc_to_collection[v_alias] = resolved.collection
         self.state.doc_to_class[v_alias] = resolved
-        self._bind_subject(s, v_alias)
-
-    def _record_vertex_home(
-        self, v_alias: str, class_iris: tuple[str, ...], *, domain_of: str | None = None
-    ) -> None:
-        """Record the class a traversal vertex is a document of, when the
-        property's domain or range (*class_iris*) puts it in one collection
-        under one tenant scoping, so a GRAPH scope can re-read it there
-        (:meth:`_reopen_at_home`). The traversal itself reaches any
-        collection; with no such class the vertex has no known home.
-
-        The collections of those classes, however many, are recorded too: the
-        declared range (domain) is trusted as where the vertex is stored (PRD
-        §6.1), so an attribute read knows it needs no other copy
-        (:meth:`_attribute_source`)."""
-        try:
-            classes = concrete_classes(self, class_iris, domain_of=domain_of)
-        except SchemaResolutionError:
-            return
-        if not classes or any(c.style == "RPT" for c in classes):
-            return
-        self.state.doc_collections[v_alias] = frozenset(
-            name for c in classes for name in (c.shard_family or (c.collection,))
-        )
-        if (
-            len({c.collection for c in classes}) == 1
-            and len({(c.tenant_field, c.tenant_entity) for c in classes}) == 1
-        ):
-            self.state.doc_to_class[v_alias] = classes[0]
-
-    def _keep_subject_collections(self, v_alias: str, prop: Any) -> None:
-        """Restrict a reverse traversal's vertex to the subject's collections.
-
-        The forward plan reads an untyped subject from its property's
-        ``rdfs:domain`` collections (:meth:`_route_by_domain`), else from the
-        default collection; the reverse walk keeps only vertices there, and
-        applies the tenant FILTER the forward plan's class would have. A
-        strict mapping with no domain has no forward plan to match (it
-        refuses the subject), so its vertices stay as the edge finds them.
-        """
-        classes = concrete_classes(self, self.resolver.domain_classes(prop.iri), domain_of=prop.iri)
-        if any(c.style == "RPT" for c in classes):
-            classes = []  # as _route_by_domain: an RPT domain does not route
-        if classes:
-            collections = sorted({c.collection for c in classes})
-        elif not self.resolver.strict_subject_resolution:
-            collections = [self.resolver.default_collection]
-        else:
-            return
-        tests = [f"IS_SAME_COLLECTION({self.builder.bind(c, hint='coll')}, {v_alias})" for c in collections]
-        self.builder.filter_raw(tests[0] if len(tests) == 1 else "(" + " || ".join(tests) + ")")
-        # The vertex is held to every tenant-scoped class of its collection
-        # by the caller's walk test (``guard_tenants``); the domain classes'
-        # roots are committed here (#218; it used to filter on classes[0]).
-        for cls in classes:
-            tenant_placeholder(self, cls)
-
-    def _route_by_domain(self, subject: Any, prop: Any) -> str | None:
-        """Open the collection ``prop``'s ``rdfs:domain`` puts *subject* in.
-
-        For a subject no type pattern named — a constant IRI, a variable
-        bound only to a value, a fresh variable — the property's domain says
-        what it is (RDF: every subject of the property belongs to the
-        domain), read by :meth:`_open_classes`. A ``UNION`` supertype in the
-        domain stands for its members. Returns ``None`` when the domain
-        cannot help (none declared, or an RPT class).
-        """
-        class_iris = self.resolver.domain_classes(prop.iri)
-        if not class_iris:
-            return None
-        classes = concrete_classes(self, class_iris, domain_of=prop.iri)
-        if any(c.style == "RPT" for c in classes):
-            return None
-        return self._open_classes(subject, classes, f"the rdfs:domain of {prop.iri!r}")
-
-    def _open_classes(self, subject: Any, classes: list[ResolvedClass], what: str) -> str:
-        """Open the documents of *classes* and bind *subject* to them.
-
-        One collection opens that collection, with its label test in LPG (an
-        any-of test for several LABEL classes sharing it). Classes spanning
-        several collections (PG's Post ∪ Comment) read all of them
-        (:meth:`_open_class_union`, plan decision D9). *what* names the
-        source of the classes in error messages (a domain, a supertype).
-        """
-        by_collection: dict[str, list[ResolvedClass]] = {}
-        for c in classes:
-            by_collection.setdefault(c.collection, []).append(c)
-        if len(by_collection) > 1:
-            return self._open_class_union(subject, by_collection, what)
-        anchor = classes[0]
-        alias = open_collection(self, anchor.collection, resolved=anchor)
-        for test in class_tests(self, self.builder, alias, classes, what):
-            self.builder.filter_raw(test)
-        enforce_classes_tenant_scope(self, alias, classes)
-        guard_relationship_endpoints(self, alias, classes)
-        self._bind_opened_subject(subject, alias, matched=False)
-        return alias
-
-    def _bind_opened_subject(self, subject: Any, alias: str, *, matched: bool) -> None:
-        """Tie *subject* to the documents just opened at *alias*.
-
-        A constant subject is one document: joined to its earlier alias, or
-        matched on its IRI here unless *matched* (the union arms already
-        did). A variable binds to the alias; one the union arms already
-        matched to its value just records the alias.
-        """
-        if not isinstance(subject, URIRef):
-            if matched:
-                self.state.var_to_doc_alias[str(subject)] = alias
-                return
-            self._bind_subject(subject, alias)
-            return
-        previous = self.state.const_subject_alias.get(str(subject))
-        if previous is not None:
-            self.builder.filter_raw(subject_matches_value(alias, subject_ref(previous)))
-            return
-        if not matched:
-            uri_bind = self.builder.bind(str(subject), hint="uri")
-            self.builder.filter_raw(subject_matches(alias, uri_bind))
-        self.state.const_subject_alias[str(subject)] = alias
-
-    def _open_class_union(
-        self, subject: Any, by_collection: dict[str, list[ResolvedClass]], what: str
-    ) -> str:
-        """Read a subject whose classes span several collections from all of
-        them (plan decision D9): LDBC's ``?m :hasCreator ?p`` finds the
-        message in ``Post`` or in ``Comment``, and so does ``?m a :Message``
-        for a ``UNION`` supertype.
-
-        One ``FOR … IN UNION(…)`` arm per collection, each with its own class
-        test, and for a constant subject its own indexed ``_uri`` match. The
-        tenant and named-graph filters apply to the union row; classes scoped
-        by different tenant fields are told apart by collection and label
-        (:func:`.tenant_scope.enforce_classes_tenant_scope`, #218). Sharded
-        classes are refused:
-        a union of shard families is not built yet.
-
-        AQL materialises every ``UNION`` argument before the outer ``FOR``
-        runs, so the arms carry the subject's match whenever there is one (a
-        constant IRI, a known value) and return only those documents. An
-        unconstrained subject's arms hold every member document in memory
-        (157 MB peak for LDBC SF0.1's 287k messages; PRD §6.1 known limit).
-        Returning ``_id`` handles and reading each back with ``DOCUMENT()``
-        was tried and is worse inside an aggregating sub-query, where the
-        copies ``DOCUMENT()`` returns are held: LDBC IC3 went from 164 MB to
-        over the 1 GB cap.
-        """
-        classes = [c for members in by_collection.values() for c in members]
-        sharded = sorted({c.collection for c in classes if c.shard_family is not None})
-        if sharded:
-            raise UnsupportedSparqlError(
-                f"{what} spans several collections, and {sharded} are sharded; reading "
-                f"the subject {subject} across shard families is not supported"
-            )
-        open_value = False
-        if isinstance(subject, URIRef):
-            match_in_arms = str(subject) not in self.state.const_subject_alias
-            match_value = self.builder.bind(str(subject), hint="uri") if match_in_arms else None
-        else:
-            # A variable that already has a value (a sub-select column, a
-            # VALUES row) but no document: match it inside each arm too. AQL
-            # materialises each UNION arm, so a filter after the union
-            # would first copy every document of every member collection.
-            name = str(subject)
-            prior = self.state.var_to_expr.get(name)
-            match_in_arms = prior is not None and name not in self.state.var_to_doc_alias
-            match_value = prior if match_in_arms else None
-            # One an earlier OPTIONAL can leave unbound matches every document
-            # where it is (SPARQL 1.1 §18.3, #193).
-            open_value = match_in_arms and name in self.state.maybe_unbound
-            if open_value and not copies_interchangeable(self, subject):
-                # Where it is unbound every member document would join, and an
-                # entity with a copy in two members would come back once per
-                # copy: keeping one per IRI needs the copies to be
-                # interchangeable (``copies.copies_interchangeable``), which a
-                # triple on the subject here rules out. Join it as a value, as
-                # before #193: the rows where it is unbound find nothing (#210;
-                # review of #196). Refusing instead failed LDBC IC7, whose
-                # MIN() result is only possibly unbound.
-                open_value = False
-        arm_aqls: list[str] = []
-        for collection in sorted(by_collection):
-            # One child per arm, as SPARQL UNION arms are built: its scan,
-            # its class test and, for a constant subject, its indexed
-            # ``_uri`` match, so each collection's index serves the lookup.
-            child = self.builder.create_child()
-            inner = child.fresh_alias()
-            child.for_(inner, collection)
-            for test in class_tests(self, child, inner, by_collection[collection], what):
-                child.filter_raw(test)
-            if match_value is not None and open_value:
-                emit_unbound_join(self, match_value, subject_equals(match_value), alias=inner, builder=child)
-            elif match_value is not None:
-                child.filter_raw(
-                    subject_matches(inner, match_value)
-                    if isinstance(subject, URIRef)
-                    else subject_matches_value(inner, match_value)
-                )
-            child.return_scalar(inner)
-            arm_aqls.append(self.builder.absorb_child(child))
-        alias = self.builder.fresh_alias()
-        self.builder.for_union(alias, arm_aqls, scans_documents=True)
-        self.state.doc_collections[alias] = frozenset(by_collection)
-        if copies_interchangeable(self, subject):
-            # Checked once the BGP's triples have filtered the rows
-            # (:func:`.copies.drop_repeated_copies`): probing every document
-            # of every member first cost LDBC IS4 0.1 s -> 3.5 s. The row
-            # stands for every copy that agrees on what it reads from its own
-            # document; its other attributes are read from all of them (#147).
-            self.state.pending_copy_checks.append((alias, by_collection, what))
-            self.state.copy_members[alias] = CopyRow(by_collection)
-        apply_graph_scope(self, alias)
-        enforce_classes_tenant_scope(self, alias, classes)
-        guard_relationship_endpoints(self, alias, classes)
-        self._bind_opened_subject(subject, alias, matched=match_in_arms)
-        if open_value:
-            # Bound, the document is the one the value names; unbound, it is
-            # whichever matched, so the variable reads the document either way.
-            self.state.var_to_expr[str(subject)] = subject_ref(alias)
-            self.state.maybe_unbound.discard(str(subject))
-        return alias
-
-    def _ensure_subject_alias(self, subject: Any, prop: Any | None = None) -> str:
-        """Return the AQL alias whose document is *subject*, opening a
-        fresh FOR over the default collection if we haven't seen this
-        subject before.
-
-        For a URI subject (``<http://...>``) we open a default-collection
-        FOR and add an ``_uri`` filter — same shape as the legacy
-        ``pattern.subject.termType === 'NamedNode'`` branch.
-
-        Path-aware join enforcement: a Variable that has a prior
-        ``var_to_expr`` binding but no ``var_to_doc_alias`` binding
-        arises when an earlier triple bound the variable to an
-        attribute expression (``doc1.p``) without ever materialising
-        it as a document. Property-path sequence expansion produces
-        exactly this shape: ``?s :p/:q ?o`` desugars to
-        ``?s :p ?_path_1 . ?_path_1 :q ?o``, and the second triple's
-        ``_ensure_subject_alias(?_path_1)`` call needs to join the
-        fresh FOR's ``_uri`` to the prior expression so the
-        intermediate is not a free Cartesian-product variable. Object
-        triples already handle this on the right-hand side
-        (``_emit_triple`` Case 2's Variable branch); we mirror that
-        on the subject side here.
-        """
-        if isinstance(subject, Variable):
-            existing = self.state.var_to_doc_alias.get(str(subject))
-            if existing is not None:
-                return existing
-            relationships = self.state.relationship_nodes.get(str(subject))
-            if relationships:
-                # A relationship node known only by its IRI (bound to an edge
-                # inside UNION arms, LDBC IS3): its edges, whatever the data
-                # property's domain says (plan D8).
-                return self._open_classes(
-                    subject,
-                    [self.resolver.relationship_edge_class(r) for r in sorted(relationships)],
-                    f"the relationship node {subject}",
-                )
-            routed = self._route_by_domain(subject, prop) if prop is not None else None
-            if routed is not None:
-                return routed
-            home = self._reopen_at_home(subject)
-            if home is not None:
-                return home
-            if self.resolver.strict_subject_resolution:
-                raise SchemaResolutionError(
-                    f"cannot route subject variable {str(subject)!r} to a "
-                    f"collection: it has no rdf:type constraint to map it to a "
-                    f"class, and strict subject resolution is enabled (no "
-                    f"default-collection fallback). Add a type pattern such as "
-                    f"'{str(subject)} a :YourClass' so the translator knows "
-                    f"which collection to scan."
-                )
-            alias = open_collection(self, self.resolver.default_collection)
-            # ``_bind_subject`` joins the new FOR to any prior binding of
-            # the variable (the implicit join the SPARQL spec demands).
-            self._bind_subject(subject, alias)
-            return alias
-        if isinstance(subject, URIRef):
-            known = self.state.const_subject_alias.get(str(subject))
-            if known is not None:
-                return known
-            routed = self._route_by_domain(subject, prop) if prop is not None else None
-            if routed is not None:
-                return routed
-            home = self._reopen_at_home(subject)
-            if home is not None:
-                return home
-            if self.resolver.strict_subject_resolution:
-                raise SchemaResolutionError(
-                    f"cannot route subject IRI {str(subject)!r} to a collection: "
-                    f"no owl:Class with a phys:collectionName covers it, and "
-                    f"strict subject resolution is enabled (no default-collection "
-                    f"fallback). Give the subject a type pattern ('{str(subject)} "
-                    f"a :YourClass'), or map its collection in the ontology."
-                )
-            alias = open_collection(self, self.resolver.default_collection)
-            bind = self.builder.bind(str(subject), hint="uri")
-            self.builder.filter_raw(subject_matches(alias, bind))
-            return alias
-        raise UnsupportedSparqlError(f"subject term type {type(subject).__name__!r} is not supported")
-
-    def _subject_homes(self) -> dict[str, tuple[str, ResolvedClass]]:
-        """The class collection of every subject this scope has a document
-        for, plus the homes it inherited: what a scope that cannot reuse the
-        document (a GRAPH, a MINUS / EXISTS probe) re-reads it from."""
-        homes = dict(self.state.outer_subject_homes)
-        for key, alias in [*self.state.var_to_doc_alias.items(), *self.state.const_subject_alias.items()]:
-            # Only a document opened as a class has a known home: an edge's
-            # far vertex is recorded under the edge collection, and a union
-            # row has no one collection (review of 43ee964).
-            resolved = self.state.doc_to_class.get(alias)
-            if resolved is not None:
-                homes[key] = (resolved.collection, resolved)
-        return homes
-
-    def _reopen_at_home(self, subject: Variable | URIRef) -> str | None:
-        """Inside a GRAPH or a MINUS / EXISTS probe, re-read a subject bound
-        outside it in the collection its outer document is in, on its IRI,
-        under the scope's filter; or ``None`` when it was not bound outside
-        (review R128-1; #90 for probes).
-
-        The outer document itself is hidden in the scope (#119: it is the
-        copy in another graph). With no domain to route by, the default
-        collection was read instead, which need not hold the subject: ERR 1203
-        when it does not exist, ``[]`` when it does, a refusal under strict
-        subject resolution. 0.6.0 answered from the outer copy.
-        """
-        home = self.state.outer_subject_homes.get(str(subject))
-        if home is None:
-            return None
-        collection, resolved = home
-        alias = open_collection(self, collection, resolved=resolved)
-        enforce_tenant_scope(self, alias, resolved)
-        if isinstance(subject, Variable):
-            self._bind_subject(subject, alias)
-        else:
-            self.builder.filter_raw(subject_matches(alias, self.builder.bind(str(subject), hint="uri")))
-            self.state.const_subject_alias[str(subject)] = alias
-        return alias
-
-    def _bind_subject(self, subject: Any, alias: str) -> None:
-        """Record that *alias*'s document represents the SPARQL *subject*.
-
-        If the subject Variable is already bound to a *different* alias
-        (which happens when two type patterns hit the same variable —
-        e.g. ``?s a :Person . ?s a :Employee``), emit an equality
-        FILTER to enforce the multi-class constraint rather than
-        silently dropping the second alias's relationship to the
-        variable. Otherwise the second FOR would float free of the
-        first and the engine would emit the Cartesian product.
-
-        The same holds when the variable already has a *value* but no
-        document: a VALUES row, a BIND, an earlier triple's object, a
-        sub-select column, or — inside a MINUS / EXISTS probe — the outer
-        row's identity, which ``minus_exists`` pre-seeds so that "shared
-        variables turn into equality FILTERs". The new FOR's identity must
-        equal that value. Without the FILTER the FOR ranges over every
-        document of the class: a cross product, or a probe that ignores the
-        outer row (issue #51). This was enforced only on the
-        default-collection path (``_ensure_subject_alias``); a type pattern
-        reaches here directly.
-        """
-        if not isinstance(subject, Variable):
-            return
-        name = str(subject)
-        existing_alias = self.state.var_to_doc_alias.get(name)
-        if existing_alias is None:
-            self.state.var_to_doc_alias[name] = alias
-            prior_expr = self.state.var_to_expr.get(name)
-            new_expr = subject_ref(alias)
-            if prior_expr is None:
-                self.state.var_to_expr[name] = new_expr
-                return
-            if prior_expr == new_expr:
-                return
-            # Possibly unbound (§18.3): every document joins and the variable
-            # takes its identity; bound, the document is the one it names, so
-            # its identity is the same value either way (#193).
-            if not join_maybe_unbound(
-                self, name, prior_expr, new_expr, subject_equals(prior_expr), alias=alias
-            ):
-                # Index-friendly and null-safe (``subject_matches_value``):
-                # the ``NOT_NULL(...) == value`` form hid both indexes.
-                self.builder.filter_raw(subject_matches_value(alias, prior_expr))
-            return
-        if existing_alias == alias:
-            return
-        # The same IRI, not the same document: an entity of two classes is a
-        # document in each (PRD §6.1). Written so the new FOR is an index
-        # lookup on ``_uri`` / ``_id`` rather than a scan per outer row.
-        self.builder.filter_raw(subject_matches_value(alias, subject_ref(existing_alias)))
+        bind_subject(self, s, v_alias)
 
     # ------------------------------------------------------------------
     # FILTER expression translation
