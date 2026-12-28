@@ -65,6 +65,7 @@ from rdflib import OWL, RDF, URIRef, Variable
 
 from ..errors import UnsupportedSparqlError
 from .builder import attribute_ref, indent_aql, subject_ref, triple_object_ref
+from .class_ranges import class_tests
 from .tenant_scope import enforce_classes_tenant_scope
 from .union_paths import _spawn_child
 from .variable_predicates import attribute_triple_loop, document_triple_arms, refuse_nested_attribute_scan
@@ -253,7 +254,7 @@ def _membership_arm(
     builder = arm.builder
     doc = builder.fresh_alias(prefix="doc")
     builder.for_(doc, collection)
-    for test in arm._class_tests(builder, doc, [cls], f"class {cls.iri!r}"):
+    for test in class_tests(arm, builder, doc, [cls], f"class {cls.iri!r}"):
         builder.filter_raw(test)
     _scope(arm, doc)
     enforce_classes_tenant_scope(arm, doc, [cls], builder)

@@ -71,6 +71,7 @@ from rdflib.paths import (
 
 from ..errors import PATH_DEPTH_EXCEEDED_CODE, UnsupportedSparqlError
 from .builder import indent_aql, subject_ref
+from .class_ranges import usable_range
 from .graph_nodes import WHAT, emit_graph_nodes, graph_var_in_scope, node_list
 from .stored_geometry import scanned_value
 
@@ -660,7 +661,7 @@ def _emit_edge_closure_arm(visitor: AlgebraVisitor, start: Any, prop: Any, end: 
     reached = builder.fresh_alias(prefix="v")
     builder.for_inline(reached, f"APPEND({reach}, {back})")
     visitor.state.doc_to_collection[reached] = prop.edge_collection
-    visitor._record_vertex_home(reached, visitor._usable_range(prop))
+    visitor._record_vertex_home(reached, usable_range(visitor, prop))
     visitor._bind_vertex_object(end, reached, prop)
 
 

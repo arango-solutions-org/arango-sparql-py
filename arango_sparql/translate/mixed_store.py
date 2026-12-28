@@ -76,6 +76,7 @@ from .builder import (
     triple_object_is_iri,
     triple_object_ref,
 )
+from .class_ranges import class_tests, concrete_classes
 from .resolver import ResolvedClass
 from .stored_geometry import stored_exists, stored_value
 from .tenant_scope import enforce_classes_tenant_scope
@@ -152,7 +153,7 @@ def route_subject(visitor: AlgebraVisitor, subject: Any, predicate: Any) -> Stor
 
     domain = resolver.domain_classes(str(predicate)) if isinstance(predicate, URIRef) else ()
     if domain:
-        classes = visitor._concrete_classes(domain, domain_of=str(predicate))
+        classes = concrete_classes(visitor, domain, domain_of=str(predicate))
         route = _route_of(classes)
     else:
         route = StoreRoute(tables=tables, documents=tuple((c, ()) for c in collections))
@@ -399,7 +400,7 @@ def _document_arm(
         )
     elif subject_expr is not None:
         builder.filter_raw(subject_matches_value(doc, subject_expr))
-    for test in arm._class_tests(builder, doc, list(classes), f"the documents of {collection!r}"):
+    for test in class_tests(arm, builder, doc, list(classes), f"the documents of {collection!r}"):
         builder.filter_raw(test)
     scope = arm._graph_scope_test(doc)
     if scope is not None:

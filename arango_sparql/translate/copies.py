@@ -65,6 +65,7 @@ from .builder import (
     indent_aql,
     is_aql_identifier,
 )
+from .class_ranges import class_tests, range_classes, usable_range
 from .resolver import ResolvedClass, ResolvedProperty
 from .stored_geometry import stored_exists, stored_value
 from .tenant_scope import enforce_classes_tenant_scope
@@ -145,7 +146,7 @@ def copies_interchangeable(visitor: AlgebraVisitor, subject: Any) -> bool:
         prop = visitor.resolver.resolve_property(p)
         if prop.edge_target_of or prop.symmetric:
             return False
-        if prop.is_object_property and not visitor._usable_range(prop):
+        if prop.is_object_property and not usable_range(visitor, prop):
             return False
     return True
 
@@ -235,7 +236,7 @@ def read_from_own_copy(
     own, read from its own document: comparing them keeps each value
     (review of #171: a domain collection outside the members, ``Employee``,
     held a value no row read)."""
-    domain = visitor._range_classes(visitor.resolver.domain_classes(prop.iri))
+    domain = range_classes(visitor, visitor.resolver.domain_classes(prop.iri))
     return not domain or set(domain) <= set(members)
 
 
@@ -289,7 +290,7 @@ def drop_repeated_copies(visitor: AlgebraVisitor) -> None:
             probe.filter_raw(f"{other}._uri == {alias}._uri")
             graph = visitor.resolver.graph_field
             probe.filter_raw(f"{attribute_ref(other, graph)} == {attribute_ref(alias, graph)}")
-            for test in visitor._class_tests(probe, other, by_collection[earlier], what):
+            for test in class_tests(visitor, probe, other, by_collection[earlier], what):
                 probe.filter_raw(test)
             scope = visitor._graph_scope_test(other)
             if scope is not None:
@@ -366,7 +367,7 @@ def emit_attribute_across_copies(
             return False
     builder = visitor.builder
     sources: dict[str, list[ResolvedClass]] = {c: list(cs) for c, cs in members.items()}
-    for collection, classes in visitor._range_classes(visitor.resolver.domain_classes(prop.iri)).items():
+    for collection, classes in range_classes(visitor, visitor.resolver.domain_classes(prop.iri)).items():
         sources.setdefault(collection, classes)
     sub = builder.create_child()
 

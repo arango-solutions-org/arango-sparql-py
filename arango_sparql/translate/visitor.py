@@ -53,6 +53,7 @@ from .builder import (
     triple_object_ref,
     type_predicate,
 )
+from .class_ranges import class_tests, concrete_classes, range_classes, usable_range
 from .copies import CopyRow, copies_interchangeable, drop_repeated_copies, emit_attribute_across_copies
 from .date_arithmetic import compare_instants, date_shift, instant, is_date_shift, is_duration_literal
 from .expression_errors import can_be_null, can_error, certainly_error, operands, unbound_variables
@@ -2928,7 +2929,7 @@ class AlgebraVisitor:
         # object (a reified relationship binds the edge instead:
         # :meth:`_emit_reified_entry`).
         self.state.doc_to_collection[v_alias] = prop.edge_collection
-        self._record_vertex_home(v_alias, self._usable_range(prop))
+        self._record_vertex_home(v_alias, usable_range(self, prop))
         self._bind_vertex_object(obj, v_alias, prop, triple)
 
     def _emit_reified_entry(self, subject: Any, prop: Any, obj: Any) -> None:
@@ -2986,13 +2987,13 @@ class AlgebraVisitor:
             # No such triple in RDF: no rows, but the object stays bound so
             # it can still be projected.
             self.builder.filter_raw("false")
-        elif self._usable_range(prop):
-            classes = self._concrete_classes(prop.range_iris)
+        elif usable_range(self, prop):
+            classes = concrete_classes(self, prop.range_iris)
             tests = []
             for collection in sorted({c.collection for c in classes}):
                 members = [c for c in classes if c.collection == collection]
                 coll = f"IS_SAME_COLLECTION({self.builder.bind(collection, hint='coll')}, {v_alias})"
-                label = self._class_tests(self.builder, v_alias, members, f"the rdfs:range of {prop.iri!r}")
+                label = class_tests(self, self.builder, v_alias, members, f"the rdfs:range of {prop.iri!r}")
                 tests.append(coll if not label else f"({coll} && {label[0]})")
             self.builder.filter_raw(tests[0] if len(tests) == 1 else "(" + " || ".join(tests) + ")")
         self._bind_vertex_object(obj, v_alias, prop)
@@ -3143,7 +3144,7 @@ class AlgebraVisitor:
             value = None
         else:
             return None
-        by_collection = self._range_classes(range_iris)
+        by_collection = range_classes(self, range_iris)
         if not by_collection:
             return None
         # A value an earlier OPTIONAL can leave unbound joins any document
@@ -3162,7 +3163,7 @@ class AlgebraVisitor:
         if len(by_collection) == 1:
             ((collection, classes),) = by_collection.items()
             alias = self._open_collection(collection, resolved=classes[0])
-            for test in self._class_tests(self.builder, alias, classes, "the rdfs:range"):
+            for test in class_tests(self, self.builder, alias, classes, "the rdfs:range"):
                 self.builder.filter_raw(test)
             enforce_classes_tenant_scope(self, alias, classes)
             join(self.builder, alias)
@@ -3174,7 +3175,7 @@ class AlgebraVisitor:
                 child = self.builder.create_child()
                 inner = child.fresh_alias()
                 child.for_(inner, collection)
-                for test in self._class_tests(child, inner, classes, "the rdfs:range"):
+                for test in class_tests(self, child, inner, classes, "the rdfs:range"):
                     child.filter_raw(test)
                 enforce_classes_tenant_scope(self, inner, classes, builder=child)
                 join(child, inner)
@@ -3217,7 +3218,7 @@ class AlgebraVisitor:
         the bound document, as before, so the usual read costs nothing more.
         """
         domain = self.resolver.domain_classes(prop.iri)
-        by_collection = self._range_classes(domain)
+        by_collection = range_classes(self, domain)
         if not by_collection:
             return alias
         known = self._doc_collections(alias)
@@ -3284,7 +3285,7 @@ class AlgebraVisitor:
         is the exception: its members, which the union has just read, are
         walked from, range or not (a property path into it, #242).
         """
-        by_collection = self._range_classes(range_iris)
+        by_collection = range_classes(self, range_iris)
         row = self.state.copy_members.get(alias)
         if row is not None and not only_outside:
             # A union row standing for every copy of its IRI: an edge into a
@@ -3384,7 +3385,7 @@ class AlgebraVisitor:
             or self.resolver.is_edge_exit(p)
             or resolved.style in ("RPT", "UNION")
             or resolved.shard_family is not None
-            or not self._range_classes(prop.range_iris)
+            or not range_classes(self, prop.range_iris)
         ):
             return None
         return pending[0]
@@ -3449,7 +3450,7 @@ class AlgebraVisitor:
         §6.1), so an attribute read knows it needs no other copy
         (:meth:`_attribute_source`)."""
         try:
-            classes = self._concrete_classes(class_iris, domain_of=domain_of)
+            classes = concrete_classes(self, class_iris, domain_of=domain_of)
         except SchemaResolutionError:
             return
         if not classes or any(c.style == "RPT" for c in classes):
@@ -3463,81 +3464,6 @@ class AlgebraVisitor:
         ):
             self.state.doc_to_class[v_alias] = classes[0]
 
-    def _range_classes(self, range_iris: tuple[str, ...]) -> dict[str, list[ResolvedClass]]:
-        """The document classes of a declared ``rdfs:range`` (each of a
-        repeated range, a supertype's members), by the collection each is
-        stored in (a sharded class in each member of its family); empty when
-        there is no range or it is not stored as documents (RPT)."""
-        if not range_iris or not self._declared_range(range_iris, "an rdfs:range"):
-            return {}
-        try:
-            classes = self._concrete_classes(range_iris)
-        except SchemaResolutionError:
-            return {}
-        if not classes or any(c.style == "RPT" for c in classes):
-            return {}
-        out: dict[str, list[ResolvedClass]] = {}
-        for c in classes:
-            for name in c.shard_family or (c.collection,):
-                out.setdefault(name, []).append(c)
-        return dict(sorted(out.items()))
-
-    def _usable_range(self, prop: ResolvedProperty) -> tuple[str, ...]:
-        """*prop*'s range classes, or none when the range names an undeclared
-        class (:meth:`_declared_range`)."""
-        if prop.range_iris and self._declared_range(prop.range_iris, f"the rdfs:range of {prop.iri!r}"):
-            return prop.range_iris
-        return ()
-
-    def _declared_range(self, range_iris: tuple[str, ...], where: str) -> bool:
-        """Whether every class of a range is declared. One that is not says
-        nothing about where the objects are, so the range is not used to look
-        them up (#126): the walk starts from the bound document, as with no
-        range. Looking in the default collection instead, as a domain does,
-        would read a collection the database may not have (ERR 1203, #109)."""
-        if self.resolver.permissive_class_resolution:
-            return True
-        undeclared = [iri for iri in range_iris if not self.resolver.declares_class(iri)]
-        for iri in undeclared:
-            self.resolver.warn_undeclared_range(iri, where)
-        return not undeclared
-
-    def _concrete_classes(
-        self, class_iris: tuple[str, ...] | list[str], *, domain_of: str | None = None
-    ) -> list[ResolvedClass]:
-        """Resolve *class_iris*, without duplicates: a ``UNION`` supertype
-        stands for its members (:meth:`SchemaResolver.supertype_members`), a
-        reified relationship for its edges
-        (:meth:`SchemaResolver.relationship_edge_class`, plan D8).
-
-        *domain_of* (a property IRI) reads *class_iris* as its ``rdfs:domain``:
-        an undeclared class there stands for the default collection
-        (:meth:`SchemaResolver.undeclared_class_fallback`, #126), unless strict
-        subject resolution refuses that fallback; then it raises, as a type
-        pattern on it does."""
-        out: list[ResolvedClass] = []
-        for iri in class_iris:
-            if (
-                domain_of is not None
-                and not self.resolver.strict_subject_resolution
-                and not self.resolver.permissive_class_resolution
-                and not self.resolver.declares_class(iri)
-            ):
-                fallback = self.resolver.undeclared_class_fallback(iri, f"the rdfs:domain of {domain_of!r}")
-                if fallback not in out:
-                    out.append(fallback)
-                continue
-            if self.resolver.is_reified_entry(iri):
-                # A reified relationship in a domain (D8): its edges.
-                edge_class = self.resolver.relationship_edge_class(iri)
-                if edge_class not in out:
-                    out.append(edge_class)
-                continue
-            resolved = self.resolver.resolve_class(iri)
-            members = self.resolver.supertype_members(iri) if resolved.style == "UNION" else (resolved,)
-            out.extend(m for m in members if m not in out)
-        return out
-
     def _keep_subject_collections(self, v_alias: str, prop: Any) -> None:
         """Restrict a reverse traversal's vertex to the subject's collections.
 
@@ -3548,7 +3474,7 @@ class AlgebraVisitor:
         strict mapping with no domain has no forward plan to match (it
         refuses the subject), so its vertices stay as the edge finds them.
         """
-        classes = self._concrete_classes(self.resolver.domain_classes(prop.iri), domain_of=prop.iri)
+        classes = concrete_classes(self, self.resolver.domain_classes(prop.iri), domain_of=prop.iri)
         if any(c.style == "RPT" for c in classes):
             classes = []  # as _route_by_domain: an RPT domain does not route
         if classes:
@@ -3578,7 +3504,7 @@ class AlgebraVisitor:
         class_iris = self.resolver.domain_classes(prop.iri)
         if not class_iris:
             return None
-        classes = self._concrete_classes(class_iris, domain_of=prop.iri)
+        classes = concrete_classes(self, class_iris, domain_of=prop.iri)
         if any(c.style == "RPT" for c in classes):
             return None
         return self._open_classes(subject, classes, f"the rdfs:domain of {prop.iri!r}")
@@ -3599,7 +3525,7 @@ class AlgebraVisitor:
             return self._open_class_union(subject, by_collection, what)
         anchor = classes[0]
         alias = self._open_collection(anchor.collection, resolved=anchor)
-        for test in self._class_tests(self.builder, alias, classes, what):
+        for test in class_tests(self, self.builder, alias, classes, what):
             self.builder.filter_raw(test)
         enforce_classes_tenant_scope(self, alias, classes)
         self._guard_relationship_endpoints(alias, classes)
@@ -3628,32 +3554,6 @@ class AlgebraVisitor:
             uri_bind = self.builder.bind(str(subject), hint="uri")
             self.builder.filter_raw(subject_matches(alias, uri_bind))
         self.state.const_subject_alias[str(subject)] = alias
-
-    def _class_tests(
-        self, builder: AqlQueryBuilder, alias: str, classes: list[ResolvedClass], what: str
-    ) -> list[str]:
-        """The class test for a document of *classes*, all in one collection.
-
-        Nothing when the collection holds only those classes (PG); an any-of
-        label test when they are LABEL classes sharing a type field (LPG).
-        """
-        labelled = [c for c in classes if c.type_field and c.type_value]
-        if not labelled:
-            return []
-        if (
-            len(labelled) != len(classes)
-            or len({(c.type_field, c.type_field_is_array) for c in labelled}) != 1
-        ):
-            raise UnsupportedSparqlError(
-                f"{what} mixes classes with different type fields in "
-                f"collection {classes[0].collection!r}; cannot test the subject's class"
-            )
-        tests = []
-        for c in labelled:
-            assert c.type_field is not None and c.type_value is not None
-            bind = builder.bind(c.type_value, hint=c.type_field if is_aql_identifier(c.type_field) else None)
-            tests.append(type_predicate(alias, c.type_field, bind, is_array=c.type_field_is_array))
-        return [tests[0] if len(tests) == 1 else "(" + " || ".join(tests) + ")"]
 
     def _open_class_union(
         self, subject: Any, by_collection: dict[str, list[ResolvedClass]], what: str
@@ -3722,7 +3622,7 @@ class AlgebraVisitor:
             child = self.builder.create_child()
             inner = child.fresh_alias()
             child.for_(inner, collection)
-            for test in self._class_tests(child, inner, by_collection[collection], what):
+            for test in class_tests(self, child, inner, by_collection[collection], what):
                 child.filter_raw(test)
             if match_value is not None and open_value:
                 self._emit_unbound_join(match_value, _subject_equals(match_value), alias=inner, builder=child)
