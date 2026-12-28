@@ -2,7 +2,7 @@
 
 Every source here is real, so nothing is mocked: ``file://`` URLs, which
 ``urllib`` reads the same way it reads LDBC's https one, and a local HTTP
-server for a body cut short.
+server for a body cut short or a client refused by name.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import hashlib
 import http.server
 import threading
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -172,9 +173,25 @@ class _ChunkedTruncatingHandler(_TruncatingHandler):
     chunked = True
 
 
-@pytest.fixture(params=[_TruncatingHandler, _ChunkedTruncatingHandler], ids=["content-length", "chunked"])
-def truncating_server(request: pytest.FixtureRequest) -> Iterator[str]:
-    server = http.server.HTTPServer(("127.0.0.1", 0), request.param)
+class _NoDefaultClientHandler(http.server.BaseHTTPRequestHandler):
+    """Refuses ``urllib``'s default ``User-Agent``, as LDBC's server does."""
+
+    def do_GET(self) -> None:
+        if self.headers.get("User-Agent", "").startswith("Python-urllib"):
+            self.send_error(403)
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(_CONTENT)))
+        self.end_headers()
+        self.wfile.write(_CONTENT)
+
+    def log_message(self, *args: object) -> None:  # keep test output quiet
+        pass
+
+
+@contextmanager
+def _running(handler: type[http.server.BaseHTTPRequestHandler]) -> Iterator[str]:
+    server = http.server.HTTPServer(("127.0.0.1", 0), handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -182,6 +199,26 @@ def truncating_server(request: pytest.FixtureRequest) -> Iterator[str]:
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.fixture(params=[_TruncatingHandler, _ChunkedTruncatingHandler], ids=["content-length", "chunked"])
+def truncating_server(request: pytest.FixtureRequest) -> Iterator[str]:
+    with _running(request.param) as url:
+        yield url
+
+
+def test_a_server_that_refuses_urllibs_default_name_serves_the_fetch(tmp_path: Path) -> None:
+    """What stopped the nightly run from 2026-10-28 on."""
+    with _running(_NoDefaultClientHandler) as url:
+        archive = datasets.Archive(
+            url=url + _PATH,
+            sha256=hashlib.sha256(_CONTENT).hexdigest(),
+            size_bytes=len(_CONTENT),
+            unpacks_to="archive",
+        )
+        dest = tmp_path / "cache" / "archive.tar.zst"
+        datasets._download(archive, dest)
+    assert dest.read_bytes() == _CONTENT
 
 
 def test_a_body_cut_short_falls_back_to_the_next_source(

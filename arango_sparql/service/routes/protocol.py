@@ -64,6 +64,7 @@ from typing import Any
 from urllib.parse import parse_qs
 
 from fastapi import HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
 from ..._env import (
@@ -725,6 +726,9 @@ def _execute_protocol_query(request: Request, query: str) -> Response:
     7. Execute against ArangoDB with ``max_runtime`` — 504
        ``E_TIMEOUT`` if the cursor server-side-times-out.
     8. Render into the chosen media type and return.
+
+    Blocking from step 3 on (the parser's lock, the schema, ArangoDB), so the
+    routes run it in a worker thread and the event loop keeps serving others.
     """
 
     t0 = time.perf_counter()
@@ -934,7 +938,7 @@ async def sparql_get(request: Request) -> Response:
     query = request.query_params.get("query")
     if not query:
         return await _service_description_response(request)
-    return _execute_protocol_query(request, query)
+    return await run_in_threadpool(_execute_protocol_query, request, query)
 
 
 @app.post("/sparql")
@@ -958,7 +962,7 @@ async def sparql_post(request: Request) -> Response:
         query, _body = await _extract_query_from_post(request)
     except HTTPException as exc:
         return _http_exception_to_flat_response(exc)
-    return _execute_protocol_query(request, query)
+    return await run_in_threadpool(_execute_protocol_query, request, query)
 
 
 async def _service_description_response(request: Request) -> Response:

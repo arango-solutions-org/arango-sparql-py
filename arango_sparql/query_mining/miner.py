@@ -23,10 +23,10 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from arango.exceptions import ArangoError
-from rdflib.plugins.sparql.parser import parseQuery
 
 from ..api import translate
 from ..errors import SchemaResolutionError, SparqlError
+from ..sparql_parse import parse_query
 from ..translate.mapping import MappingBundle
 from ..translate.resolver import SchemaResolver
 from .binding import SourceRejected, SourceRun, run_read_only, run_source
@@ -62,7 +62,7 @@ def _query_form(sparql: str) -> str | None:
     """``SelectQuery`` / ``AskQuery`` / …, or ``None`` when it does not parse
     (the translator then reports the parse error as the feedback)."""
     try:
-        return str(parseQuery(sparql)[1].name)
+        return str(parse_query(sparql)[1].name)
     except Exception:  # noqa: BLE001 - any parse failure is reported by translate()
         return None
 

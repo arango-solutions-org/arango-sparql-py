@@ -9,9 +9,9 @@ command-line entry point; CI caches the downloaded archives with
 ``$LDBC_DATASET_MIRROR`` names a base URL tried before LDBC's own server, with
 each archive at the same path below it as below :data:`BASE_URL`. A mirror's
 file must hash to the same pin, so a mirror can make a fetch possible but can
-never change the data. The nightly CI job needs one: LDBC's server answered
-the GitHub-hosted runner with HTTP 403 (2026-10-28) while serving the same
-archive to a workstation.
+never change the data. None is needed: LDBC's server refuses ``urllib``'s
+default ``User-Agent`` with HTTP 403 wherever it comes from, so the fetch
+sends :data:`USER_AGENT`.
 
 Usage::
 
@@ -42,6 +42,10 @@ BASE_URL = "https://datasets.ldbcouncil.org"
 #: Read timeout for one network read, in seconds. Large archives stream in
 #: chunks, so this bounds a stall, not the whole download.
 DOWNLOAD_TIMEOUT_S = 120.0
+
+#: What the fetch calls itself. LDBC's server answers ``Python-urllib/3.x``
+#: with HTTP 403 and every other name tried with the file (2026-12-28).
+USER_AGENT = "ldbc-dataset-fetch/1.0"
 
 #: Environment variable naming a mirror base URL (see the module docstring).
 MIRROR_ENV = "LDBC_DATASET_MIRROR"
@@ -133,7 +137,8 @@ def _download_from(url: str, archive: Archive, dest: Path) -> None:
         tmp_path = Path(tmp.name)
         try:
             logger.info("downloading %s (%d bytes)", url, archive.size_bytes)
-            with urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT_S) as response:  # noqa: S310 — pinned URL, digest-checked
+            request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})  # noqa: S310 — pinned URL, digest-checked
+            with urllib.request.urlopen(request, timeout=DOWNLOAD_TIMEOUT_S) as response:  # noqa: S310
                 shutil.copyfileobj(response, tmp, length=1 << 20)
         except (OSError, http.client.HTTPException):
             # HTTPException covers a chunked body cut short (IncompleteRead),
