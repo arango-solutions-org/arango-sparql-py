@@ -1,9 +1,8 @@
 """Public translation API — single entry point used by both the FastAPI
 service and the CLI.
 
-This module is intentionally thin: it composes :mod:`.translate.parser`,
-:mod:`.translate.visitor`, :mod:`.translate.builder`, and
-:mod:`.translate.resolver` into a single ``translate()`` call so callers
+This module is intentionally thin: it composes :mod:`.translate.parser` and
+:mod:`.translate.pipeline` into a single ``translate()`` call so callers
 do not have to wire the pipeline themselves.
 
 See ``.cursor/skills/sparql-to-aql/SKILL.md`` for the porting recipe
@@ -16,15 +15,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from .translate.builder import AqlQueryBuilder
-from .translate.dataset_clause import warn_ignored_dataset
-from .translate.extension_iris import check_extension_iris
+from .partition import PartitionProvenance, PartitionResult, translate_partition
 from .translate.features import query_features
 from .translate.parser import InlineValues, parse_sparql
+from .translate.pipeline import translate_parsed
 from .translate.resolver import SchemaResolver
-from .translate.search_limits import narrowed_searches
-from .translate.term_joins import check_term_joins
-from .translate.visitor import AlgebraVisitor, collect_query_triples
 
 __all__ = [
     "InlineValues",
@@ -37,8 +32,6 @@ __all__ = [
     "PartitionResult",
     "translate_partition",
 ]
-
-_SCHEMA_WARNING_CODE_PREFIX = "W_SCHEMA_"
 
 
 @dataclass
@@ -135,54 +128,14 @@ def translate(
         Generated AQL plus bind variables and any non-fatal warnings.
     """
     parsed = parse_sparql(sparql, values, bindings)
-    check_extension_iris(parsed.algebra, resolver)
-    # A join on terms its AQL would compare by value alone is answered with
-    # the constants it needs boxed, or refused (#233).
-    term_plan = check_term_joins(parsed.algebra, resolver.ontology, resolver.geometry_datatype)
-    features = query_features(parsed.algebra)
-    builder = AqlQueryBuilder(seed_params=params or {})
-    warn_ignored_dataset(parsed.algebra, builder)
-    # A traversal on a cluster must name what it may reach (ERR 1521).
-    builder.declare_traversal_vertices(resolver.vertex_collections(), resolver.traversal_reach())
-    # This translation's advisories only, even on a resolver reused across
-    # translations (#157).
-    with resolver.collecting_warnings() as resolver_warnings:
-        visitor = AlgebraVisitor(
-            builder=builder,
-            resolver=resolver,
-            explicit_projection=parsed.explicit_projection,
-            describe_resources=parsed.describe_resources,
-            base_iri=parsed.base_iri,
-            tenant_id=tenant_id,
-            query_triples=collect_query_triples(parsed.algebra),
-            unbox_results=not keep_boxes,
-        )
-        visitor.state.term_plan = term_plan
-        visitor.state.narrowed_searches = narrowed_searches(parsed.algebra, resolver.predicates)
-        visitor.visit(parsed.algebra)
-        aql, bind_vars = builder.finalize()
-    # Merge resolver advisories ahead of builder advisories so the UI
-    # renders schema-mapping issues first (operator usually fixes the
-    # mapping, then the AQL warnings often disappear on their own).
-    combined_warnings: list[dict[str, Any]] = list(resolver_warnings) + list(builder.warnings)
-    schema_warnings = [
-        w for w in combined_warnings if str(w.get("code", "")).startswith(_SCHEMA_WARNING_CODE_PREFIX)
-    ]
-    return TranslateResult(
-        aql=aql,
-        bind_vars=bind_vars,
-        warnings=combined_warnings,
-        schema_warnings=schema_warnings,
-        terms={var: term.as_json() for var, term in term_plan.column_terms(boxes_kept=keep_boxes).items()},
-        features=features,
+    out = translate_parsed(
+        parsed, resolver=resolver, params=params, tenant_id=tenant_id, keep_boxes=keep_boxes
     )
-
-
-# Re-exported at module bottom (not top) to avoid a circular import:
-# arango_sparql.partition composes the same pipeline pieces this
-# module does and documents the WP-C2 federation contract.
-from .partition import (  # noqa: E402
-    PartitionProvenance,
-    PartitionResult,
-    translate_partition,
-)
+    return TranslateResult(
+        aql=out.aql,
+        bind_vars=out.bind_vars,
+        warnings=out.warnings,
+        schema_warnings=out.schema_warnings,
+        terms=out.terms,
+        features=query_features(parsed.algebra),
+    )

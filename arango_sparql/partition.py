@@ -45,16 +45,9 @@ from typing import Any
 from rdflib import Literal, URIRef
 
 from .errors import UnsupportedSparqlError
-from .translate.builder import AqlQueryBuilder
-from .translate.dataset_clause import warn_ignored_dataset
-from .translate.extension_iris import check_extension_iris
 from .translate.parser import parse_sparql
+from .translate.pipeline import translate_parsed
 from .translate.resolver import SchemaResolver
-from .translate.search_limits import narrowed_searches
-from .translate.term_joins import check_term_joins
-from .translate.visitor import AlgebraVisitor, collect_query_triples
-
-_SCHEMA_WARNING_CODE_PREFIX = "W_SCHEMA_"
 
 # Conservative IRI guard for text-level VALUES injection: characters
 # that could terminate the ``<…>`` form or smuggle syntax into the
@@ -148,60 +141,35 @@ def translate_partition(
             "DESCRIBE legs are not part of the WP-C2 contract"
         )
 
-    check_extension_iris(parsed.algebra, resolver)
-    term_plan = check_term_joins(
-        parsed.algebra, resolver.ontology, resolver.geometry_datatype
-    )  # #233, as in api.translate
     key_vars = [k.lstrip("?") for k in canonical_keys]
-    builder = AqlQueryBuilder()
-    warn_ignored_dataset(parsed.algebra, builder)
-    # A traversal on a cluster must name what it may reach (ERR 1521).
-    builder.declare_traversal_vertices(resolver.vertex_collections(), resolver.traversal_reach())
-    with resolver.collecting_warnings() as resolver_warnings:  # this translation's only (#157)
-        visitor = AlgebraVisitor(
-            builder=builder,
-            resolver=resolver,
-            explicit_projection=parsed.explicit_projection,
-            base_iri=parsed.base_iri,
-            tenant_id=tenant_id,
-            extra_projection=key_vars,
-            query_triples=collect_query_triples(parsed.algebra),
-            unbox_results=True,
-        )
-        visitor.state.term_plan = term_plan
-        visitor.state.narrowed_searches = narrowed_searches(parsed.algebra, resolver.predicates)
-        visitor.visit(parsed.algebra)
-        aql, bind_vars = builder.finalize()
+    out = translate_parsed(parsed, resolver=resolver, tenant_id=tenant_id, extra_projection=key_vars)
 
     if parsed.explicit_projection is not None:
         projected = [str(v) for v in parsed.explicit_projection]
     else:
         # ``SELECT *`` — mirror _emit_projection's fallback order.
-        projected = list(visitor.state.var_to_expr.keys())
+        projected = list(out.bound_variables)
     for key_var in key_vars:
         if key_var not in projected:
             projected.append(key_var)
 
-    combined_warnings: list[dict[str, Any]] = list(resolver_warnings) + list(builder.warnings)
     return PartitionResult(
-        aql=aql,
-        bind_vars=bind_vars,
+        aql=out.aql,
+        bind_vars=out.bind_vars,
         projected_vars=projected,
         canonical_key_columns={k: k for k in key_vars},
         provenance=PartitionProvenance(
             source=source,
             query_text=effective_sparql,
-            aql=aql,
+            aql=out.aql,
             # Collection bind vars are the leg's read set — the
             # builder routes every collection through @@-binds, so
             # this enumeration is complete by construction.
-            source_objects=sorted({str(v) for k, v in bind_vars.items() if k.startswith("@")}),
+            source_objects=sorted({str(v) for k, v in out.bind_vars.items() if k.startswith("@")}),
         ),
-        warnings=combined_warnings,
-        schema_warnings=[
-            w for w in combined_warnings if str(w.get("code", "")).startswith(_SCHEMA_WARNING_CODE_PREFIX)
-        ],
-        terms={var: term.as_json() for var, term in term_plan.column_terms().items()},
+        warnings=out.warnings,
+        schema_warnings=out.schema_warnings,
+        terms=out.terms,
     )
 
 
