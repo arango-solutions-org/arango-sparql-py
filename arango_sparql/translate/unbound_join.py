@@ -15,14 +15,15 @@ from typing import TYPE_CHECKING
 from rdflib import Variable
 
 from ..errors import AqlEmitError
-from .builder import AqlQueryBuilder, attribute_ref, subject_matches
+from .aql_text import attribute_ref, subject_matches
+from .builder import AqlQueryBuilder
 
 if TYPE_CHECKING:
     from .visitor import AlgebraVisitor
 
 
 def subject_equals(value: str) -> Callable[[str], str]:
-    """The identity join of a document alias to *value* (:func:`subject_matches`)."""
+    """The identity join of a document alias to *value* (:func:`.aql_text.subject_matches`)."""
     return lambda alias: subject_matches(alias, value)
 
 

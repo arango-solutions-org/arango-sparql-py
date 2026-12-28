@@ -38,7 +38,8 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from ..errors import CrossTenantJoinError, UnsupportedSparqlError
-from .builder import AqlQueryBuilder, attribute_ref, is_aql_identifier, type_predicate
+from .aql_text import attribute_ref, is_aql_identifier, type_predicate
+from .builder import AqlQueryBuilder
 
 if TYPE_CHECKING:
     from .resolver import ResolvedClass

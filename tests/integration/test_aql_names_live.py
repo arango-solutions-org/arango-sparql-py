@@ -26,7 +26,7 @@ import pytest
 import yaml
 
 from arango_sparql.api import translate
-from arango_sparql.translate.builder import AQL_RESERVED_NAMES, attribute_ref, object_key
+from arango_sparql.translate.aql_text import AQL_RESERVED_NAMES, attribute_ref, object_key
 from arango_sparql.translate.resolver import SchemaResolver
 from tests.helpers.aql_interp import AQL_RESERVED_OBJECT_KEYS
 from tests.helpers.oxi import drop_null_bindings, normalize_oxi_row, oxi_bindings

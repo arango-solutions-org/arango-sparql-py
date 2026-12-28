@@ -11,7 +11,7 @@ from __future__ import annotations
 import pytest
 
 from arango_sparql.api import translate
-from arango_sparql.translate.builder import subject_in, subject_matches, subject_matches_value, subject_ref
+from arango_sparql.translate.aql_text import subject_in, subject_matches, subject_matches_value, subject_ref
 from arango_sparql.translate.resolver import SchemaResolver
 
 _TTL = """

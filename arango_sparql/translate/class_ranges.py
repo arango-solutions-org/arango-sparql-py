@@ -10,7 +10,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ..errors import SchemaResolutionError, UnsupportedSparqlError
-from .builder import AqlQueryBuilder, is_aql_identifier, type_predicate
+from .aql_text import is_aql_identifier, type_predicate
+from .builder import AqlQueryBuilder
 from .resolver import ResolvedClass, ResolvedProperty
 
 if TYPE_CHECKING:

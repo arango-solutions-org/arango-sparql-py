@@ -46,7 +46,7 @@ from typing import TYPE_CHECKING, Any
 from rdflib import RDF, BNode, Literal, URIRef, Variable
 
 from ..errors import SparqlError, UnsupportedSparqlError
-from .builder import attribute_path_ref
+from .aql_text import attribute_path_ref
 
 if TYPE_CHECKING:
     from .builder import AqlQueryBuilder

@@ -15,7 +15,7 @@ import pytest
 
 from arango_sparql.api import translate
 from arango_sparql.errors import UnsupportedSparqlError
-from arango_sparql.translate.builder import triple_object_is_iri, triple_object_ref
+from arango_sparql.translate.aql_text import triple_object_is_iri, triple_object_ref
 from arango_sparql.translate.resolver import ResolvedClass, SchemaResolver
 
 _DEFAULT = ResolvedClass(iri="http://ex.org/T", collection="triples", style="RPT")

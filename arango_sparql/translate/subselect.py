@@ -52,8 +52,8 @@ from typing import TYPE_CHECKING, Any
 from rdflib import Literal, URIRef, Variable
 
 from ..errors import UnsupportedSparqlError
+from .aql_text import attribute_ref
 from .bind_values import term_to_python
-from .builder import attribute_ref
 from .scan_scope import refuse_graph_var_without_documents
 
 if TYPE_CHECKING:
@@ -395,7 +395,7 @@ def _emit_semi_join(visitor: AlgebraVisitor, var_names: list[str], rows: list[di
     for the same leg). ``NOOPT`` keeps the LET a variable: 5 ms.
 
     A subject is tested in its ``NOT_NULL(_uri, _id)`` form, not
-    :func:`~arango_sparql.translate.builder.subject_in`: the rule does not
+    :func:`.aql_text.subject_in`: the rule does not
     sort an ``IN`` under an ``||``, so that form searched linearly (509 ms
     for 10,000 subjects, against 18 ms).
     """

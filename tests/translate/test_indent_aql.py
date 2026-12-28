@@ -8,7 +8,8 @@ reads nested blocks by this layout, so its exact shape is pinned here.
 from __future__ import annotations
 
 from arango_sparql.translate import copies, minus_exists
-from arango_sparql.translate.builder import AqlQueryBuilder, indent_aql
+from arango_sparql.translate.aql_text import indent_aql
+from arango_sparql.translate.builder import AqlQueryBuilder
 
 
 def test_every_line_is_indented_two_spaces_with_no_trailing_newline() -> None:

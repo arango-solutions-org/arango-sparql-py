@@ -913,7 +913,7 @@ def _apply_label_shape_enrichment(db: Any, bundle: MappingBundle, *, when: datet
     that, and ``doc.labels == @v`` silently matches nothing. One cheap probe
     per LABEL collection (``LIMIT 1``) sets ``typeFieldIsArray`` true/false, so
     the translator emits the index-friendly form for the real shape
-    (``translate/builder.py::type_predicate``) instead of the slower
+    (``translate/aql_text.py::type_predicate``) instead of the slower
     shape-agnostic one. The flag goes into ``physicalMapping`` and is appended
     to the analyzer's OWL as ``phys:typeFieldIsArray``, because the Workbench
     sends that OWL back on every translate.

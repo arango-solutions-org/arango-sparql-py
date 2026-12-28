@@ -46,7 +46,7 @@ from rdflib.collection import Collection
 from ..errors import AqlEmitError, SchemaResolutionError
 from ..geometry_terms import JSON_LITERAL
 from .advisories import AdvisoryLog
-from .builder import parse_flag
+from .aql_text import parse_flag
 from .index_records import GeoIndexes, UriIndexes, analyze_geo_indexes, analyze_uri_indexes
 from .mapping import GeometryMapping, MappingError, RelationshipStyle, property_field_path
 from .predicates import PredicateHandler

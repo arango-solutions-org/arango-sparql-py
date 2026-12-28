@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from rdflib import URIRef, Variable
 
 from ..errors import SchemaResolutionError, UnsupportedSparqlError
-from .builder import subject_matches, subject_matches_value, subject_ref
+from .aql_text import subject_matches, subject_matches_value, subject_ref
 from .class_ranges import class_tests, concrete_classes
 from .copies import CopyRow, copies_interchangeable
 from .resolver import ResolvedClass

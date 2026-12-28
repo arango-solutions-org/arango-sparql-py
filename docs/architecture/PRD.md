@@ -591,7 +591,7 @@ is the real name (`translate/builder.py::bind_collection`).
 **Subject identity.** A document's RDF identity — what a subject or object
 variable binds to, and what joins compare — is its `_uri` when present, else its
 `_id` (`collection/key`): `NOT_NULL(doc._uri, doc._id)`
-(`translate/builder.py::subject_ref`). `_uri` is an RDF-import convention;
+(`translate/aql_text.py::subject_ref`). `_uri` is an RDF-import convention;
 ordinary ArangoDB data has none, and reading `_uri` alone bound every subject to
 `null` and collapsed `COUNT(DISTINCT ?s)` to 1 (issue #18; prod.demo IAM: 1
 instead of 37,516). `_id` needs no invented namespace, is unique and stable in a
@@ -829,7 +829,7 @@ scanned every post per friend and timed out; it now reaches the friend's
 posts (PG, LPG match the oracle), and IC4 went from 5–13 s to 0.01 s.
 
 **Label fields** (`LABEL` style). The type test depends on the field's shape,
-because each form is served by a different index (`translate/builder.py::
+because each form is served by a different index (`translate/aql_text.py::
 type_predicate`, issue #10): `phys:typeFieldIsArray true` → `@v IN doc.f`
 (an array index `f[*]`, as r2g provisions); `false` → `doc.f == @v`; unknown →
 `(doc.f == @v || @v IN doc.f)`, correct for both shapes but unable to use
@@ -1690,7 +1690,7 @@ lexer accepts it bare:
 - a leading underscore is followed by a letter (`_key` and `__x` yes; `_2`, `_` and `_2a` no);
 - it is not an AQL keyword, case-insensitively (`filter`, `desc`, `graph`,
   `in`, `null` and the rest of the 37 words in
-  `translate/builder.py::AQL_RESERVED_NAMES`).
+  `translate/aql_text.py::AQL_RESERVED_NAMES`).
 
 Anything else is **backtick-quoted**, both as an attribute read
 (`` doc.`_2` ``, `` doc.`filter` ``) and as an object key
@@ -1732,7 +1732,7 @@ route's `X-Schema-Warnings-Count` is the count of the translation's
 
 | Code | Trigger |
 | --- | --- |
-| `W_SCHEMA_UNMAPPED_IRI` | A predicate IRI is not declared in the ontology. Resolver falls back to the IRI's local name as the AQL attribute. An attribute name AQL cannot take bare (not an identifier, `_2`-shaped, or an AQL keyword; §6.6.1) is emitted **backtick-quoted** (`` doc.`phys:typeValue` ``), and `HAS()` receives it as a bind variable; a name containing a backtick or backslash cannot be quoted safely and raises `E_SPARQL_UNSUPPORTED` — never bare, invalid AQL (`translate/builder.py::attribute_ref`, mirroring `arango-cypher-py`'s escaped-name rule). In NL generation a fallback name containing `:` is rejected instead (§7.3.2). |
+| `W_SCHEMA_UNMAPPED_IRI` | A predicate IRI is not declared in the ontology. Resolver falls back to the IRI's local name as the AQL attribute. An attribute name AQL cannot take bare (not an identifier, `_2`-shaped, or an AQL keyword; §6.6.1) is emitted **backtick-quoted** (`` doc.`phys:typeValue` ``), and `HAS()` receives it as a bind variable; a name containing a backtick or backslash cannot be quoted safely and raises `E_SPARQL_UNSUPPORTED` — never bare, invalid AQL (`translate/aql_text.py::attribute_ref`, mirroring `arango-cypher-py`'s escaped-name rule). In NL generation a fallback name containing `:` is rejected instead (§7.3.2). |
 | `W_SCHEMA_UNMAPPED_CLASS` | A class IRI the query names is not declared in the ontology. |
 | `W_SCHEMA_AMBIGUOUS_ATTRIBUTE` | Two declared properties share a stored attribute, so a variable predicate reports one IRI for both (the lexically smallest; §6.6). |
 | `W_SCHEMA_UNDECLARED_DOMAIN_CLASS`, `W_SCHEMA_UNDECLARED_RANGE_CLASS` | A property's `rdfs:domain` or `rdfs:range` names a class the ontology does not declare. |

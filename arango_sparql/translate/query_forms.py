@@ -10,9 +10,10 @@ from typing import TYPE_CHECKING, Any
 from rdflib import BNode, Literal, URIRef, Variable
 
 from ..errors import AqlEmitError, SchemaResolutionError, UnsupportedSparqlError
+from .aql_text import attribute_ref, subject_in, subject_ref, triple_object_ref
 from .bgp_order import collect_bgp_triples, peel_solution_wrappers
 from .bind_values import term_to_python
-from .builder import AqlQueryBuilder, attribute_ref, subject_in, subject_ref, triple_object_ref
+from .builder import AqlQueryBuilder
 from .resolver import ResolvedClass
 from .scan_scope import graph_scope_test
 from .tenant_scope import refuse_tenant_scoped_triples, tenant_test

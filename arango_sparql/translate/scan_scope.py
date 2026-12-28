@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 from rdflib import URIRef
 
 from ..errors import UnsupportedSparqlError
-from .builder import attribute_ref
+from .aql_text import attribute_ref
 from .predicates import LoopEmitter, LoopPlan, PredicateCall, resolve_call
 from .resolver import ResolvedClass
 from .tenant_scope import guard_tenants, refuse_tenant_scoped_triples

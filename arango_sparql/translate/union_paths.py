@@ -66,7 +66,7 @@ from rdflib import Variable
 from rdflib.paths import AlternativePath
 
 from ..errors import AqlEmitError
-from .builder import attribute_ref, indent_aql
+from .aql_text import attribute_ref, indent_aql
 from .subjects import subject_homes
 
 if TYPE_CHECKING:

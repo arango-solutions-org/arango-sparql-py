@@ -58,7 +58,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from ..errors import UnsupportedSparqlError
-from .builder import attribute_ref, indent_aql
+from .aql_text import attribute_ref, indent_aql
 from .optional_subquery import bound_variables, certain_variables
 from .subjects import subject_homes
 

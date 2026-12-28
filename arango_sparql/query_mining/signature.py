@@ -11,7 +11,7 @@ the multiset of scalar rows.
 
 A SPARQL query returns **bindings**, and a resource in a binding is not a
 document but its *identity*: ``_uri`` when the document has one, else ``_id``
-(``translate/builder.py::subject_ref`` — the translator's own rule). So the
+(``translate/aql_text.py::subject_ref`` — the translator's own rule). So the
 source's vertices are first mapped to the identities SPARQL would bind for them
 (:func:`resolve_identities`, one ``DOCUMENT()`` lookup through that same
 expression), giving a :class:`Reference`; the SPARQL rows are then read against
@@ -46,7 +46,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..translate.builder import subject_ref
+from ..translate.aql_text import subject_ref
 
 FLOAT_DIGITS = 6
 PASSING = frozenset({"identical", "same_vertices", "same_values"})
@@ -137,7 +137,7 @@ def signature_of(rows: list[Any]) -> ResultSignature:
 def resolve_identities(db: Any, ids: Iterable[str]) -> dict[str, str]:
     """``_id`` → the identity a SPARQL result binds for that document.
 
-    One read-only lookup through :func:`~arango_sparql.translate.builder.subject_ref`,
+    One read-only lookup through :func:`~arango_sparql.translate.aql_text.subject_ref`,
     the expression the translator itself projects, so the two cannot disagree.
     An id whose document is gone keeps its ``_id``.
     """

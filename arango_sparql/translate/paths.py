@@ -70,8 +70,8 @@ from rdflib.paths import (
 )
 
 from ..errors import PATH_DEPTH_EXCEEDED_CODE, UnsupportedSparqlError
+from .aql_text import indent_aql, subject_ref
 from .bind_values import term_to_python
-from .builder import indent_aql, subject_ref
 from .class_ranges import usable_range
 from .edges import bind_vertex_object
 from .graph_nodes import WHAT, emit_graph_nodes, graph_var_in_scope, node_list

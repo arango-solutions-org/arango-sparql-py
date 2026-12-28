@@ -59,12 +59,10 @@ from rdflib import RDF, Literal, URIRef, Variable
 from rdflib.paths import AlternativePath, InvPath, MulPath, Path, SequencePath
 
 from ..errors import UnsupportedSparqlError
+from .aql_text import attribute_ref, indent_aql, is_aql_identifier
 from .bind_values import term_to_python
 from .builder import (
     AqlQueryBuilder,
-    attribute_ref,
-    indent_aql,
-    is_aql_identifier,
 )
 from .class_ranges import class_tests, range_classes, usable_range
 from .resolver import ResolvedClass, ResolvedProperty

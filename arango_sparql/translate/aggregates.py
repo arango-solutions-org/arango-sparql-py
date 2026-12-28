@@ -12,8 +12,8 @@ from typing import TYPE_CHECKING, Any
 from rdflib import Variable
 
 from ..errors import UnsupportedSparqlError
+from .aql_text import subject_ref
 from .bind_values import term_to_python
-from .builder import subject_ref
 from .date_arithmetic import instant
 from .expression_errors import can_be_null
 

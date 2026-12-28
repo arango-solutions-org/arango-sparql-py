@@ -49,7 +49,7 @@ from typing import TYPE_CHECKING, Any
 from rdflib import URIRef, Variable
 
 from ..errors import UnsupportedSparqlError
-from .builder import attribute_ref, indent_aql, triple_object_ref
+from .aql_text import attribute_ref, indent_aql, triple_object_ref
 from .mixed_store import route_subject
 from .resolver import ResolvedClass
 from .rpt_triples import refuse_generated_iri_on_triples

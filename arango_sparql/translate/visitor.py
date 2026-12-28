@@ -27,6 +27,14 @@ from ..errors import (
 )
 from . import three_valued
 from .aggregates import emit_aggregate_join
+from .aql_text import (
+    attribute_path_ref,
+    is_aql_identifier,
+    subject_matches,
+    subject_matches_value,
+    subject_ref,
+    type_predicate,
+)
 from .bgp_order import (
     expression_variable_names,
     is_empty_bgp,
@@ -38,12 +46,6 @@ from .bind_values import term_to_python
 from .binding_state import BindingState
 from .builder import (
     AqlQueryBuilder,
-    attribute_path_ref,
-    is_aql_identifier,
-    subject_matches,
-    subject_matches_value,
-    subject_ref,
-    type_predicate,
 )
 from .copies import drop_repeated_copies, emit_attribute_across_copies
 from .date_arithmetic import date_shift, instant, is_date_shift

@@ -64,7 +64,7 @@ from typing import TYPE_CHECKING
 from rdflib import OWL, RDF, URIRef, Variable
 
 from ..errors import UnsupportedSparqlError
-from .builder import attribute_ref, indent_aql, subject_ref, triple_object_ref
+from .aql_text import attribute_ref, indent_aql, subject_ref, triple_object_ref
 from .class_ranges import class_tests
 from .scan_scope import graph_scope_test
 from .tenant_scope import enforce_classes_tenant_scope, refuse_tenant_scoped_triples, tenant_test

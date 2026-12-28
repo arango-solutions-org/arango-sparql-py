@@ -17,7 +17,7 @@ import pytest
 
 from arango_sparql.api import translate
 from arango_sparql.schema import acquire
-from arango_sparql.translate.builder import parse_flag, type_predicate
+from arango_sparql.translate.aql_text import parse_flag, type_predicate
 from arango_sparql.translate.mapping import MappingBundle
 from arango_sparql.translate.resolver import SchemaResolver
 

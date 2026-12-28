@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from rdflib import URIRef, Variable
 
 from ..errors import SchemaResolutionError, UnsupportedSparqlError
-from .builder import indent_aql, subject_ref
+from .aql_text import indent_aql, subject_ref
 from .edges import walk_edge
 from .optional_crosssubject import emit_rpt_cross_subject_optional, is_rpt_cross_subject_optional
 from .optional_subquery import (

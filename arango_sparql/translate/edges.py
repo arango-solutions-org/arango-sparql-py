@@ -14,14 +14,16 @@ from typing import TYPE_CHECKING, Any
 from rdflib import RDF, URIRef, Variable
 
 from ..errors import SchemaResolutionError, UnsupportedSparqlError
-from .builder import (
-    AqlQueryBuilder,
+from .aql_text import (
     attribute_ref,
     is_aql_identifier,
     subject_matches,
     subject_matches_value,
     subject_ref,
     type_predicate,
+)
+from .builder import (
+    AqlQueryBuilder,
 )
 from .class_ranges import class_tests, concrete_classes, range_classes, usable_range
 from .resolver import ResolvedProperty

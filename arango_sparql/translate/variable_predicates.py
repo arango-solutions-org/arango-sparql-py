@@ -30,8 +30,8 @@ from typing import TYPE_CHECKING, Any
 from rdflib import Literal, URIRef, Variable
 
 from ..errors import AqlEmitError, UnsupportedSparqlError
+from .aql_text import attribute_ref, subject_ref, triple_object_is_iri, triple_object_ref
 from .bind_values import term_to_python
-from .builder import attribute_ref, subject_ref, triple_object_is_iri, triple_object_ref
 from .edges import walk_edge
 from .scan_scope import open_collection
 from .stored_geometry import scanned_value

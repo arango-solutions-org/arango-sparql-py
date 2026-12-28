@@ -18,7 +18,8 @@ import pytest
 
 from arango_sparql.api import translate
 from arango_sparql.errors import SchemaResolutionError, UnsupportedSparqlError
-from arango_sparql.translate.builder import AqlQueryBuilder, attribute_path_ref
+from arango_sparql.translate.aql_text import attribute_path_ref
+from arango_sparql.translate.builder import AqlQueryBuilder
 from arango_sparql.translate.csi import mapping_bundle_from_csi
 from arango_sparql.translate.mapping import MappingError, mapping_from_wire_dict, property_field_path
 from arango_sparql.translate.resolver import SchemaResolver

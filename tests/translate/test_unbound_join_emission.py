@@ -13,7 +13,8 @@ shape and the cases that must not change.
 from __future__ import annotations
 
 from arango_sparql.api import translate
-from arango_sparql.translate.builder import AqlQueryBuilder, subject_matches
+from arango_sparql.translate.aql_text import subject_matches
+from arango_sparql.translate.builder import AqlQueryBuilder
 from arango_sparql.translate.resolver import SchemaResolver
 
 ONTOLOGY = """

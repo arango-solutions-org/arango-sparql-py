@@ -68,8 +68,7 @@ from typing import TYPE_CHECKING, Any
 from rdflib import OWL, RDF, Literal, URIRef, Variable
 
 from ..errors import UnsupportedSparqlError
-from .bind_values import term_to_python
-from .builder import (
+from .aql_text import (
     attribute_ref,
     subject_matches,
     subject_matches_value,
@@ -77,6 +76,7 @@ from .builder import (
     triple_object_is_iri,
     triple_object_ref,
 )
+from .bind_values import term_to_python
 from .class_ranges import class_tests, concrete_classes
 from .resolver import ResolvedClass
 from .rpt_triples import refuse_generated_iri_on_triples

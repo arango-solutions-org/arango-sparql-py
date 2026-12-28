@@ -24,7 +24,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from ..errors import SchemaResolutionError, UnsupportedSparqlError
-from .builder import AqlQueryBuilder, attribute_path_ref
+from .aql_text import attribute_path_ref
+from .builder import AqlQueryBuilder
 from .mapping import GeometryMapping, MappingError, property_geometry
 
 if TYPE_CHECKING:
