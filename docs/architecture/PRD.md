@@ -273,7 +273,7 @@ Source-of-truth modules:
 | Concern | Module |
 | --- | --- |
 | Public translate API | `arango_sparql/api.py` |
-| SPARQL parsing | `arango_sparql/translate/parser.py` |
+| SPARQL parsing | `arango_sparql/translate/parser.py`; rdflib's parser under one process-wide lock in `arango_sparql/sparql_parse.py` (§5.2) |
 | Algebra walker | `arango_sparql/translate/visitor.py` |
 | AQL builder | `arango_sparql/translate/builder.py` |
 | Schema mapping (consumes Mapping Bundle / OWL) | `arango_sparql/translate/resolver.py` |
@@ -371,6 +371,16 @@ The route module `arango_sparql/service/routes/protocol.py` exposes:
 | `GET`  | `/sparql` | (no query) | Service Description as `text/turtle` |
 | `POST` | `/sparql` | body: `application/sparql-query` | Translate + execute; respond per `Accept` |
 | `POST` | `/sparql` | body: `application/x-www-form-urlencoded` with `query=` | Same as above |
+
+**Concurrent requests (#80).** rdflib's SPARQL grammar is shared by every thread
+and is not safe for two of them to use a part of it for the first time at once:
+one overlap can leave every later parse failing until the process restarts. So
+every use of it in this package goes through `arango_sparql/sparql_parse.py`,
+which holds one reentrant lock around the parse alone. The module is public: a
+program that also parses SPARQL with rdflib itself calls its `parse_query`,
+`translate_query` and `prepare_query` in place of rdflib's, or it races this
+package. A query sent to `/sparql` is parsed, translated and executed in a
+worker thread, so the event loop waits neither for the lock nor for ArangoDB.
 
 **Result-format negotiation** must implement RFC 9110 §12.5.1 q-value
 parsing. The default media-type preference list (used when the request
