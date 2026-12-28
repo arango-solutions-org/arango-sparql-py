@@ -103,8 +103,16 @@ analyzer = [
   # finds foreign-key targets behind a name prefix, and adds opt-in allowed
   # values and relational column-to-property references. analyze_physical_schema
   # only gains two optional keywords; no other API this package calls changed.
+  # Ceiling <0.27.0 (2026-12-28, raised together with arango-cypher-py): 0.24
+  # stamps the analyzer's version on each result and keeps a renamed label's raw
+  # value as an alias; 0.25 samples at random on ArangoDB 4.0; 0.26 counts
+  # entities whose type field holds a list (their statistics were 0) and names
+  # that field `labelsField` as well; 0.26.1 marks an entity tied to a tenant only
+  # through relationships `tenant_scoped` (was `global`), so its class now gets
+  # W_SCHEMA_TENANT_NOT_FILTERED. No API this package calls changed except
+  # optional keywords (signatures checked on 0.26.1).
   # tests/test_analyzer_band_parity.py enforces the shared ceiling.
-  "arangodb-schema-analyzer[anthropic,openai]>=0.14.1,<0.24.0",
+  "arangodb-schema-analyzer[anthropic,openai]>=0.14.1,<0.27.0",
 ]
 service = [
   "arango-sparql-py[analyzer]",
