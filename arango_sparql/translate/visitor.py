@@ -12,8 +12,6 @@ builder stays SPARQL-agnostic; everything SPARQL-specific lives here.
 
 from __future__ import annotations
 
-import datetime
-import decimal
 import functools
 import logging
 from collections.abc import Callable, Collection
@@ -37,6 +35,7 @@ from .bgp_order import (
     order_bgp,
     peel_solution_wrappers,
 )
+from .bind_values import term_to_python
 from .binding_state import BindingState
 from .builder import (
     AqlQueryBuilder,
@@ -385,7 +384,7 @@ class AlgebraVisitor:
         if isinstance(term, URIRef):
             return self.builder.bind(str(term), hint="uri")
         if isinstance(term, Literal):
-            return self.builder.bind(_term_to_python(term))
+            return self.builder.bind(term_to_python(term))
         if isinstance(term, BNode):
             return self.builder.bind(f"_:{term}", hint="bnode")
         raise UnsupportedSparqlError(
@@ -1398,7 +1397,7 @@ class AlgebraVisitor:
                     )
                 arg_expr = self._aggregate_arg_expr(agg, pattern_scope)
                 raw_sep = getattr(agg, "separator", None)
-                separator = _term_to_python(raw_sep) if raw_sep is not None else " "
+                separator = term_to_python(raw_sep) if raw_sep is not None else " "
                 sep_bind = self.builder.bind(separator, hint="sep")
                 collect_func = "UNIQUE" if distinct else "PUSH"
                 aggregates.append((agg_alias, f"{collect_func}({arg_expr})"))
@@ -2142,7 +2141,7 @@ class AlgebraVisitor:
                 # triple just re-states what we already knew, no-op.
             elif isinstance(o, (Literal, URIRef)):
                 bind = self.builder.bind(
-                    _term_to_python(o),
+                    term_to_python(o),
                     # The hint only decorates the placeholder name; skip it
                     # for a name that is not an identifier (it used to raise).
                     hint=prop.field_name if is_aql_identifier(prop.field_name) else None,
@@ -2421,7 +2420,7 @@ class AlgebraVisitor:
             self.builder.filter_raw(triple_object_is_iri(triples_alias, rpt_class, uri_bind))
             return
         if isinstance(obj, Literal):
-            val_bind = self.builder.bind(_term_to_python(obj), hint="obj")
+            val_bind = self.builder.bind(term_to_python(obj), hint="obj")
             self.builder.filter_eq(attribute_ref(triples_alias, rpt_class.object_value_column), val_bind)
             return
         raise UnsupportedSparqlError(
@@ -2521,7 +2520,7 @@ class AlgebraVisitor:
         if isinstance(expr, URIRef):
             return self.builder.bind(str(expr), hint="uri")
         if isinstance(expr, Literal):
-            return self.builder.bind(_term_to_python(expr))
+            return self.builder.bind(term_to_python(expr))
 
         name = getattr(expr, "name", None)
         if name is None:
@@ -2798,43 +2797,3 @@ def _is_non_date_literal(term: Any) -> bool:
     """A literal the query writes with a type other than xsd:date /
     xsd:dateTime (a plain string, a number): never a date's equal."""
     return isinstance(term, Literal) and str(term.datatype or XSD.string) not in _DATE_TYPES
-
-
-def _term_to_python(term: Any) -> Any:
-    """Convert an rdflib Literal/URIRef into a JSON-safe Python value.
-
-    Literals use ``Literal.toPython()`` so xsd:integer/xsd:decimal/
-    xsd:dateTime round-trip through ArangoDB as the right primitive
-    type rather than as their lexical form.
-
-    A duration has no JSON form AQL can compare or return with SPARQL's
-    semantics (``P1D`` equals ``PT24H``); it is supported only as the
-    operand of ``date ± duration`` (:meth:`AlgebraVisitor._date_shift`),
-    and refused anywhere else rather than bound as a ``timedelta`` the
-    driver cannot serialise.
-    """
-    if is_duration_literal(term):
-        raise UnsupportedSparqlError(
-            f"an xsd:duration value ({term}) is supported only when added to or "
-            "subtracted from a date or dateTime"
-        )
-    if isinstance(term, Literal):
-        value = term.toPython()
-        # ``xsd:decimal`` round-trips through rdflib as
-        # ``decimal.Decimal``, which neither ``json`` nor python-arango
-        # can serialize as a bind value (live-execution failure:
-        # "Object of type Decimal is not JSON serializable"). AQL has
-        # no decimal type anyway — degrade to float, the same precision
-        # ArangoDB stores.
-        if isinstance(value, decimal.Decimal):
-            return float(value)
-        if isinstance(value, datetime.date | datetime.time):
-            # python-arango JSON-encodes bind values. rdflib converts XSD
-            # date/time literals to Python temporal objects, which are not
-            # JSON serializable; the physical document model stores their
-            # lexical RDF form and the expression layer parses it as needed.
-            return str(term)
-        return value
-    if isinstance(term, URIRef):
-        return str(term)
-    return term

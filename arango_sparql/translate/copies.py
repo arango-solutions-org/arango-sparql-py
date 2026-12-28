@@ -59,6 +59,7 @@ from rdflib import RDF, Literal, URIRef, Variable
 from rdflib.paths import AlternativePath, InvPath, MulPath, Path, SequencePath
 
 from ..errors import UnsupportedSparqlError
+from .bind_values import term_to_python
 from .builder import (
     AqlQueryBuilder,
     attribute_ref,
@@ -430,10 +431,8 @@ def emit_attribute_across_copies(
             builder.filter_raw(f"{existing} IN {elements}")
         return True
     if isinstance(obj, (Literal, URIRef)):
-        from .visitor import _term_to_python
-
         bind = builder.bind(
-            _term_to_python(obj),
+            term_to_python(obj),
             hint=prop.field_name if is_aql_identifier(prop.field_name) else None,
         )
         builder.filter_raw(f"{bind} IN {elements}")

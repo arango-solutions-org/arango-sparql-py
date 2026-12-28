@@ -52,6 +52,7 @@ from typing import TYPE_CHECKING, Any
 from rdflib import Literal, URIRef, Variable
 
 from ..errors import UnsupportedSparqlError
+from .bind_values import term_to_python
 from .builder import attribute_ref
 from .scan_scope import refuse_graph_var_without_documents
 
@@ -309,7 +310,6 @@ def _emit_values(visitor: AlgebraVisitor, values_node: Any) -> None:
 
     # Local import to break the visitor ↔ subselect cycle at
     # module-import time.
-    from .visitor import _term_to_python
 
     rows_python: list[dict[str, Any]] = []
     for row in res:
@@ -324,7 +324,7 @@ def _emit_values(visitor: AlgebraVisitor, values_node: Any) -> None:
                     None
                     if not isinstance(term_by_name.get(name), (URIRef, Literal))
                     else visitor.state.term_plan.box(
-                        name, term_by_name[name], _term_to_python(term_by_name[name])
+                        name, term_by_name[name], term_to_python(term_by_name[name])
                     )
                 )
                 for name in var_names

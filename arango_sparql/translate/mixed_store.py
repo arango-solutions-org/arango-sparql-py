@@ -68,6 +68,7 @@ from typing import TYPE_CHECKING, Any
 from rdflib import OWL, RDF, Literal, URIRef, Variable
 
 from ..errors import UnsupportedSparqlError
+from .bind_values import term_to_python
 from .builder import (
     attribute_ref,
     subject_matches,
@@ -360,10 +361,8 @@ def _table_arm(
         # Either column, as the triples-table reader matches an IRI object.
         builder.filter_raw(triple_object_is_iri(row, table, builder.bind(str(obj), hint="obj")))
     elif isinstance(obj, Literal):
-        from .visitor import _term_to_python
-
         builder.filter_eq(
-            attribute_ref(row, table.object_value_column), builder.bind(_term_to_python(obj), hint="obj")
+            attribute_ref(row, table.object_value_column), builder.bind(term_to_python(obj), hint="obj")
         )
     elif not isinstance(obj, Variable):
         raise UnsupportedSparqlError(
@@ -458,7 +457,6 @@ def _document_object_test(arm: AlgebraVisitor, value: str, obj: Any, *, fan_out:
         raise UnsupportedSparqlError(
             f"object term type {type(obj).__name__!r} is not supported in {triple!r}"
         )
-    from .visitor import _term_to_python
 
-    bind = arm.builder.bind(_term_to_python(obj), hint="obj")
+    bind = arm.builder.bind(term_to_python(obj), hint="obj")
     arm.builder.filter_raw(value_match_expr(arm, value, bind, fan_out=fan_out))

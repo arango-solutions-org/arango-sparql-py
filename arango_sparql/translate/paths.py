@@ -70,6 +70,7 @@ from rdflib.paths import (
 )
 
 from ..errors import PATH_DEPTH_EXCEEDED_CODE, UnsupportedSparqlError
+from .bind_values import term_to_python
 from .builder import indent_aql, subject_ref
 from .class_ranges import usable_range
 from .edges import bind_vertex_object
@@ -837,9 +838,8 @@ def _emit_negated_path(
     if isinstance(obj, (Literal, URIRef)):
         # Local import to avoid circular dependency at module
         # import time — :mod:`visitor` already imports this module.
-        from .visitor import _term_to_python
 
-        obj_bind = visitor.builder.bind(_term_to_python(obj), hint="obj")
+        obj_bind = visitor.builder.bind(term_to_python(obj), hint="obj")
         visitor.builder.filter_eq(value_expr, obj_bind)
         return
     raise UnsupportedSparqlError(
@@ -942,9 +942,8 @@ def _zero_hop_value(visitor: AlgebraVisitor, term: Any) -> str | None:
         return visitor.builder.bind(str(term), hint="uri")
     if isinstance(term, Literal):
         # Local import: :mod:`visitor` imports this module.
-        from .visitor import _term_to_python
 
-        return visitor.builder.bind(_term_to_python(term), hint="term")
+        return visitor.builder.bind(term_to_python(term), hint="term")
     if isinstance(term, Variable):
         name = str(term)
         alias = visitor.state.var_to_doc_alias.get(name)

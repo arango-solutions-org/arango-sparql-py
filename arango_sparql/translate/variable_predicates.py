@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 from rdflib import Literal, URIRef, Variable
 
 from ..errors import AqlEmitError, UnsupportedSparqlError
+from .bind_values import term_to_python
 from .builder import attribute_ref, subject_ref, triple_object_is_iri, triple_object_ref
 from .edges import walk_edge
 from .scan_scope import open_collection
@@ -207,9 +208,8 @@ def _emit_rpt_branch(
     if isinstance(obj, Literal):
         # Local import to avoid circular dependency at module
         # import time — :mod:`visitor` already imports this module.
-        from .visitor import _term_to_python
 
-        val_bind = visitor.builder.bind(_term_to_python(obj), hint="obj")
+        val_bind = visitor.builder.bind(term_to_python(obj), hint="obj")
         visitor.builder.filter_eq(attribute_ref(triples_alias, rpt_class.object_value_column), val_bind)
         return
     raise UnsupportedSparqlError(
@@ -313,9 +313,7 @@ def _emit_attributes_branch(
             visitor.builder.filter_raw(_value_match(visitor, value_expr, existing, lists))
         return
     if isinstance(obj, (Literal, URIRef)):
-        from .visitor import _term_to_python
-
-        obj_bind = visitor.builder.bind(_term_to_python(obj), hint="obj")
+        obj_bind = visitor.builder.bind(term_to_python(obj), hint="obj")
         lists = _list_test(visitor, visitor.builder, key_alias)
         if visitor.resolver.fan_out_list_values or lists is not None:
             visitor.builder.filter_raw(_value_match(visitor, value_expr, obj_bind, lists))
@@ -441,9 +439,7 @@ def _bind_union_object(
         _bind_union_term(visitor, obj, expression)
         return
     if isinstance(obj, (Literal, URIRef)):
-        from .visitor import _term_to_python
-
-        obj_bind = visitor.builder.bind(_term_to_python(obj), hint="obj")
+        obj_bind = visitor.builder.bind(term_to_python(obj), hint="obj")
         visitor.builder.filter_eq(expression, obj_bind)
         return
     raise UnsupportedSparqlError(

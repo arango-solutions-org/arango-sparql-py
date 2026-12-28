@@ -1298,7 +1298,7 @@ class AqlQueryBuilder:
         inner pattern is rdflib's ``values`` algebra node (inline
         binding data — SPARQL 1.1 §10.2). The list rows already
         carry per-variable values as Python primitives (via
-        :func:`_term_to_python`), so the FOR-loop alias's dotted
+        :func:`.bind_values.term_to_python`), so the FOR-loop alias's dotted
         access (``row.<var>``) yields a value with the correct
         Python type without any AQL-side coercion.
         """
