@@ -46,6 +46,7 @@ from rdflib import Literal, URIRef
 
 from .errors import UnsupportedSparqlError
 from .translate.builder import AqlQueryBuilder
+from .translate.dataset_clause import warn_ignored_dataset
 from .translate.extension_iris import check_extension_iris
 from .translate.parser import parse_sparql
 from .translate.resolver import SchemaResolver
@@ -152,6 +153,7 @@ def translate_partition(
     )  # #233, as in api.translate
     key_vars = [k.lstrip("?") for k in canonical_keys]
     builder = AqlQueryBuilder()
+    warn_ignored_dataset(parsed.algebra, builder)
     # A traversal on a cluster must name what it may reach (ERR 1521).
     builder.declare_traversal_vertices(resolver.vertex_collections(), resolver.traversal_reach())
     with resolver.collecting_warnings() as resolver_warnings:  # this translation's only (#157)
