@@ -1144,7 +1144,7 @@ Tested against pyoxigraph in
 `rdf:type` instead is a possible later change; it would need
 cross-validation against pyoxigraph, since a wrong match returns wrong
 rows without an error. Implemented in
-`translate/visitor.py::_refuse_generated_iri_on_triples` and
+`translate/rpt_triples.py::refuse_generated_iri_on_triples` and
 `translate/resolver.py::triples_tables_without_classes`. Tested by
 `tests/translate/test_rpt_generated_iris.py`, and live on both strategies
 by `tests/integration/test_schema_live.py::test_a_detected_triple_store_is_queried_by_class_only_through_an_ontology`.

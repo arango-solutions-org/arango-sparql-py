@@ -98,7 +98,7 @@ def emit_variable_predicate_triple(
     projection. ``?p`` binds to the predicate column directly
     (no FILTER) and ``?o`` to the standard
     ``NOT_NULL(object_uri, object_value)`` expression. Mirrors
-    :meth:`AlgebraVisitor._emit_rpt_property_triple` minus the
+    :func:`.rpt_triples.emit_rpt_property_triple` minus the
     predicate equality FILTER. This emission is W3C-spec-correct.
 
     **PG / LPG / default-collection subject** — an ``ATTRIBUTES()``

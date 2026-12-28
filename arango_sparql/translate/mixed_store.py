@@ -79,6 +79,7 @@ from .builder import (
 )
 from .class_ranges import class_tests, concrete_classes
 from .resolver import ResolvedClass
+from .rpt_triples import refuse_generated_iri_on_triples
 from .scan_scope import graph_scope_test, refuse_graph_var_without_documents
 from .stored_geometry import stored_exists, stored_value
 from .tenant_scope import enforce_classes_tenant_scope, refuse_tenant_scoped_triples, tenant_test
@@ -352,7 +353,7 @@ def _table_arm(
         builder.filter_raw(f"{subject_column} == {subject_expr}")
     predicate_column = attribute_ref(row, table.predicate_column)
     if isinstance(predicate, URIRef):
-        arm._refuse_generated_iri_on_triples(predicate, table.collection, role="predicate")
+        refuse_generated_iri_on_triples(predicate, table.collection, role="predicate")
         builder.filter_eq(predicate_column, builder.bind(str(predicate), hint="pred"))
     scope = graph_scope_test(arm, row)
     if scope is not None:
