@@ -348,12 +348,17 @@ session), 404, 413 (body too large), 429 (rate limit; `detail` is plain text), 5
 | `E_SPARQL_UNSUPPORTED` | `UnsupportedSparqlError` | Translator reached an Algebra node it doesn't yet emit AQL for |
 | `E_PREDICATE` | `UnsupportedSparqlError` | A search predicate (§6.6, caller-registered predicates) is unknown, or is used in a way it cannot answer |
 | `E_GEO` | `UnsupportedSparqlError` | A GeoSPARQL function is unknown, or is called with arguments, a constant or a stored geometry it cannot answer; or a GeoJSON constant is compared with stored data (§6.9.6, which also lists the search codes still to come) |
+| `E_SEARCH_INDEX_MISSING` | `SearchIndexMissingError` | A search asks for a property the service knows no index for, or the request has no schema analysis to find one in (§6.9.6) |
 | `E_SCHEMA_RESOLVE` | `SchemaResolutionError` | An IRI couldn't be mapped to a physical collection / property |
 | `E_AQL_EMIT` | `AqlEmitError` | Builder produced no FOR clause, or a structurally invalid plan |
 | `E_TEMPLATE_BINDING` | `TemplateBindingError` | A SPARQL template's caller-supplied binding is missing or invalid (§7.8) |
 | `E_TRANSLATE_CROSS_TENANT_JOIN` | `CrossTenantJoinError` | A query would join data across tenants (§6.5.1) |
 | `E_SPARQL_PATH_DEPTH` | — (400, at run time) | A property path reached the depth limit (§6.6) |
 | `E_SPARQL` | `SparqlError` | Catch-all base; should never appear unaltered in production |
+
+A query that was answered may carry advisories in `warnings`, each `{code, message}`:
+among them `W_RESULT_TRUNCATED` (§5.2), `W_SEARCH_LIMIT_FIRST` (§6.9.4), and those
+about the schema, which §6.7 lists and `schema_warnings` holds too.
 
 ### 5.2 W3C SPARQL 1.1 Protocol endpoint
 
@@ -431,11 +436,12 @@ and `test_error_bodies.py` enforce):
 | --- | --- | --- | --- |
 | Update form (see above) | `405` | JSON `E_UPDATE_UNSUPPORTED` | `Allow` header set |
 | Malformed SPARQL syntax | `400` | JSON `E_SPARQL_PARSE` | Always `application/json`, `{error, code}`; no line or column |
-| Unsupported algebra (`Service`, etc.) | `422` | JSON `E_TRANSLATE_UNSUPPORTED_ALGEBRA` | Other typed refusals keep their own code (`E_SCHEMA_RESOLVE`, `E_AQL_EMIT`, `E_TRANSLATE_CROSS_TENANT_JOIN`, …) |
+| Unsupported algebra (`Service`, etc.) | `422` | JSON `E_TRANSLATE_UNSUPPORTED_ALGEBRA` | Other typed refusals keep their own code (`E_SCHEMA_RESOLVE`, `E_AQL_EMIT`, `E_TRANSLATE_CROSS_TENANT_JOIN`, `E_SEARCH_INDEX_MISSING`, …) |
 | `Accept` matches nothing supported | `406` | JSON listing supported types | See above |
 | No schema yet (the first analysis is still running, §6.3.5) or acquisition failed | `503` | JSON `E_SCHEMA_UNAVAILABLE` | `Retry-After: 30` header |
 | Query timeout | `504` | JSON `E_TIMEOUT` | Includes `elapsed_ms` |
 | Hard result-row cap exceeded | `200` with truncated body | Result envelope + `X-Schema-Warnings-Count` + warning header `Warning: 299 - "W_RESULT_TRUNCATED row cap <n> reached"` | §8.6 T8 |
+| A search's limit was applied before the rest of the pattern (§6.9.4) | `200` | Result envelope + `Warning: 299 - "W_SEARCH_LIMIT_FIRST …"` | With truncation, one header holds both, separated by a comma |
 | Request body too large | `413` | JSON `E_REQUEST_TOO_LARGE` | `SPARQL_PROTOCOL_MAX_BODY_BYTES` |
 | Tenant header names another tenant (control plane) | `403` | JSON `E_TENANT_MISMATCH` | §8.7 |
 | Project with no mapping whose analysis shows tenants (control plane) | `403` | JSON `E_PROJECT_MAPPING_REQUIRED` | §8.7 |
@@ -470,6 +476,9 @@ Works against `localhost:8529`.
 - the explicit list of supported features
   (`sd:UnionDefaultGraph`, `sd:DereferencesURIs`, the empty set for
   `sd:BasicFederatedQuery`, etc.),
+- the GeoSPARQL functions of §6.9.2 as `sd:extensionFunction`, and as
+  `sd:propertyFeature` each search predicate of §6.9.4 that the connected database
+  has an index for,
 - a link to this PRD as the service's `dcterms:description`.
 
 **CORS posture for browser-resident SPARQL clients** (YASGUI, Microsoft
@@ -1811,7 +1820,7 @@ ordinary SPARQL 1.1 syntax, which rdflib parses unchanged.
 
 `geof:` and `fn:` are reserved: a name in either that nothing answers is
 refused wherever it is written (§6.6, caller-registered predicates). The
-library registers no `fn:` predicate itself. The service will (WP-EXT-SERVICE),
+library registers no `fn:` predicate itself. The service does (§6.9.4),
 and an application that uses the library may register the same handlers under
 names of its own, as contextual-data-fabric does with `cdf:matchesText`.
 
@@ -1958,7 +1967,7 @@ text alone, as it does for every datatype.
 
 | Predicate | Subject list | Object list | Library | Service |
 | --- | --- | --- | --- | --- |
-| `fn:matchesText` | the entity; optionally `?score` (BM25, higher is better) | the property, the words, optionally a limit | ✅ `text_match_handler` | WP-EXT-SERVICE |
+| `fn:matchesText` | the entity; optionally `?score` (BM25, higher is better) | the property, the words, optionally a limit | ✅ `text_match_handler` | ✅ `service/search.py` |
 | `fn:nearText` | the entity; optionally `?score` | the property, the text, `k` (required) | WP-EXT-VEC, `near_text_handler` | WP-EXT-EMBED |
 
 - **The property is the text**, the one a reader would name (`:body`), never
@@ -1978,8 +1987,13 @@ text alone, as it does for every datatype.
 - **The limit and `k` come first.** They count the entity's own matches, before
   the rest of the pattern. "The 10 nearest tickets, open ones only" takes the
   10 nearest and then drops the closed ones, so it can return fewer than 10. A
-  query that does this carries the advisory `W_SEARCH_LIMIT_FIRST`
-  (WP-EXT-SERVICE).
+  query that does this carries the advisory `W_SEARCH_LIMIT_FIRST` (✅,
+  `translate/search_limits.py`), from the library too. What narrows a search is a
+  `FILTER`, `MINUS`, `VALUES`, a joined group or sub-select, a property path, a
+  constant object, another type, or a variable that a second triple also matches.
+  Not reported: a `FILTER` on the search's own score, which drops the matches a
+  limit would drop first; `HAVING`; `OPTIONAL` and `BIND`; and a property that is
+  only read (`:title ?title`), though a match without it is dropped too.
 - **Scope comes before the limit.** The class discriminator, the tenant scope
   (§6.5.1) and the graph scope restrict the search *before* its limit or `k`
   is taken, so another tenant's rows neither appear nor use up places.
@@ -1991,6 +2005,26 @@ text alone, as it does for every datatype.
   library never adds or compares them.
 - One search with a limit or `k` per query in version 1, and the entity's
   loop must be the query's first (§6.6).
+
+**In the service** (✅ for text), every route that translates answers a search
+alike: `/translate`, `/explain`, `/execute`, `/profile`, `/nl-*` and `/sparql`
+give the same AQL for the same query and ontology.
+
+- The views come from the session's schema analysis only (§6.9.5). A mapping sent
+  with the request MUST NOT name one: a view is looked up by the collection and
+  the field that the request's mapping gives the property.
+- With no session, or while the first analysis runs, an RPC route refuses the
+  search with `E_SEARCH_INDEX_MISSING` and says to connect or retry. `/sparql`
+  answers `503` then, as for any query (§5.2).
+- **Known limits.** A project's mapping under a control plane (§8.7) is an
+  imported ontology, which records no views, so text search is refused there. A
+  BM25 score is computed from the statistics of the whole view, so its value
+  depends on documents of other classes and tenants, though none of them is
+  returned. The NL prompt does not offer searches yet (WP-EXT-NL-PROMPT); one the
+  model writes anyway is answered.
+- **Tested** on each route in `tests/sparql_protocol/test_search.py`, and on
+  ArangoDB, from `/connect` to the answers, in
+  `tests/integration/test_search_service_live.py`.
 
 #### 6.9.5 Which properties can be searched
 
@@ -2072,9 +2106,8 @@ translator, the editor and the NL prompt cannot disagree.
   `arango_query_core.search_catalog`, which `arango-cypher-py` is to use too.
 - View, index and analyzer names go to the translator only. The editor and the
   prompt get `Class.property` (§17.4).
-- The users of the catalog follow: the service registers the text handler from
-  it (WP-EXT-SERVICE), then the editor (WP-ED-VOCAB) and the prompt
-  (WP-EXT-NL-PROMPT).
+- The service registers the text handler from it (§6.9.4). The editor
+  (WP-ED-VOCAB) and the prompt (WP-EXT-NL-PROMPT) are to follow.
 
 #### 6.9.6 Refusals
 
@@ -2082,7 +2115,7 @@ translator, the editor and the NL prompt cannot disagree.
 | --- | --- | --- |
 | `E_PREDICATE` | An unknown `fn:` name; a search predicate used as a function or in a property path; wrong arguments; an entity the seam cannot shape (§6.6) | ✅ |
 | `E_GEO` | An unsupported function, unit, argument, constant (§6.9.3) or stored encoding (§6.9.5); a GeoJSON constant compared with stored data (§6.9.3) | ✅ |
-| `E_SEARCH_INDEX_MISSING` | The service has no text or vector index for the property, or the server was started without vector indexes. The message names the property and the kind of index to create. A handler registered directly through the library keeps `E_PREDICATE` | WP-EXT-SERVICE, WP-EXT-VEC |
+| `E_SEARCH_INDEX_MISSING` | The service has no text or vector index for the property, or the server was started without vector indexes. The message names the property, the kind of index to create and the properties that can be searched, never a collection, field or view, because the repair loop sends it to the language model (§17.4). A handler registered directly through the library keeps `E_PREDICATE`, unless its caller passes `missing=` | ✅ for text; WP-EXT-VEC |
 | `E_EMBEDDING_UNAVAILABLE` | No embedding provider is enabled, it timed out or failed, or its model or dimensions do not match the property's | WP-EXT-EMBED |
 
 A search never falls back to something weaker, such as a `CONTAINS` scan in

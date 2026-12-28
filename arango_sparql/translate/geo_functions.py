@@ -71,6 +71,10 @@ _CONSTANT_TYPES: dict[str, tuple[str, ...] | None] = {
 }
 
 
+#: The IRI of every function answered here, for a caller that lists them.
+GEO_FUNCTION_IRIS = tuple(GEOSPARQL_FUNCTION_NAMESPACE + name for name in _CONSTANT_TYPES)
+
+
 def is_geo_function(node: Any) -> bool:
     """Whether *node* calls a function in GeoSPARQL's namespace."""
     return getattr(node, "name", None) == "Function" and str(node.iri).startswith(
@@ -568,6 +572,7 @@ def order_key(visitor: AlgebraVisitor, node: Any) -> str | None:
 
 
 __all__ = [
+    "GEO_FUNCTION_IRIS",
     "GEOSPARQL_FUNCTION_NAMESPACE",
     "GEO_ERROR",
     "GeoScope",

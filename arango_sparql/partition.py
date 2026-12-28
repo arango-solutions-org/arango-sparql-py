@@ -49,6 +49,7 @@ from .translate.builder import AqlQueryBuilder
 from .translate.extension_iris import check_extension_iris
 from .translate.parser import parse_sparql
 from .translate.resolver import SchemaResolver
+from .translate.search_limits import narrowed_searches
 from .translate.term_joins import check_term_joins
 from .translate.visitor import AlgebraVisitor, collect_query_triples
 
@@ -166,6 +167,7 @@ def translate_partition(
             unbox_results=True,
         )
         visitor.state.term_plan = term_plan
+        visitor.state.narrowed_searches = narrowed_searches(parsed.algebra, resolver.predicates)
         visitor.visit(parsed.algebra)
         aql, bind_vars = builder.finalize()
 

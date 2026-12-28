@@ -144,9 +144,13 @@ SPARQL raises a type error (issues #82, #255).
   WKT constant (`translate/geo_functions.py`). Any other `geof:` name is refused
   (`E_GEO`). A geometry in the results is a `geo:geoJSONLiteral`, or a
   `geo:wktLiteral` where the mapping says it is stored as WKT.
-- **Text and vector:** a library caller can register a predicate; a text handler
-  comes with the library. The service registers none yet, so it refuses `fn:` names
-  (`E_PREDICATE`). Status and order of work:
+- **Text:** `fn:matchesText` on every route of the service, over the ArangoSearch
+  views its schema analysis finds (`service/search.py`). A property with no such view
+  is refused (`E_SEARCH_INDEX_MISSING`);
+  [`howto/search-indexes.md`](howto/search-indexes.md) shows how to add one. A
+  library caller registers the handler itself.
+- **Vector:** not in the service yet, which refuses the name (`E_PREDICATE`); a
+  library caller can register a handler. Status and order of work:
   [`search_extensions_plan.md`](architecture/search_extensions_plan.md).
 
 ## 7. Term types / RDF

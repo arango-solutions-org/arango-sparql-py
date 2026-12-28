@@ -182,3 +182,17 @@ def test_rpt_triples_collection_appears_as_named_graph() -> None:
     g = _parse(body)
     iris = {str(o) for o in g.objects(predicate=SD.name)}
     assert "urn:arango-sparql:graph:rdf_triples" in iris
+
+
+def test_geosparql_functions_are_always_listed_and_searches_only_when_given() -> None:
+    plain = _parse(render_service_description(endpoint_url="http://localhost/sparql"))
+    geof = "http://www.opengis.net/def/function/geosparql/"
+    assert {str(o) for o in plain.objects(predicate=SD.extensionFunction)} == {
+        geof + name for name in ("distance", "sfWithin", "sfIntersects", "sfContains")
+    }
+    assert not list(plain.objects(predicate=SD.propertyFeature))
+    iri = "urn:arango-sparql:fn#matchesText"
+    given = _parse(
+        render_service_description(endpoint_url="http://localhost/sparql", property_features=[iri])
+    )
+    assert list(given.objects(predicate=SD.propertyFeature)) == [URIRef(iri)]

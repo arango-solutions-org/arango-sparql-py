@@ -374,18 +374,18 @@ def test_translate_unsupported_feature_returns_422(client: TestClient) -> None:
 
 
 def test_translate_an_unknown_search_predicate_returns_422(client: TestClient) -> None:
-    # The service registers no search predicate yet, so the name is refused
-    # instead of read as a stored attribute (WP-EXT-SAFE).
+    # Refused instead of read as a stored attribute (WP-EXT-SAFE), and told
+    # which name was meant.
     sparql = """
     PREFIX : <http://ex.org/>
     PREFIX fn: <urn:arango-sparql:fn#>
-    SELECT ?s WHERE { ?s a :Person ; fn:matchesText (:name "ann") }
+    SELECT ?s WHERE { ?s a :Person ; fn:matchText (:name "ann") }
     """
     resp = client.post("/translate", json={"sparql": sparql, "ontology_ttl": ONTOLOGY_TTL})
     assert resp.status_code == 422
     detail = resp.json()["detail"]
     assert detail["code"] == "E_PREDICATE"
-    assert "<urn:arango-sparql:fn#matchesText>" in detail["error"]
+    assert "did you mean <urn:arango-sparql:fn#matchesText>?" in detail["error"]
 
 
 def test_translate_malformed_ontology_returns_422(client: TestClient) -> None:

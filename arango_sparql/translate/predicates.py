@@ -45,7 +45,7 @@ from typing import TYPE_CHECKING, Any
 
 from rdflib import RDF, BNode, Literal, URIRef, Variable
 
-from ..errors import UnsupportedSparqlError
+from ..errors import SparqlError, UnsupportedSparqlError
 from .builder import attribute_path_ref
 
 if TYPE_CHECKING:
@@ -209,7 +209,11 @@ class TextIndex:
             raise ValueError("a text index needs a view, an analyzer and at least one field")
 
 
-def text_match_handler(indexes: Mapping[str, TextIndex | Sequence[TextIndex]]) -> PredicateHandler:
+def text_match_handler(
+    indexes: Mapping[str, TextIndex | Sequence[TextIndex]],
+    *,
+    missing: Callable[[PredicateCall], SparqlError] | None = None,
+) -> PredicateHandler:
     """A handler for ``(?entity [?score]) <p> (:property "terms" [limit])``.
 
     ``indexes`` is by collection, with several where its fields are in different
@@ -221,6 +225,9 @@ def text_match_handler(indexes: Mapping[str, TextIndex | Sequence[TextIndex]]) -
     The entity's loop iterates the view, restricted to the
     entity's collection; ``?score`` is BM25; a limit keeps the best-scored
     matches.
+
+    ``missing`` makes the error for a property no index here has, for a caller
+    that can say more than that; by default it is a refusal like the others.
     """
 
     def handle(call: PredicateCall, emit: LoopEmitter) -> LoopPlan:
@@ -240,16 +247,18 @@ def text_match_handler(indexes: Mapping[str, TextIndex | Sequence[TextIndex]]) -
             limit = value
         if len(call.subjects) > 2:
             raise call.refuse("binds at most a score: (?entity ?score)")
-        found = indexes.get(call.collection) or ()
-        candidates = (found,) if isinstance(found, TextIndex) else tuple(found)
-        if not candidates:
-            raise call.refuse(f"collection {call.collection!r} has no text index")
         if call.searched is None:
             raise call.refuse(f"{prop_iri.n3()} is not a mapped datatype property of {call.class_iri}")
         if call.searched.is_field_pair:
             raise call.refuse(f"{prop_iri.n3()} is a point stored in two fields, not text")
         path = call.searched.field_path
+        found = indexes.get(call.collection) or ()
+        candidates = (found,) if isinstance(found, TextIndex) else tuple(found)
         index = next((i for i in candidates if ".".join(path) in i.fields), None)
+        if index is None and missing is not None:
+            raise missing(call)
+        if not candidates:
+            raise call.refuse(f"collection {call.collection!r} has no text index")
         if index is None:
             views = " or ".join(dict.fromkeys(repr(i.view) for i in candidates))
             raise call.refuse(f"view {views} does not index {call.collection}.{'.'.join(path)}")

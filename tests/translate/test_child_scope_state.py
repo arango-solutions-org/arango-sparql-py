@@ -182,7 +182,7 @@ def test_a_sub_select_does_not_receive_an_outer_variable_s_class() -> None:
 # --- every field is accounted for -------------------------------------------
 
 #: What belongs to the whole query: the child holds the parent's own object.
-_SHARED = {"counters", "tenant", "term_plan"}
+_SHARED = {"counters", "narrowed_searches", "tenant", "term_plan"}
 #: What a child of any kind starts with a copy of.
 _EVERY_CHILD = {"tenant_bind_placeholder", "const_subject_rpt_class", "outer_subject_homes"}
 #: What a scope that continues its parent's (UNION arm, OPTIONAL body) adds.
@@ -243,6 +243,7 @@ def _filled_visitor() -> AlgebraVisitor:
     state = visitor.state
     company = visitor.resolver.resolve_class(_uri("Event"))
     state.tenant_bind_placeholder = "@tenant"
+    state.narrowed_searches = frozenset({"v"})
     state.const_subject_rpt_class = {"http://ex.org/x": company}
     state.outer_subject_homes = {"http://ex.org/y": ("Event", company), "v": ("Event", company)}
     state.var_to_expr = {"v": "doc1._uri", "r": "doc2.subject_uri"}

@@ -48,6 +48,15 @@ class SchemaResolutionError(SparqlError):
     code = "E_SCHEMA_RESOLVE"
 
 
+class SearchIndexMissingError(SparqlError):
+    """A search on a property no text or vector index is known to serve
+    (PRD §6.9.6). The query is well formed: what is missing is in the
+    database, or in the analysis of it. Raised by the service, whose search
+    predicates are registered from that analysis."""
+
+    code = "E_SEARCH_INDEX_MISSING"
+
+
 class AqlEmitError(SparqlError):
     """Raised when the AQL builder cannot emit a well-formed query
     (e.g. dangling alias, unbound projection variable)."""

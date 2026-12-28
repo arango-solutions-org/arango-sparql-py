@@ -78,8 +78,10 @@ from ...errors import (
     SparqlParseError,
     UnsupportedSparqlError,
 )
+from ...translate.mapping import MappingBundle
 from ...translate.parser import parse_sparql
 from ...translate.resolver import SchemaResolver
+from ...translate.search_limits import SEARCH_LIMIT_FIRST, SEARCH_LIMIT_FIRST_SUMMARY
 from .. import control_plane, metrics
 from ..analysed_tenants import rests_on_analysis
 from ..app import _PUBLIC_MODE, app
@@ -97,6 +99,7 @@ from ..protocol.results_rdf import render_construct
 from ..protocol.service_description import render_service_description
 from ..protocol.update_detect import is_sparql_update
 from ..recording import record_question
+from ..search import property_features, search_predicates
 from ..security import (
     _check_compute_rate_limit,
     _control_plane_session,
@@ -463,7 +466,7 @@ def _resolver_for_session(session: _Session, tenant_id: str | None = None) -> Sc
     """
 
     if rests_on_analysis(session):
-        return SchemaResolver.from_mapping_bundle(_schema_without_tenants(session))
+        return _resolver_from_bundle(_schema_without_tenants(session))
     try:
         bundle, _cache_hit, _warming = _session_schema(
             session,
@@ -515,7 +518,11 @@ def _resolver_for_session(session: _Session, tenant_id: str | None = None) -> Sc
             headers={"Retry-After": "30"},
         )
 
-    return with_inferred_tenants(SchemaResolver.from_mapping_bundle(bundle), bundle, tenant_id)
+    return with_inferred_tenants(_resolver_from_bundle(bundle), bundle, tenant_id)
+
+
+def _resolver_from_bundle(bundle: MappingBundle) -> SchemaResolver:
+    return SchemaResolver.from_mapping_bundle(bundle, predicates=search_predicates(bundle))
 
 
 def _bundle_for_session(session: _Session):
@@ -632,11 +639,13 @@ def _add_observability_headers(
     aql: str | None,
     show_aql: bool,
     truncated: bool,
+    limit_first: bool,
 ) -> None:
     """Stamp the X-headers documented in PRD §5.2 onto *response*.
-    The ``Warning`` header is added only when the row cap fired
-    (per RFC 9110 §12.5.5; legacy code 299 = "Miscellaneous
-    persistent warning", which the legacy Foxx service used too).
+    The ``Warning`` header is added only when the answer may lack rows: the
+    row cap fired, or a search's limit came first (*limit_first*, §6.9.4).
+    Code 299 = "Miscellaneous persistent warning" (RFC 7234 §5.5), which the
+    legacy Foxx service used too.
     """
 
     response.headers["Vary"] = "Accept"
@@ -649,9 +658,12 @@ def _add_observability_headers(
         # no non-token characters). Clients decode with
         # ``atob(headers["X-Aql-Query-B64"])``.
         response.headers["X-Aql-Query-B64"] = base64.b64encode(aql.encode("utf-8")).decode("ascii")
-    if truncated:
-        # The ``Warning`` value must be quoted per RFC 9110.
-        response.headers["Warning"] = f'299 - "W_RESULT_TRUNCATED row cap {_MAX_RESULT_DOCS} reached"'
+    notes = [f"W_RESULT_TRUNCATED row cap {_MAX_RESULT_DOCS} reached"] if truncated else []
+    if limit_first:
+        notes.append(f"{SEARCH_LIMIT_FIRST} {SEARCH_LIMIT_FIRST_SUMMARY}")
+    if notes:
+        # Each value's text must be quoted.
+        response.headers["Warning"] = ", ".join(f'299 - "{note}"' for note in notes)
 
 
 # ---------------------------------------------------------------------------
@@ -872,6 +884,7 @@ def _execute_protocol_query(request: Request, query: str) -> Response:
         aql=transpiled.aql,
         show_aql=_show_aql_param(request),
         truncated=truncated,
+        limit_first=any(w.get("code") == SEARCH_LIMIT_FIRST for w in transpiled.warnings),
     )
 
     log_endpoint_timing(
@@ -981,6 +994,7 @@ async def _service_description_response(request: Request) -> Response:
     body = render_service_description(
         endpoint_url=endpoint_url,
         bundle=bundle,
+        property_features=property_features(bundle),
     )
     response = PlainTextResponse(content=body, media_type="text/turtle")
     response.headers["Vary"] = "Accept"
