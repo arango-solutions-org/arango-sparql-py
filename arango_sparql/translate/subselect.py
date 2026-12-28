@@ -91,13 +91,13 @@ def _emit_subselect(
 
     Variable scoping follows SPARQL semantics:
 
-    * The inner pattern has its own ``_BindingState`` — inner
+    * The inner pattern has its own ``BindingState`` — inner
       variables that *aren't* in the projection list don't
       escape. A nested ``?p`` inside the sub-SELECT can't be
       referenced from the outer query, exactly as SPARQL §18.2.2
       mandates. We get this for free by spawning a fresh
       :class:`AlgebraVisitor` whose ``state`` is a default
-      ``_BindingState``.
+      ``BindingState``.
     * The inner projection variables (``inner.PV``) become bound
       to ``<row>.<var>`` in the OUTER ``var_to_expr``. If the
       outer scope already binds any of those variables (a shared

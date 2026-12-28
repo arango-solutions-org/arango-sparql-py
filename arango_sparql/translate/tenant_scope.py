@@ -88,7 +88,7 @@ def enforce_classes_tenant_scope(
         if bind is not None and field is not None:
             target.filter_eq(attribute_ref(alias, field), bind)
             # An undecided class's documents pass on the tenant id alone; a
-            # root committed later must be theirs (``_TenantCommitment``).
+            # root committed later must be theirs (``TenantCommitment``).
             admitted = visitor.state.tenant.admitted | {
                 cls.tenant_entity
                 for cls, placeholder in zip(listed, placeholders, strict=True)

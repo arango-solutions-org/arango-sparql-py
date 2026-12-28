@@ -15,10 +15,11 @@ from typing import Any
 import pytest
 
 from arango_sparql.api import translate
+from arango_sparql.translate.binding_state import BindingState
 from arango_sparql.translate.builder import AqlQueryBuilder
 from arango_sparql.translate.resolver import SchemaResolver
 from arango_sparql.translate.union_paths import _spawn_child
-from arango_sparql.translate.visitor import AlgebraVisitor, _BindingState
+from arango_sparql.translate.visitor import AlgebraVisitor
 
 _PREFIXES = """
 @prefix : <http://ex.org/> .
@@ -233,7 +234,7 @@ _PRIVATE = {
 def test_every_binding_state_field_says_what_a_nested_scope_does_with_it() -> None:
     """A new field must be put in one of the groups above, and handled."""
     groups = [_SHARED, _EVERY_CHILD, _CONTINUED, _PRIVATE]
-    assert set().union(*groups) == {f.name for f in dataclasses.fields(_BindingState)}
+    assert set().union(*groups) == {f.name for f in dataclasses.fields(BindingState)}
     assert sum(map(len, groups)) == len(set().union(*groups))
 
 
@@ -276,7 +277,7 @@ def test_a_continued_scope_inherits_copies_of_what_the_groups_say() -> None:
     for name in (_EVERY_CHILD | _CONTINUED) - {"tenant_bind_placeholder"}:
         assert getattr(child, name) == getattr(visitor.state, name), name
         assert getattr(child, name) is not getattr(visitor.state, name), name
-    empty = _BindingState()
+    empty = BindingState()
     for name in _PRIVATE:
         assert getattr(child, name) == getattr(empty, name), name
 
@@ -289,6 +290,6 @@ def test_any_child_inherits_the_query_s_state_and_its_constants_only() -> None:
     assert child.tenant_bind_placeholder == "@tenant"
     assert child.const_subject_rpt_class == visitor.state.const_subject_rpt_class
     assert set(child.outer_subject_homes) == {"http://ex.org/y"}  # not the variable ``?v``
-    empty = _BindingState()
+    empty = BindingState()
     for name in _CONTINUED | _PRIVATE:
         assert getattr(child, name) == getattr(empty, name), name

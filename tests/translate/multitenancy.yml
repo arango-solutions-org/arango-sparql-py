@@ -80,7 +80,7 @@ cases:
     # may join freely. Every FOR receives a tenant FILTER and they
     # all share the same bind placeholder so the tenant value is
     # materialised in ``bind_vars`` exactly once — the cache on
-    # ``_BindingState.tenant_bind_placeholder`` is what guarantees
+    # ``BindingState.tenant_bind_placeholder`` is what guarantees
     # this.
     sparql: |
       PREFIX : <http://ex.org/>

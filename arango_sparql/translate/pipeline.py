@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from .bgp_order import collect_query_triples
 from .builder import AqlQueryBuilder
 from .dataset_clause import warn_ignored_dataset
 from .extension_iris import check_extension_iris
@@ -19,7 +20,7 @@ from .parser import ParsedSparql
 from .resolver import SchemaResolver
 from .search_limits import narrowed_searches
 from .term_joins import check_term_joins
-from .visitor import AlgebraVisitor, collect_query_triples
+from .visitor import AlgebraVisitor
 
 _SCHEMA_WARNING_CODE_PREFIX = "W_SCHEMA_"
 
