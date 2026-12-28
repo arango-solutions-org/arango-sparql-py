@@ -150,7 +150,7 @@ requires-dist = [
     { name = "arango-sparql-py", extras = ["analyzer"], marker = "extra == 'dev'" },
     { name = "arango-sparql-py", extras = ["analyzer"], marker = "extra == 'service'" },
     { name = "arango-sparql-py", extras = ["nl"], marker = "extra == 'dense'" },
-    { name = "arangodb-schema-analyzer", extras = ["anthropic", "openai"], marker = "extra == 'analyzer'", specifier = ">=0.14.1,<0.24.0" },
+    { name = "arangodb-schema-analyzer", extras = ["anthropic", "openai"], marker = "extra == 'analyzer'", specifier = ">=0.14.1,<0.27.0" },
     { name = "fastapi", specifier = ">=0.100.0" },
     { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.24.0" },
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.100.0" },
@@ -186,16 +186,16 @@ deploy = [{ name = "arango-byoc-deploy", git = "https://github.com/ArthurKeen/ar
 
 [[package]]
 name = "arangodb-schema-analyzer"
-version = "0.23.0"
+version = "0.26.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "jsonschema" },
     { name = "pydantic" },
     { name = "python-arango" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/2f/47/03ce68cba441b776c1a260a33016f2a3f1e3f4326a3055bf3db1a1df1682/arangodb_schema_analyzer-0.23.0.tar.gz", hash = "sha256:9d74637084e70ddf33720ec93f87bf5b4216b75afff91bf0a36fc544c323c5ad", size = 513647, upload-time = "2026-12-11T21:03:11.049Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/65/0c/c57600de4ffc9c265a04e3e50c5a786a457282c340ce87d0567d5d3ace69/arangodb_schema_analyzer-0.26.1.tar.gz", hash = "sha256:902aed11e9489ab69006bba40c8e4efb613d90224302956640502561b99402d7", size = 542940, upload-time = "2026-12-28T18:35:40.071Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/98/9f/77694018c3638bc647c0920089dfec464f4b212b5284d021371b5f8980a8/arangodb_schema_analyzer-0.23.0-py3-none-any.whl", hash = "sha256:8e30334c45b8e31e8d0e04bea3d5edfc920ff4ca3c5c2420203df559df7dd1d6", size = 490530, upload-time = "2026-12-11T21:03:09.264Z" },
+    { url = "https://files.pythonhosted.org/packages/91/89/bb01d1d57a7e281171990856f1da55ddcd9c13de3397f87719c4b5a9849f/arangodb_schema_analyzer-0.26.1-py3-none-any.whl", hash = "sha256:a2d9cd12e3f74c4810e52cca82e36d58304f3c07057c7c0c671ce2462b93d45d", size = 512785, upload-time = "2026-12-28T18:35:38.317Z" },
 ]
 
 [package.optional-dependencies]

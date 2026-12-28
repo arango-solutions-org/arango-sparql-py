@@ -120,7 +120,7 @@ W_SCHEMA_HEURISTIC_FALLBACK: str = "W_SCHEMA_HEURISTIC_FALLBACK"
 
 # Pin matches pyproject.toml extras and the README install hint.
 # When this gets bumped, update both call sites in lockstep.
-ANALYZER_VERSION_RANGE: str = ">=0.14.1,<0.24.0"
+ANALYZER_VERSION_RANGE: str = ">=0.14.1,<0.27.0"
 ANALYZER_INSTALL_HINT: str = f"pip install 'arangodb-schema-analyzer{ANALYZER_VERSION_RANGE}'"
 
 Strategy = Literal["auto", "analyzer", "heuristic"]
