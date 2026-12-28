@@ -157,7 +157,13 @@ def test_k_applies_before_the_rest_of_the_pattern_and_says_so() -> None:
         'SELECT ?t WHERE { ?t a :Ticket ; :title "open" . (?t ?s) f:nearText (:body "late" 5) }'
     )
     assert result.aql.index("LIMIT") < result.aql.index("doc1.title")
-    assert [w["code"] for w in result.warnings] == ["W_SEARCH_LIMIT_FIRST"]
+    assert [w["code"] for w in result.warnings] == ["W_SEARCH_LIMIT_FIRST", "W_SEARCH_APPROXIMATE"]
+
+
+def test_the_answer_says_that_a_near_neighbour_can_be_missed() -> None:
+    [warning] = _translate(_ASK).warnings
+    assert warning["code"] == "W_SEARCH_APPROXIMATE"
+    assert "nearText" in warning["message"]
 
 
 @pytest.mark.parametrize(

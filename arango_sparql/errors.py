@@ -57,6 +57,15 @@ class SearchIndexMissingError(SparqlError):
     code = "E_SEARCH_INDEX_MISSING"
 
 
+class EmbeddingUnavailableError(SparqlError):
+    """The service cannot embed the text of a vector search (PRD §6.9.6): no
+    embedding provider is enabled, it failed, or its model is not the one that
+    made the stored embeddings. The query is well formed, so the service
+    answers 503 rather than 422."""
+
+    code = "E_EMBEDDING_UNAVAILABLE"
+
+
 class AqlEmitError(SparqlError):
     """Raised when the AQL builder cannot emit a well-formed query
     (e.g. dangling alias, unbound projection variable)."""

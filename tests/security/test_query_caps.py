@@ -19,6 +19,7 @@ from arango.aql import AQL
 from arango.cursor import Cursor
 from fastapi import HTTPException
 
+from arango_sparql import _env
 from arango_sparql.service import execution
 from arango_sparql.service.execution import (
     DEFAULT_QUERY_TIMEOUT_S,
@@ -36,6 +37,7 @@ pytestmark = pytest.mark.security
 @pytest.fixture(autouse=True)
 def _fresh_warnings() -> None:
     execution._warned.clear()
+    _env._reset_warning_state_for_tests()
 
 
 class _Aql:

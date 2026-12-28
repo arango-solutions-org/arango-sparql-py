@@ -89,7 +89,7 @@ def near_text_handler(
     similarity and inner product rise with nearness, L2 distance falls.
 
     The index is approximate, so a near neighbour can be missed, and there can
-    be fewer than *k*.
+    be fewer than *k*. The translation says so (``W_SEARCH_APPROXIMATE``).
 
     ``embed`` is called once per use of the predicate, when nothing about it is
     left to refuse. ``missing`` makes the error for a property no index here
@@ -120,6 +120,7 @@ def near_text_handler(
             descending=descending,
             limit=emit.bind(asked.count, hint="k"),
             bindings={str(call.subjects[1]): score} if len(call.subjects) == 2 else {},
+            approximate=True,
         )
 
     return handle

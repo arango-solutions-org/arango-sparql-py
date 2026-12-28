@@ -174,8 +174,8 @@ WP-EXT-ED-VOCAB, WP-EXT-ED-CORE, WP-EXT-ED-UI.
 | WP | Change | Done when |
 | --- | --- | --- |
 | **WP-EXT-VEC** ✅ | `near_text_handler(indexes, embed)` in `translate/near_text.py`: cosine, L2 and inner product with the right sort direction, and `nProbe` (20 unless the caller says otherwise). The caller supplies `embed`, so the translator never calls a model provider itself. A mapping's `embedding` key says which text the vectors are of (`of`) and which model made them (`space`); `arango_query_core.search_catalog` reads it, and `vector_indexes(catalog)` gives the handler its indexes | Exact top-k on the fixture for each metric, in both layouts, also through an analysed database; recall@10 of 1.0 on the scale set at the default `nProbe`, 0.63 at ArangoDB's |
-| **WP-EXT-EMBED** | Service embedding provider: model per embedding space, timeout, cache, dimension check | A wrong model or dimension is refused; provider failure is a typed error, not a 500 |
-| **WP-EXT-PRIVACY** | PRD §17: query text now goes to an embedding provider. Off by default, opt-in per deployment | Privacy tests extended; vectors and query text stay out of logs |
+| **WP-EXT-EMBED** ✅ | `service/embeddings.py`: any server with OpenAI's `POST /embeddings`, a model per embedding space, timeout, cache, dimension check. The operator links a text to its embeddings in `EMBEDDING_SPACES`, per database, because neither an analysis nor a request can state it. `fn:nearText` on every route; `W_SEARCH_APPROXIMATE`. `/sparql` runs in a worker thread, so that a slow provider does not hold up other requests (#80) | A wrong model or dimension is refused; provider failure is a typed error, not a 500 |
+| **WP-EXT-PRIVACY** ✅ (with WP-EXT-EMBED) | PRD §17: query text now goes to an embedding provider. Off by default, opt-in per deployment, with an address and key of its own; threats T22 and T23 | Privacy tests extended; vectors and query text stay out of logs |
 
 ### Phase 5 — Natural language
 
@@ -210,11 +210,11 @@ describe what exists, so each changes in the pull request that ships the feature
 | **§6.9 (new)**, App. B | The contract: vocabulary, argument shapes, null handling, top-k order, refusals; ADR-0004 | WP-EXT-SPEC ✅ |
 | §2 Non-goals | Search extensions are in scope while `SERVICE` stays out | WP-EXT-SPEC ✅ |
 | §12.1, §13.1, §16.7 | Upstream keys; the vector test tier; the ArangoDB version and flag vector search needs | WP-EXT-SPEC ✅ |
-| §17.4 | The rules an embedding provider must meet | WP-EXT-SPEC ✅; its settings with WP-EXT-PRIVACY |
-| §5.1, §5.2 | New error codes; Service Description entries; the approximate and limit-first advisories | WP-EXT-SERVICE ✅; the approximate one with WP-EXT-EMBED |
+| §17.4 | The rules an embedding provider must meet | WP-EXT-SPEC ✅; its settings with WP-EXT-PRIVACY ✅ |
+| §5.1, §5.2 | New error codes; Service Description entries; the approximate and limit-first advisories | WP-EXT-SERVICE ✅; the approximate one with WP-EXT-EMBED ✅ |
 | §6.2, §6.7 | `phys:` annotations and CSI keys for geometry and embeddings; the missing-index advisory | WP-EXT-GEO-MAP, WP-EXT-GEO-FN, WP-EXT-VEC |
 | §7.2, §7.4 | NL prompt section and search corpus | WP-EXT-NL-* |
-| §8.6 | Threat model rows: embedding provider; a search match discloses data | WP-EXT-PRIVACY |
+| §8.6 | Threat model rows: embedding provider; a search match discloses data | WP-EXT-PRIVACY ✅ |
 | §10.2, §10.2.1 | Editor vocabulary v2 and completion rules | WP-EXT-ED-* |
 | App. A | New settings | the work package that reads each one |
 

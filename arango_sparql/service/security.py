@@ -43,7 +43,12 @@ from fastapi.responses import JSONResponse
 
 from .._env import read_arango_password, read_arango_url, read_arango_username
 from .._privacy import tenant_name
-from ..errors import ARANGO_ERROR_QUERY_FAIL_CALLED, PATH_DEPTH_EXCEEDED_CODE, SparqlError
+from ..errors import (
+    ARANGO_ERROR_QUERY_FAIL_CALLED,
+    PATH_DEPTH_EXCEEDED_CODE,
+    EmbeddingUnavailableError,
+    SparqlError,
+)
 from . import control_plane
 from .app import _PUBLIC_MODE, _svc_logger, app
 from .platform_auth import (
@@ -681,13 +686,22 @@ def _translate_errors(prefix: str, status_code: int = 500):
         ) from e
 
 
-def _typed_422(exc: SparqlError) -> HTTPException:
-    """The 422 every route returns for a typed :class:`SparqlError`: ``{error, code}``.
+def _typed_refusal(exc: SparqlError) -> HTTPException:
+    """The response every route gives a typed :class:`SparqlError`: ``{error, code}``,
+    with :func:`_refusal_status`.
 
-    Callers ``raise _typed_422(exc) from exc`` and keep their own ``except``
-    tuple, so which errors become a 422 stays explicit per route.
+    Callers ``raise _typed_refusal(exc) from exc`` and keep their own ``except``
+    tuple, so which errors are refusals stays explicit per route.
     """
-    return HTTPException(status_code=422, detail={"error": _sanitize_error(str(exc)), "code": exc.code})
+    return HTTPException(
+        status_code=_refusal_status(exc), detail={"error": _sanitize_error(str(exc)), "code": exc.code}
+    )
+
+
+def _refusal_status(exc: SparqlError) -> int:
+    """422, for a query that cannot be answered as written; 503 where the query is
+    fine and the embedding provider is not (PRD §6.9.6)."""
+    return 503 if isinstance(exc, EmbeddingUnavailableError) else 422
 
 
 @app.exception_handler(RequestValidationError)

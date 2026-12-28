@@ -120,6 +120,9 @@ class LoopPlan:
     """A bind parameter from :meth:`LoopEmitter.bind`."""
     bindings: Mapping[str, str] = field(default_factory=dict)
     """Subject-list variable name → the AQL expression it binds to."""
+    approximate: bool = False
+    """The index can miss a match, as a vector index does. The translation then
+    carries ``W_SEARCH_APPROXIMATE``."""
 
 
 PredicateHandler = Callable[[PredicateCall, LoopEmitter], LoopPlan]

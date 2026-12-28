@@ -61,6 +61,7 @@ from ...translate.owl import (
 )
 from .. import analysed_tenants, control_plane, metrics, schema_warm
 from ..app import app
+from ..embeddings import with_links
 from ..models import (
     OwlSchemaResponse,
     SchemaFingerprintBlock,
@@ -79,7 +80,7 @@ from ..security import (
     _get_session,
     _sanitize_error,
     _Session,
-    _typed_422,
+    _typed_refusal,
     background_database,
 )
 
@@ -597,11 +598,17 @@ def _session_schema(
     Under a governance control plane a session whose project has a mapping uses it (PRD
     §8.7): the project ontology joined to where its data lives, as the control plane
     assembles it. It is never replaced by an analysis of the database, whose terms would
-    differ. Otherwise the database's analyzed schema, read or warmed."""
+    differ. Otherwise the database's analyzed schema, read or warmed.
+
+    Either way with the operator's links from a text to its embeddings (PRD §6.9.5)."""
     pinned = getattr(session, "project_mapping", None)
     if pinned is not None:
-        return _scoped(session.db, pinned, getattr(session, "graph_name", None)), True, False
-    return _read_or_warm(
+        return (
+            _linked(session, _scoped(session.db, pinned, getattr(session, "graph_name", None))),
+            True,
+            False,
+        )
+    bundle, cache_hit, warming = _read_or_warm(
         session.db,
         background_db=lambda: background_database(session),
         strategy=strategy,
@@ -609,6 +616,11 @@ def _session_schema(
         graph_name=getattr(session, "graph_name", None),
         force=force,
     )
+    return bundle and _linked(session, bundle), cache_hit, warming
+
+
+def _linked(session: Any, bundle: MappingBundle) -> MappingBundle:
+    return with_links(bundle, getattr(session.db, "name", "") or "")
 
 
 def _schema_without_tenants(session: Any) -> MappingBundle:
@@ -632,7 +644,7 @@ def _schema_without_tenants(session: Any) -> MappingBundle:
         judged = analysed_tenants.require_no_tenants(
             bundle, analyzer_installed=analyzer_available(), reanalyse=reanalyse
         )
-        return _scoped(db, judged, getattr(session, "graph_name", None))
+        return _linked(session, _scoped(db, judged, getattr(session, "graph_name", None)))
     except HTTPException:
         raise
     except Exception as exc:
@@ -740,7 +752,7 @@ def schema_introspect(
         raise _analyzer_503(exc) from exc
     except MappingError as exc:
         # The analyzer produced a bundle we cannot consume.
-        raise _typed_422(exc) from exc
+        raise _typed_refusal(exc) from exc
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
     if bundle is None:
@@ -849,7 +861,7 @@ def schema_owl(
         )
         raise _analyzer_503(exc) from exc
     except MappingError as exc:
-        raise _typed_422(exc) from exc
+        raise _typed_refusal(exc) from exc
 
     if bundle is None:
         elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
@@ -875,9 +887,9 @@ def schema_owl(
             status="error",
             code=exc.code,
         )
-        raise _typed_422(exc) from exc
+        raise _typed_refusal(exc) from exc
     except MappingError as exc:
-        raise _typed_422(exc) from exc
+        raise _typed_refusal(exc) from exc
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
     warnings = (bundle.metadata or {}).get("warnings") or []
@@ -1057,7 +1069,7 @@ def _schema_summary_impl(
     try:
         bundle = _summary_input_to_bundle(req)
     except MappingError as exc:
-        raise _typed_422(exc) from exc
+        raise _typed_refusal(exc) from exc
     except Exception as exc:
         # Turtle parse failures land here — surface with a typed
         # code so the UI can distinguish "your TTL is malformed"
@@ -1386,7 +1398,7 @@ def schema_force_reacquire(
     except AnalyzerNotInstalledError as exc:
         raise _analyzer_503(exc) from exc
     except MappingError as exc:
-        raise _typed_422(exc) from exc
+        raise _typed_refusal(exc) from exc
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
     summary = _summary_from_bundle(bundle)

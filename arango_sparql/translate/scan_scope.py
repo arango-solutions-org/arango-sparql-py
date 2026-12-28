@@ -81,6 +81,8 @@ def finish_predicate_loop(visitor: AlgebraVisitor, call: PredicateCall, plan: Lo
         visitor.builder.limit_here(plan.limit)
         if str(call.entity) in visitor.state.narrowed_searches:
             visitor.resolver.warn_search_limit_first(call.predicate)
+    if plan.approximate:
+        visitor.resolver.warn_search_approximate(call.predicate)
     for name, expression in bindings.items():
         if name in visitor.state.var_to_expr:
             raise UnsupportedSparqlError(

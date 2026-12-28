@@ -26,6 +26,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from .._env import read_number
 from . import metrics
 
 logger = logging.getLogger("arango_sparql.service.execution")
@@ -59,17 +60,7 @@ def query_timeout_seconds() -> float:
 
     Read on every call, so a test or an operator can change it without a restart.
     """
-    raw = os.getenv(QUERY_TIMEOUT_ENV, "")
-    if not raw.strip():
-        return DEFAULT_QUERY_TIMEOUT_S
-    try:
-        value = float(raw)
-    except ValueError:
-        value = 0.0
-    if value > 0 and value != float("inf"):
-        return value
-    _warn_once(QUERY_TIMEOUT_ENV, raw, DEFAULT_QUERY_TIMEOUT_S)
-    return DEFAULT_QUERY_TIMEOUT_S
+    return read_number(os.getenv(QUERY_TIMEOUT_ENV), name=QUERY_TIMEOUT_ENV, default=DEFAULT_QUERY_TIMEOUT_S)
 
 
 def result_row_cap() -> int:

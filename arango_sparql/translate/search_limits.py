@@ -1,4 +1,7 @@
-"""Which searches the rest of a query narrows after their limit (PRD §6.9.4).
+"""What a search's answer may leave out, and says so (PRD §6.9.4).
+
+A vector index can miss a near neighbour (``W_SEARCH_APPROXIMATE``). The rest of
+this module is about the other advisory, for a search with a limit.
 
 A search's limit counts the entity's own matches, before the rest of the
 pattern. "The 10 best tickets, open ones only" takes the 10 best and then drops
@@ -31,6 +34,10 @@ SEARCH_LIMIT_FIRST = "W_SEARCH_LIMIT_FIRST"
 #: What a client that sees only a header is told.
 SEARCH_LIMIT_FIRST_SUMMARY = "a search's limit was applied before the rest of the pattern"
 
+SEARCH_APPROXIMATE = "W_SEARCH_APPROXIMATE"
+
+SEARCH_APPROXIMATE_SUMMARY = "a search can miss some of the nearest"
+
 _LIST = (RDF.first, RDF.rest)
 
 
@@ -39,6 +46,13 @@ def limit_first_message(predicate: str) -> str:
         f"<{predicate}>: its limit keeps the best matches before the rest of the pattern is applied, "
         "and a match the rest drops is not replaced, so the answer can hold fewer than the limit. To "
         "limit last, leave the limit out of the search and write ORDER BY DESC(?score) LIMIT n"
+    )
+
+
+def approximate_message(predicate: str) -> str:
+    return (
+        f"<{predicate}>: the vector index looks only where the nearest are likely to be, so the answer "
+        "can miss some of them"
     )
 
 
@@ -170,8 +184,11 @@ def _variables(expr: Any) -> Iterator[Any]:
 
 
 __all__ = [
+    "SEARCH_APPROXIMATE",
+    "SEARCH_APPROXIMATE_SUMMARY",
     "SEARCH_LIMIT_FIRST",
     "SEARCH_LIMIT_FIRST_SUMMARY",
+    "approximate_message",
     "limit_first_message",
     "narrowed_searches",
 ]
