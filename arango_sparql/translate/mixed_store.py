@@ -78,6 +78,7 @@ from .builder import (
 )
 from .class_ranges import class_tests, concrete_classes
 from .resolver import ResolvedClass
+from .scan_scope import graph_scope_test, refuse_graph_var_without_documents
 from .stored_geometry import stored_exists, stored_value
 from .tenant_scope import enforce_classes_tenant_scope, refuse_tenant_scoped_triples, tenant_test
 from .unbound_join import emit_unbound_join, fan_out_source, join_maybe_unbound, value_match_expr
@@ -279,11 +280,11 @@ def _bind_graph_variable(visitor: AlgebraVisitor, graph_expr: str) -> None:
     """Inside ``GRAPH ?g``, bind ``?g`` to the graph the triple was read in.
 
     Each arm already holds its store to the scope
-    (:meth:`AlgebraVisitor._graph_scope_test`): a named graph while ``?g`` is
+    (:func:`.scan_scope.graph_scope_test`): a named graph while ``?g`` is
     unbound, ``?g``'s graph once bound, either where it can be unbound. The
     arms did not bind ``?g``, so a read before any other in the group joined
     across graphs and took in the default graph (review of #199; #203). As
-    :meth:`AlgebraVisitor._apply_graph_scope` binds it for a document: the
+    :func:`.scan_scope.apply_graph_scope` binds it for a document: the
     row's graph when ``?g`` has no value, the row's graph where an outer
     OPTIONAL left it unbound (SPARQL 1.1 §18.3), and a refusal when an
     OPTIONAL of the group itself bound it first (#198).
@@ -298,7 +299,7 @@ def _bind_graph_variable(visitor: AlgebraVisitor, graph_expr: str) -> None:
         state.var_to_expr[name] = graph_expr
     elif name in state.maybe_unbound:
         if name in state.graph_vars_unbound_on_entry:
-            visitor._refuse_graph_var_without_documents(name)
+            refuse_graph_var_without_documents(name)
         state.var_to_expr[name] = f"NOT_NULL({existing}, {graph_expr})"
         state.maybe_unbound.discard(name)
 
@@ -352,7 +353,7 @@ def _table_arm(
     if isinstance(predicate, URIRef):
         arm._refuse_generated_iri_on_triples(predicate, table.collection, role="predicate")
         builder.filter_eq(predicate_column, builder.bind(str(predicate), hint="pred"))
-    scope = arm._graph_scope_test(row)
+    scope = graph_scope_test(arm, row)
     if scope is not None:
         builder.filter_raw(scope)
     if isinstance(obj, URIRef):
@@ -404,7 +405,7 @@ def _document_arm(
         builder.filter_raw(subject_matches_value(doc, subject_expr))
     for test in class_tests(arm, builder, doc, list(classes), f"the documents of {collection!r}"):
         builder.filter_raw(test)
-    scope = arm._graph_scope_test(doc)
+    scope = graph_scope_test(arm, doc)
     if scope is not None:
         builder.filter_raw(scope)
     if any(c.tenant_field for c in classes):

@@ -397,8 +397,8 @@ def _spawn_child(visitor: AlgebraVisitor) -> AlgebraVisitor:
     * ``graph_scope`` — the active SPARQL named-graph stack. When
       a ``GRAPH ?g { … }`` wrapper opens a UNION (e.g. the path
       pattern in W3C ``property-path/pp35``), each child arm's
-      ``_open_collection`` calls must see the ``?g`` term on the
-      stack so ``_apply_graph_scope`` can both attach the
+      ``open_collection`` calls must see the ``?g`` term on the
+      stack so ``apply_graph_scope`` can both attach the
       ``alias.<graph_field>`` filter AND bind the graph variable
       into the child's ``var_to_expr``. The standard UNION-emitter
       re-projection then promotes that binding to the outer's

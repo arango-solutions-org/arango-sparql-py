@@ -67,6 +67,7 @@ from .builder import (
 )
 from .class_ranges import class_tests, range_classes, usable_range
 from .resolver import ResolvedClass, ResolvedProperty
+from .scan_scope import graph_scope_test
 from .stored_geometry import stored_exists, stored_value
 from .tenant_scope import enforce_classes_tenant_scope
 from .unbound_join import join_maybe_unbound, record_var_expr
@@ -293,7 +294,7 @@ def drop_repeated_copies(visitor: AlgebraVisitor) -> None:
             probe.filter_raw(f"{attribute_ref(other, graph)} == {attribute_ref(alias, graph)}")
             for test in class_tests(visitor, probe, other, by_collection[earlier], what):
                 probe.filter_raw(test)
-            scope = visitor._graph_scope_test(other)
+            scope = graph_scope_test(visitor, other)
             if scope is not None:
                 probe.filter_raw(scope)
             # Class-tested just above: an unlisted class cannot reach the probe.
@@ -382,7 +383,7 @@ def emit_attribute_across_copies(
         into.filter_raw(f"{inner}._uri == {alias}._uri")
         graph = visitor.resolver.graph_field
         into.filter_raw(f"{attribute_ref(inner, graph)} == {attribute_ref(alias, graph)}")
-        scope = visitor._graph_scope_test(inner)
+        scope = graph_scope_test(visitor, inner)
         if scope is not None:
             into.filter_raw(scope)
         enforce_classes_tenant_scope(visitor, inner, sources[collection], builder=into, class_tested=False)

@@ -12,7 +12,7 @@ exactly the same reason that one does: keeping ``visitor.py`` under
 the 1500-line cap from ``.cursor/rules/modularity-and-structure.mdc``.
 Every helper here takes the visitor instance as its first argument
 and reaches into its public-ish surface
-(``builder``, ``state``, ``_open_collection``, ``_ensure_subject_alias``,
+(``builder``, ``state``, ``open_collection``, ``_ensure_subject_alias``,
 ``record_var_expr``) — the same convention :mod:`paths` uses.
 
 Legacy reference: ``references/arango-sparql/src/lib/pgt-translator.js``
@@ -31,6 +31,7 @@ from rdflib import Literal, URIRef, Variable
 
 from ..errors import AqlEmitError, UnsupportedSparqlError
 from .builder import attribute_ref, subject_ref, triple_object_is_iri, triple_object_ref
+from .scan_scope import open_collection
 from .stored_geometry import scanned_value
 from .tenant_scope import guard_tenants
 from .unbound_join import fan_out_source, record_var_expr, value_match_expr
@@ -176,7 +177,7 @@ def _emit_rpt_branch(
     predicate W3C tests, but the goldens prove the shape).
     """
     rpt_class = visitor.state.var_to_rpt_class[str(subject)]
-    triples_alias = visitor._open_collection(rpt_class.collection, resolved=rpt_class)
+    triples_alias = open_collection(visitor, rpt_class.collection, resolved=rpt_class)
     subj_expr = visitor.state.var_to_expr.get(str(subject))
     if subj_expr is None:  # pragma: no cover - defensive
         raise AqlEmitError(f"RPT variable-predicate triple references unbound subject ?{subject}")

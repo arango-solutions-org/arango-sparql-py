@@ -81,7 +81,7 @@ class BindingState:
     edge → the collections it can be in, for reads that depend on where the
     document is (:meth:`AlgebraVisitor._attribute_source`)."""
     """AQL alias → the class whose collection it was opened as, when one was
-    given (:meth:`AlgebraVisitor._open_collection`)."""
+    given (:func:`.scan_scope.open_collection`)."""
     outer_subject_homes: dict[str, tuple[str, ResolvedClass]] = field(default_factory=dict)
     """Inside a GRAPH: a subject (variable name or IRI) bound to a document
     outside it → that document's collection and class. A subject with no
@@ -246,9 +246,9 @@ class BindingState:
     Pushed by :meth:`AlgebraVisitor.visit_Graph` on entry, popped on
     exit, so nested ``GRAPH { GRAPH { … } }`` (legal but rare SPARQL)
     is handled by stack discipline. Every FOR-emitting site
-    (:meth:`AlgebraVisitor._open_collection` today; extensible to
+    (:func:`.scan_scope.open_collection` today; extensible to
     property-path traversal and RPT readers later) consults the top of
-    this stack via :meth:`AlgebraVisitor._apply_graph_scope` to attach
+    this stack via :func:`.scan_scope.apply_graph_scope` to attach
     the right ``FILTER`` (constant IRI) or variable binding
     (graph-variable).
 

@@ -73,8 +73,16 @@ from .optional_subquery import (
 )
 from .optional_subquery import needs_subquery as needs_optional_subquery
 from .paths import emit_path_triple
-from .predicates import LoopEmitter, LoopPlan, PredicateCall, extract_predicate_calls, resolve_call
+from .predicates import PredicateCall, extract_predicate_calls
 from .resolver import ResolvedClass, ResolvedProperty, SchemaResolver, is_synthetic_iri
+from .scan_scope import (
+    apply_graph_scope,
+    finish_predicate_loop,
+    graph_scope_test,
+    open_collection,
+    open_predicate_loop,
+    refuse_graph_var_without_documents,
+)
 from .stored_geometry import read_property, stored_exists, stored_point
 from .subselect import emit_to_multiset
 from .tenant_scope import (
@@ -532,7 +540,7 @@ class AlgebraVisitor:
                 alias = builder.fresh_alias()
                 builder.for_(alias, collection)
                 builder.filter_raw(subject_in(alias, values))
-                scope = self._graph_scope_test(alias)
+                scope = graph_scope_test(self, alias)
                 if scope is not None:
                     builder.filter_raw(scope)
                 if indexes is not None and indexes.scanned(collection, [collection]):
@@ -563,7 +571,7 @@ class AlgebraVisitor:
             row = child.fresh_alias(prefix="d")
             child.for_(row, table.collection)
             child.filter_raw(f"{attribute_ref(row, table.subject_column)} IN {values}")
-            scope = self._graph_scope_test(row)
+            scope = graph_scope_test(self, row)
             if scope is not None:
                 child.filter_raw(scope)
             child.return_scalar(
@@ -720,7 +728,7 @@ class AlgebraVisitor:
         # (recheck of #198); refuse.
         for name in sorted(self.state.graph_vars_open_on_entry):
             if name in self.state.maybe_unbound:
-                self._refuse_graph_var_without_documents(name)
+                refuse_graph_var_without_documents(name)
         self._emit_optional_side(node, scope_before)
 
     def _emit_optional_side(self, node: Any, scope_before: set[str]) -> None:
@@ -1649,7 +1657,7 @@ class AlgebraVisitor:
     # Push the named-graph term onto the binding state's
     # ``graph_scope`` stack, visit the inner pattern (which may open
     # any number of FORs), then pop. Each FOR opened while the stack
-    # is non-empty consults :meth:`_apply_graph_scope` to attach the
+    # is non-empty consults :func:`.scan_scope.apply_graph_scope` to attach the
     # right filter or variable binding against the document's
     # ``<resolver.graph_field>`` attribute.
     # See ADR-0001 for the storage-model rationale.
@@ -1699,7 +1707,7 @@ class AlgebraVisitor:
                 # documents a required pattern reads, and the translation
                 # has no list of the named graphs to bind it from otherwise,
                 # so it answered with ?g unbound or with the wrong rows (#195).
-                self._refuse_graph_var_without_documents(graph_var)
+                refuse_graph_var_without_documents(graph_var)
         finally:
             # Pop in finally so an exception in the inner pattern
             # doesn't leave the scope stack corrupted for any
@@ -1709,25 +1717,6 @@ class AlgebraVisitor:
             self.state.outer_subject_homes = outer_homes
             self.state.graph_vars_unbound_on_entry = outer_unbound_on_entry
             self.state.graph_vars_open_on_entry = outer_open_on_entry
-
-    @staticmethod
-    def _refuse_graph_var_without_documents(graph_var: str) -> None:
-        """Refuse a ``GRAPH ?g`` group no required pattern of its own binds ?g in.
-
-        SPARQL evaluates the group once per named graph (§18.6), so a graph
-        where its OPTIONAL has no match still gives a row with ?g bound. The
-        translation binds ?g from the documents a pattern reads and has no
-        list of the named graphs, so it would leave ?g unbound or lose rows:
-        a group of only OPTIONAL, FILTER, BIND or a nested ``GRAPH <iri>``,
-        or one whose OPTIONAL binds ?g before a required pattern does
-        (review of #198).
-        """
-        raise UnsupportedSparqlError(
-            f"GRAPH ?{graph_var} needs a required pattern of its own group, before any OPTIONAL "
-            f"in it, that reads ?{graph_var}'s documents (a triple pattern or a sub-SELECT); "
-            f"otherwise the group is evaluated once per named graph, which needs the list of "
-            f"named graphs and is not supported"
-        )
 
     # ------------------------------------------------------------------
     # ToMultiSet — SPARQL sub-SELECT and VALUES. Delegated to
@@ -1995,9 +1984,9 @@ class AlgebraVisitor:
                 return
             call = self.state.pending_calls.pop(str(s), None) if isinstance(s, Variable) else None
             if call is not None:
-                alias, plan = self._open_predicate_loop(call, resolved)
+                alias, plan = open_predicate_loop(self, call, resolved)
             else:
-                alias, plan = self._open_collection(resolved.collection, resolved=resolved), None
+                alias, plan = open_collection(self, resolved.collection, resolved=resolved), None
             if resolved.type_field and resolved.type_value:
                 # Hybrid (multi-class) collection: the mapper emits a
                 # discriminator field; gate the FOR with it so we don't
@@ -2024,7 +2013,7 @@ class AlgebraVisitor:
                 return
             self._bind_subject(s, alias)
             if call is not None and plan is not None:
-                self._finish_predicate_loop(call, plan)
+                finish_predicate_loop(self, call, plan)
             return
 
         # Case 2 — predicate is a fixed IRI (the common ``?s :name ?n`` shape).
@@ -2181,247 +2170,6 @@ class AlgebraVisitor:
             f"predicate={type(p).__name__}, object={type(o).__name__}"
         )
 
-    # ------------------------------------------------------------------
-    # Internal: alias / FOR-clause management
-    # ------------------------------------------------------------------
-    def _open_predicate_loop(self, call: PredicateCall, resolved: ResolvedClass) -> tuple[str, LoopPlan]:
-        """Open the entity's loop as a registered predicate's handler plans it
-        (:mod:`.predicates`); the plan's SORT / LIMIT and bindings follow in
-        :meth:`_finish_predicate_loop`, once the class's own tests are in."""
-        if resolved.shard_family is not None:
-            raise call.refuse(f"{resolved.iri} is sharded across collections; a predicate loop reads one")
-        handler = self.resolver.predicates[call.predicate]
-        prop = None
-        if call.arguments and isinstance(call.arguments[0], URIRef):
-            candidate = self.resolver.resolve_property(call.arguments[0])
-            if not candidate.is_object_property:
-                prop = candidate
-        resolved_call = resolve_call(call, resolved, prop)
-        had_loop = self.builder.has_for_clause()
-        alias = self.builder.fresh_alias()
-        plan = handler(resolved_call, LoopEmitter(self.builder, alias))
-        if (plan.sort is not None or plan.limit is not None) and had_loop:
-            raise call.refuse(
-                "a SORT or LIMIT must apply to the query's first loop; "
-                "here another pattern opens a loop before it"
-            )
-        unknown = sorted(set(plan.bindings) - {str(v) for v in call.subjects[1:]})
-        if unknown:
-            raise call.refuse(f"the handler bound variables not in its subject list: {unknown}")
-        self.builder.for_source(alias, plan.source, search=plan.search, options=plan.options)
-        if self.builder.collection_bound_to(plan.source) != resolved.collection:
-            # Another source (a view can link several collections): only the
-            # class's own documents are its members, whatever the handler
-            # restricts. Before the plan's SORT / LIMIT, so they count the
-            # class's matches. Left out on the collection itself, where it
-            # would only stand between a vector index and its SORT.
-            coll = self.builder.bind(resolved.collection, hint="coll")
-            self.builder.filter_raw(f"IS_SAME_COLLECTION({coll}, {alias})")
-        self.state.doc_to_collection[alias] = resolved.collection
-        self.state.doc_to_class[alias] = resolved
-        self._apply_graph_scope(alias)
-        return alias, plan
-
-    def _finish_predicate_loop(self, call: PredicateCall, plan: LoopPlan) -> None:
-        """The plan's SORT, LIMIT and bindings, in the one form ArangoDB
-        serves from a vector index: one FILTER before the SORT, and the score
-        computed once. Any other form fails the query (ERR 1554) rather than
-        running slowly, so a score that is also bound is a LET."""
-        bindings = dict(plan.bindings)
-        if plan.sort is not None:
-            self.builder.merge_last_filters()
-            sort = plan.sort
-            bound = [name for name, expression in bindings.items() if expression == sort]
-            if bound:
-                sort = self.builder.fresh_alias(prefix="score")
-                self.builder.let(sort, plan.sort)
-                bindings.update(dict.fromkeys(bound, sort))
-            self.builder.sort_here(sort, descending=plan.descending)
-        if plan.limit is not None:
-            self.builder.limit_here(plan.limit)
-            if str(call.entity) in self.state.narrowed_searches:
-                self.resolver.warn_search_limit_first(call.predicate)
-        for name, expression in bindings.items():
-            if name in self.state.var_to_expr:
-                raise UnsupportedSparqlError(
-                    f"?{name}, bound by a registered predicate, is already bound", code="E_PREDICATE"
-                )
-            self.state.var_to_expr[name] = expression
-
-    def _open_collection(
-        self,
-        collection: str,
-        *,
-        resolved: ResolvedClass | None = None,
-    ) -> str:
-        """Mint a fresh alias and emit a FOR clause over *collection*.
-
-        Plain case: emits ``FOR <alias> IN <collection>``. The legacy
-        code dedupes by ``fromClauses`` set; we mint a fresh alias per
-        call for now (the optimizer in ArangoDB collapses identical
-        FORs in the common case). Deduplication can land alongside
-        multi-triple BGP join optimization.
-
-        Sharded case (PRD §6.5.3): when *resolved* is supplied and its
-        :attr:`ResolvedClass.shard_family` is non-``None``, the FOR is
-        replaced by a ``FOR <alias> IN UNION_DISTINCT((FOR a IN
-        @@shard1 RETURN a), …)`` fan-out spanning every family member.
-        Downstream FILTERs / RETURNs reference ``alias`` exactly the
-        way they would for a plain FOR — the union row exposes the
-        same columns as a row from any single shard. The builder also
-        prepends ``WITH @@shard1, @@shard2, …`` to the rendered query
-        so the cluster optimiser locks the family at parse time.
-
-        ``resolved`` is optional because some FOR sites (notably the
-        default-collection fallback in :meth:`_ensure_subject_alias`)
-        have no ``ResolvedClass`` in hand — the default collection
-        cannot, by definition, belong to a customer-declared shard
-        family, so plain FOR is the only correct emission there.
-        """
-        if resolved is not None and resolved.style == "RPT":
-            refuse_tenant_scoped_triples(self, resolved.collection)
-        alias = self.builder.fresh_alias()
-        if resolved is not None and resolved.shard_family is not None:
-            # Sharded class: fan out over every member of the family.
-            # The visitor still tracks the alias under the *base*
-            # collection (the one the resolver selected) so subsequent
-            # joins / tenant scoping match exactly the same way they
-            # would for a single-shard deployment — downstream code
-            # never has to special-case shard fan-out.
-            self.builder.for_sharded(alias, resolved.shard_family)
-        else:
-            self.builder.for_(alias, collection)
-        self.state.doc_to_collection[alias] = collection
-        self.state.doc_collections[alias] = frozenset(
-            resolved.shard_family or (collection,) if resolved is not None else (collection,)
-        )
-        if resolved is not None:
-            self.state.doc_to_class[alias] = resolved
-        # Named-graph scoping: when a SPARQL GRAPH wrapper is active
-        # (visit_Graph pushed onto state.graph_scope), every FOR
-        # opened inside it gets a filter on the document's graph
-        # field. Outside any GRAPH wrapper this is also where
-        # strict default-graph mode (default_graph_includes_named=False)
-        # injects ``FILTER alias.<graph_field> == null`` — kept in
-        # one place so PG / LPG / RPT collections all share the same
-        # scoping recipe. See ADR-0001.
-        self._apply_graph_scope(alias)
-        if resolved is None:
-            # The default collection, opened for a subject no class placed
-            # (and by DESCRIBE): its documents can be of tenant-scoped
-            # classes (an LPG shared collection, a PG default set to one), so
-            # they are held to the tenant like a walked document (#118).
-            guard_tenants(self, alias)
-        return alias
-
-    def _graph_scope_test(self, alias: str) -> str | None:
-        """The FILTER the active named-graph scope puts on *alias*, without
-        binding anything; ``None`` when there is none to apply.
-
-        As :meth:`_apply_graph_scope`, except that a GRAPH variable not bound
-        yet is not bound here (whatever document binds it applies the scope);
-        the document must still be in some named graph (#195).
-        """
-        lhs = attribute_ref(alias, self.resolver.graph_field)
-        if not self.state.graph_scope:
-            return None if self.resolver.default_graph_includes_named else f"{lhs} == null"
-        graph_term = self.state.graph_scope[-1]
-        if isinstance(graph_term, URIRef):
-            return f"{lhs} == {self.builder.bind(str(graph_term), hint='graph')}"
-        existing = self.state.var_to_expr.get(str(graph_term))
-        if existing is None:
-            return f"{lhs} != null"
-        if str(graph_term) in self.state.maybe_unbound:
-            return f"{lhs} != null && ({existing} == null || {lhs} == {existing})"
-        return f"{lhs} == {existing}"
-
-    def _apply_graph_scope(self, alias: str) -> None:
-        """Attach the active named-graph scope to a freshly-opened FOR.
-
-        Called from :meth:`_open_collection` immediately after the FOR
-        is emitted (and after :func:`.tenant_scope.enforce_tenant_scope` runs, so the
-        graph filter sits adjacent to the tenant filter when both
-        apply). Three cases:
-
-        1. **No active GRAPH scope, lax default (the v0.9 default).**
-           ``default_graph_includes_named=True`` — every document is
-           visible regardless of its ``graph_field`` value. Emit
-           nothing; preserves the existing translation goldens'
-           AQL shape.
-        2. **No active GRAPH scope, strict mode.**
-           ``default_graph_includes_named=False`` — restrict to
-           documents in the default graph. Emit
-           ``FILTER alias.<graph_field> == null`` so docs without
-           the attribute (or with it explicitly null) match, named
-           graphs do not.
-        3. **Active GRAPH scope.** The scope term is either a
-           constant ``URIRef`` (one bind variable, one ``FILTER ==``)
-           or a ``Variable``. For a variable: if it's already bound
-           in ``var_to_expr`` (e.g. the GRAPH variable also appears
-           outside the scope), emit an equality filter against the
-           prior binding so the join fires; otherwise this FOR is
-           the canonical binding and we record
-           ``var_to_expr[?g] = alias.<graph_field>`` for downstream
-           SELECT / FILTER / additional FORs to reuse.
-
-           ``GRAPH ?g`` ranges over the *named* graphs only (SPARQL 1.1
-           §13.3): a document whose graph field is null is in the default
-           graph, so it is filtered out (``alias.<graph_field> != null``).
-           Without that FILTER the default graph's documents matched with
-           ``?g`` unbound (#195). A ``?g`` an earlier OPTIONAL or VALUES
-           ``UNDEF`` can leave unbound joins any named graph and takes it
-           (SPARQL 1.1 §18.3), as a VALUES join does
-           (:func:`.subselect._bind_outer_scope`).
-        """
-        graph_field = self.resolver.graph_field
-        lhs = attribute_ref(alias, graph_field)
-        if not self.state.graph_scope:
-            if not self.resolver.default_graph_includes_named:
-                # Strict default-graph mode — match SPARQL §8.3
-                # semantics literally. AQL treats a missing attribute
-                # as null, so this also matches docs that pre-date
-                # the graph_field convention.
-                self.builder.filter_raw(f"{lhs} == null")
-            return
-
-        graph_term = self.state.graph_scope[-1]
-        if isinstance(graph_term, URIRef):
-            bind = self.builder.bind(str(graph_term), hint="graph")
-            self.builder.filter_eq(lhs, bind)
-            return
-
-        # graph_term is a Variable (validated in visit_Graph). Only a named
-        # graph's documents are in scope (#195): ``!= null`` where nothing
-        # else excludes the default graph's.
-        var_name = str(graph_term)
-        existing = self.state.var_to_expr.get(var_name)
-        if existing is not None and var_name in self.state.maybe_unbound:
-            if var_name in self.state.graph_vars_unbound_on_entry:
-                # An OPTIONAL of this GRAPH group bound ?g first.
-                self._refuse_graph_var_without_documents(var_name)
-            # Unbound on this row (an OPTIONAL or VALUES UNDEF outside the
-            # GRAPH): compatible with any named graph, and takes it.
-            self.builder.filter_raw(f"{lhs} != null")
-            self.builder.filter_raw(f"({existing} == null || {lhs} == {existing})")
-            self.state.var_to_expr[var_name] = f"NOT_NULL({existing}, {lhs})"
-            self.state.maybe_unbound.discard(var_name)
-            return
-        if existing is None:
-            # First FOR inside this scope: this alias's graph_field
-            # is the canonical binding for ?g. Downstream sibling FORs
-            # in the same scope will fall into the ``existing`` branch
-            # and emit an equality FILTER, which is how SPARQL's
-            # implicit-join semantics fire for the graph variable.
-            self.builder.filter_raw(f"{lhs} != null")
-            self.state.var_to_expr[var_name] = lhs
-        else:
-            # ?g is already bound — either by a prior FOR in this
-            # same GRAPH scope, or by a sibling pattern outside the
-            # GRAPH wrapper that binds ?g from a different source.
-            # Either way the join is the same shape: equality between
-            # this alias's graph_field and the existing expression.
-            self.builder.filter_raw(f"{lhs} == {existing}")
-
     @staticmethod
     def _refuse_generated_iri_on_triples(iri: Any, table: str, *, role: str) -> None:
         """Refuse a class or predicate IRI the mapping invented
@@ -2472,7 +2220,7 @@ class AlgebraVisitor:
         Mirrors the legacy ``rpt-translator.js`` ``translateSelectRPT``
         loop's first branch.
         """
-        triples_alias = self._open_collection(resolved.collection, resolved=resolved)
+        triples_alias = open_collection(self, resolved.collection, resolved=resolved)
         rdf_type_bind = self.builder.bind(str(RDF.type), hint="rdftype")
         class_bind = self.builder.bind(str(class_iri), hint="cls")
         self.builder.filter_eq(attribute_ref(triples_alias, resolved.predicate_column), rdf_type_bind)
@@ -2604,7 +2352,7 @@ class AlgebraVisitor:
         elif rpt_class is None:
             rpt_class = self.state.var_to_rpt_class[str(subject)]
         self._refuse_generated_iri_on_triples(predicate, rpt_class.collection, role="predicate")
-        triples_alias = self._open_collection(rpt_class.collection, resolved=rpt_class)
+        triples_alias = open_collection(self, rpt_class.collection, resolved=rpt_class)
         # Record the per-class metadata so the OBJECT variable, if
         # bound here, joins through the same column overrides the
         # subject's class declared.
@@ -2982,7 +2730,7 @@ class AlgebraVisitor:
 
         if len(by_collection) == 1:
             ((collection, classes),) = by_collection.items()
-            alias = self._open_collection(collection, resolved=classes[0])
+            alias = open_collection(self, collection, resolved=classes[0])
             for test in class_tests(self, self.builder, alias, classes, "the rdfs:range"):
                 self.builder.filter_raw(test)
             enforce_classes_tenant_scope(self, alias, classes)
@@ -3005,10 +2753,10 @@ class AlgebraVisitor:
             self.builder.for_union(alias, arms, scans_documents=True)
             self.state.doc_collections[alias] = frozenset(by_collection)
             # The named-graph scope applies to the union row, as one
-            # collection's scan applies it (:meth:`_open_collection`): an
+            # collection's scan applies it (:func:`.scan_scope.open_collection`): an
             # unbound ``GRAPH ?g`` is bound here. A per-arm test could only
             # filter, and left ``?g`` unbound (AqlEmitError).
-            self._apply_graph_scope(alias)
+            apply_graph_scope(self, alias)
         if open_value:
             # Bound, the document is the one the value names, so its identity
             # is the same value; unbound, it is whichever document matched.
@@ -3083,7 +2831,7 @@ class AlgebraVisitor:
         the collections of the property's declared ``rdfs:range`` (trusted
         as where the object is stored, PRD §6.1), each read as a document of
         that class would be: its tenant FILTER, and the active named-graph
-        scope (:meth:`_graph_scope_test`) — the scope's graph, not the bound
+        scope (:func:`.scan_scope.graph_scope_test`) — the scope's graph, not the bound
         document's: an object bound outside ``GRAPH :g`` is walked inside it
         from its copy in ``:g``. The bound
         document is kept too when it is in none of those collections, so an
@@ -3117,7 +2865,6 @@ class AlgebraVisitor:
                 by_collection.setdefault(collection, classes)
         if not by_collection:
             return alias
-        in_scope = self._graph_scope_test
         arms = []
         bound = self.builder.create_child()
         inner = bound.fresh_alias()
@@ -3146,7 +2893,7 @@ class AlgebraVisitor:
                     # its copies too returned its value twice (review of #141).
                     child.filter_raw(f"!({stored_exists(child, alias, missing)})")
             child.filter_raw(subject_matches_value(inner, subject_ref(alias)))
-            scope = in_scope(inner)
+            scope = graph_scope_test(self, inner)
             if scope is not None:
                 child.filter_raw(scope)
             # A copy looked up by ``_uri``: no class test holds it to *classes*.
@@ -3237,9 +2984,9 @@ class AlgebraVisitor:
         )
         source = self._every_copy(target, prop.range_iris)
         v_alias, _ = self._walk_edge(prop, source, backwards=True)
-        # What the type pattern's scan applies (:meth:`_open_collection`,
+        # What the type pattern's scan applies (:func:`.scan_scope.open_collection`,
         # then Case 1 of :meth:`_emit_triple`), applied to the vertex.
-        self._apply_graph_scope(v_alias)
+        apply_graph_scope(self, v_alias)
         self.builder.filter_raw(
             f"IS_SAME_COLLECTION({self.builder.bind(resolved.collection, hint='coll')}, {v_alias})"
         )
@@ -3344,7 +3091,7 @@ class AlgebraVisitor:
         if len(by_collection) > 1:
             return self._open_class_union(subject, by_collection, what)
         anchor = classes[0]
-        alias = self._open_collection(anchor.collection, resolved=anchor)
+        alias = open_collection(self, anchor.collection, resolved=anchor)
         for test in class_tests(self, self.builder, alias, classes, what):
             self.builder.filter_raw(test)
         enforce_classes_tenant_scope(self, alias, classes)
@@ -3465,7 +3212,7 @@ class AlgebraVisitor:
             # document; its other attributes are read from all of them (#147).
             self.state.pending_copy_checks.append((alias, by_collection, what))
             self.state.copy_members[alias] = CopyRow(by_collection)
-        self._apply_graph_scope(alias)
+        apply_graph_scope(self, alias)
         enforce_classes_tenant_scope(self, alias, classes)
         guard_relationship_endpoints(self, alias, classes)
         self._bind_opened_subject(subject, alias, matched=match_in_arms)
@@ -3528,7 +3275,7 @@ class AlgebraVisitor:
                     f"'{str(subject)} a :YourClass' so the translator knows "
                     f"which collection to scan."
                 )
-            alias = self._open_collection(self.resolver.default_collection)
+            alias = open_collection(self, self.resolver.default_collection)
             # ``_bind_subject`` joins the new FOR to any prior binding of
             # the variable (the implicit join the SPARQL spec demands).
             self._bind_subject(subject, alias)
@@ -3551,7 +3298,7 @@ class AlgebraVisitor:
                     f"fallback). Give the subject a type pattern ('{str(subject)} "
                     f"a :YourClass'), or map its collection in the ontology."
                 )
-            alias = self._open_collection(self.resolver.default_collection)
+            alias = open_collection(self, self.resolver.default_collection)
             bind = self.builder.bind(str(subject), hint="uri")
             self.builder.filter_raw(subject_matches(alias, bind))
             return alias
@@ -3587,7 +3334,7 @@ class AlgebraVisitor:
         if home is None:
             return None
         collection, resolved = home
-        alias = self._open_collection(collection, resolved=resolved)
+        alias = open_collection(self, collection, resolved=resolved)
         enforce_tenant_scope(self, alias, resolved)
         if isinstance(subject, Variable):
             self._bind_subject(subject, alias)

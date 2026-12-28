@@ -27,7 +27,7 @@ The graph a mapping holds, store by store:
 * **Triples tables** (RPT): each row's subject and object.
 
 Each read is held to what the arms of the path already apply: the active
-named-graph scope (:meth:`AlgebraVisitor._graph_scope_test`; inside ``GRAPH
+named-graph scope (:func:`.scan_scope.graph_scope_test`; inside ``GRAPH
 ?g`` each node carries its graph and binds ``?g``, as :mod:`.mixed_store`'s
 reads do), and the tenant. A document is held to the tenant as a walked
 document is (:func:`.tenant_scope.tenant_test`, #118), a class's members to
@@ -66,6 +66,7 @@ from rdflib import OWL, RDF, URIRef, Variable
 from ..errors import UnsupportedSparqlError
 from .builder import attribute_ref, indent_aql, subject_ref, triple_object_ref
 from .class_ranges import class_tests
+from .scan_scope import graph_scope_test
 from .tenant_scope import enforce_classes_tenant_scope, refuse_tenant_scoped_triples, tenant_test
 from .union_paths import _spawn_child
 from .variable_predicates import attribute_triple_loop, document_triple_arms, refuse_nested_attribute_scan
@@ -196,7 +197,7 @@ def _nodes_return(arm: AlgebraVisitor, node: str, alias: str) -> None:
 
 
 def _scope(arm: AlgebraVisitor, alias: str) -> None:
-    scope = arm._graph_scope_test(alias)
+    scope = graph_scope_test(arm, alias)
     if scope is not None:
         arm.builder.filter_raw(scope)
 

@@ -52,6 +52,7 @@ from ..errors import UnsupportedSparqlError
 from .builder import attribute_ref, indent_aql, triple_object_ref
 from .mixed_store import route_subject
 from .resolver import ResolvedClass
+from .scan_scope import graph_scope_test
 from .tenant_scope import refuse_tenant_scoped_triples
 from .unbound_join import emit_unbound_join
 
@@ -141,7 +142,7 @@ def emit_rpt_cross_subject_optional(visitor: AlgebraVisitor, triple: tuple[Any, 
     # validation interpreter both read it uniformly.
     triples_alias = child.fresh_alias(prefix="doc")
     # A tenant-scoped class on this table makes any read of it unscopable
-    # (RPT rows have no tenant column; #118), as ``_open_collection`` refuses.
+    # (RPT rows have no tenant column; #118), as ``open_collection`` refuses.
     refuse_tenant_scoped_triples(visitor, rpt_class.collection)
     child.for_(triples_alias, rpt_class.collection)
     # Join the OPTIONAL subject to the outer-bound value. The outer
@@ -164,7 +165,7 @@ def emit_rpt_cross_subject_optional(visitor: AlgebraVisitor, triple: tuple[Any, 
     else:
         child.filter_raw(f"{subject_column} == {subject_value_expr}")
     # Inside a GRAPH scope only that graph's triples match, as for every
-    # other read of the table (``_open_collection``); this scan read every
+    # other read of the table (``open_collection``); this scan read every
     # graph's, so an OPTIONAL under ``GRAPH ?g`` bound values stored in the
     # default graph (#195). A ``GRAPH ?g`` no pattern has bound yet would
     # need this scan to bind it per triple; refuse rather than leave it unbound.
@@ -178,7 +179,7 @@ def emit_rpt_cross_subject_optional(visitor: AlgebraVisitor, triple: tuple[Any, 
             f"OPTIONAL over a triples table inside GRAPH ?{graph_scope[-1]} before any pattern binds "
             f"?{graph_scope[-1]} is not supported; put a pattern inside the GRAPH before the OPTIONAL"
         )
-    scope = visitor._graph_scope_test(triples_alias)
+    scope = graph_scope_test(visitor, triples_alias)
     if scope is not None:
         child.filter_raw(scope)
 

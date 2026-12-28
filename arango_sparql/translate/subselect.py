@@ -53,6 +53,7 @@ from rdflib import Literal, URIRef, Variable
 
 from ..errors import UnsupportedSparqlError
 from .builder import attribute_ref
+from .scan_scope import refuse_graph_var_without_documents
 
 if TYPE_CHECKING:
     from .visitor import AlgebraVisitor
@@ -230,7 +231,7 @@ def _inherit_graph_scope(visitor: AlgebraVisitor, child_visitor: AlgebraVisitor,
         return None
     if expr is not None and name in visitor.state.graph_vars_unbound_on_entry:
         # An OPTIONAL of this GRAPH group bound ?g first (review of #198).
-        visitor._refuse_graph_var_without_documents(name)  # noqa: SLF001 - the parent visitor's own check
+        refuse_graph_var_without_documents(name)  # noqa: SLF001 - the parent visitor's own check
     if _has_whole_result_modifier(inner):
         raise UnsupportedSparqlError(
             f"a sub-SELECT with LIMIT, OFFSET or an aggregate inside GRAPH ?{name}, before a pattern of "
