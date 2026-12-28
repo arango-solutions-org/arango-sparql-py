@@ -72,6 +72,7 @@ from rdflib.paths import (
 from ..errors import PATH_DEPTH_EXCEEDED_CODE, UnsupportedSparqlError
 from .builder import indent_aql, subject_ref
 from .class_ranges import usable_range
+from .edges import bind_vertex_object
 from .graph_nodes import WHAT, emit_graph_nodes, graph_var_in_scope, node_list
 from .stored_geometry import scanned_value
 from .subjects import ensure_subject_alias, record_vertex_home
@@ -538,7 +539,7 @@ def _walked_back_from_document(visitor: AlgebraVisitor, start: Any, end: Any) ->
 
     With the start a variable nothing has bound, the edge triple walks back
     from its object when that is a document
-    (:meth:`AlgebraVisitor._reverse_traversal_source`). An end bound to a
+    (:func:`.edges._reverse_traversal_source`). An end bound to a
     document (or a constant read as one) can be one row per copy of its IRI
     (an entity of two classes, ``copies.copies_interchangeable``), and the
     walk back from each row's own document is what keeps one answer per
@@ -585,7 +586,7 @@ def _emit_edge_closure_arm(visitor: AlgebraVisitor, start: Any, prop: Any, end: 
       null`` spares the start, which ArangoDB's ``PRUNE`` also sees at
       depth 0 and which the arms never test this way).
     * The end is bound as the last hop's object is
-      (:meth:`AlgebraVisitor._bind_vertex_object`): a fresh variable takes
+      (:func:`.edges.bind_vertex_object`): a fresh variable takes
       the vertex, a constant or a bound variable is compared by IRI.
 
     ``uniqueVertices: "global"`` reaches each vertex once, breadth first,
@@ -665,7 +666,7 @@ def _emit_edge_closure_arm(visitor: AlgebraVisitor, start: Any, prop: Any, end: 
     builder.for_inline(reached, f"APPEND({reach}, {back})")
     visitor.state.doc_to_collection[reached] = prop.edge_collection
     record_vertex_home(visitor, reached, usable_range(visitor, prop))
-    visitor._bind_vertex_object(end, reached, prop)
+    bind_vertex_object(visitor, end, reached, prop)
 
 
 def _edge_count_message(path: str, edge_collection: str) -> str:

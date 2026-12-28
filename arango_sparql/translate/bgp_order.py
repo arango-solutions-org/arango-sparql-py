@@ -97,7 +97,7 @@ def iter_bgp_order(
          follow themselves;
       2. an edge walked backwards into its subject's class (*walks*, asked
          again before each choice, after the caller emitted the previous
-         triple: :meth:`AlgebraVisitor._class_walk`). ``?post :hasCreator
+         triple: :func:`.edges.class_walk`). ``?post :hasCreator
          ?foaf ; a :Post`` with ``?foaf`` a document reaches the friend's
          posts from the friend instead of scanning every post per friend
          (LDBC IC10), and the walk applies the type pattern's tests itself;

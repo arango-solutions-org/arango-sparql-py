@@ -57,7 +57,7 @@ def record_vertex_home(
     The collections of those classes, however many, are recorded too: the
     declared range (domain) is trusted as where the vertex is stored (PRD
     §6.1), so an attribute read knows it needs no other copy
-    (:meth:`_attribute_source`)."""
+    (:func:`.edges.attribute_source`)."""
     try:
         classes = concrete_classes(visitor, class_iris, domain_of=domain_of)
     except SchemaResolutionError:

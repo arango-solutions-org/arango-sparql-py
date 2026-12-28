@@ -31,6 +31,7 @@ from rdflib import Literal, URIRef, Variable
 
 from ..errors import AqlEmitError, UnsupportedSparqlError
 from .builder import attribute_ref, subject_ref, triple_object_is_iri, triple_object_ref
+from .edges import walk_edge
 from .scan_scope import open_collection
 from .stored_geometry import scanned_value
 from .subjects import ensure_subject_alias
@@ -360,7 +361,7 @@ def document_triple_arms(
                 f"object property {prop.iri!r} uses GENERIC_WITH_TYPE without both typeField and typeValue"
             )
         child = visitor.builder.create_child()
-        vertex_alias, _ = visitor._walk_edge(prop, subject_alias, child)
+        vertex_alias, _ = walk_edge(visitor, prop, subject_alias, child)
         # The far vertex is held to the tenant like any walked document (#118).
         guard_tenants(visitor, vertex_alias, child)
         predicate_bind = child.bind(prop.iri, hint="predicate")

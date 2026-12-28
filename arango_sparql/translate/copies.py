@@ -28,7 +28,7 @@ filtered the rows (:func:`drop_repeated_copies`). Its attribute reads
   read ``content`` from their own document.
 
 An edge walked back into such a row starts from every copy in the range and
-the members (``AlgebraVisitor._every_copy``); with no range, the members. So
+the members (``edges._every_copy``); with no range, the members. So
 does a property path into it (:func:`path_into_subject`, #242), whose other
 arms meet it forwards by IRI.
 
@@ -99,7 +99,7 @@ def copies_interchangeable(visitor: AlgebraVisitor, subject: Any) -> bool:
     pattern, an attribute read (compared, or read from every copy), an edge
     into it whose property declares its range, or a property path into it
     (:func:`path_into_subject`): the walk back starts from every copy in the
-    range and the members (``AlgebraVisitor._every_copy``), and a walk
+    range and the members (``edges._every_copy``), and a walk
     forward joins on the IRI. A walk out of the subject, a path out of it, a
     variable predicate, an edge into it with no usable range, a symmetric
     edge (walked out of it too), a DESCRIBE of it, or an unbound
@@ -160,7 +160,7 @@ def path_into_subject(visitor: AlgebraVisitor, path: Path, *, at_object: bool) -
 
     The step next to that end decides. An edge into the subject (``:p`` at
     the object end, ``^:p`` at the subject end) is walked back from every
-    copy of a union row (``AlgebraVisitor._every_copy``: the members, and
+    copy of a union row (``edges._every_copy``: the members, and
     the range when one is declared) or walked forward to a vertex compared
     by IRI; the steps further away never touch the subject's document, and a
     zero-length arm (``:p*``) binds its IRI. An edge out of it (walked from

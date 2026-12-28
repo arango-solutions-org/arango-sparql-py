@@ -79,7 +79,7 @@ class BindingState:
     """AQL alias of a row that is one of several collections' documents (a
     union of a class's members, a range lookup across collections) or an
     edge → the collections it can be in, for reads that depend on where the
-    document is (:meth:`AlgebraVisitor._attribute_source`)."""
+    document is (:func:`.edges.attribute_source`)."""
     """AQL alias → the class whose collection it was opened as, when one was
     given (:func:`.scan_scope.open_collection`)."""
     outer_subject_homes: dict[str, tuple[str, ResolvedClass]] = field(default_factory=dict)
