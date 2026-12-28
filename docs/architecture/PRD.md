@@ -277,7 +277,7 @@ Source-of-truth modules:
 | Algebra walker | `arango_sparql/translate/visitor.py` |
 | AQL builder | `arango_sparql/translate/builder.py` |
 | Schema mapping (consumes Mapping Bundle / OWL) | `arango_sparql/translate/resolver.py` |
-| Search extensions (§6.9) | `arango_sparql/translate/extension_iris.py` (reserved names), `arango_sparql/translate/geo_functions.py`, `arango_sparql/translate/predicates.py` |
+| Search extensions (§6.9) | `arango_sparql/translate/extension_iris.py` (reserved names), `arango_sparql/translate/geo_functions.py`, `arango_sparql/translate/predicates.py` (text), `arango_sparql/translate/near_text.py` (vector) |
 | Schema detection (heuristic + analyzer + RPT extension) | `arango_sparql/schema/detect.py`, `arango_sparql/schema/acquire.py` (the RPT detector is `detect.py::detect_rpt_pattern`) |
 | Schema cache | `arango_sparql/schema/cache.py` (in process), `arango_sparql/schema/persistent_cache.py` (stored in ArangoDB) |
 | Typed errors | `arango_sparql/errors.py` |
@@ -910,7 +910,7 @@ because a reader of those versions would bind the whole list as one value
 A CSI property mapping is strict in every version: besides `field` and `path`
 it may hold only the descriptive extras producers write today (`type`,
 `indexed`, `unique`, `required`, `role`, `sentinelValues`, `numericLike`,
-`sampleValues`, `multiValued`), `geometry` (§6.9.5, in every version), or an ignorable `x-` key, and anything else is refused, since
+`sampleValues`, `multiValued`), `geometry` and `embedding` (§6.9.5, in every version), or an ignorable `x-` key, and anything else is refused, since
 an ignored location key is how a reader answers from the wrong field
 (`translate/csi.py`). The rest of a CSI document keeps the schema's additive
 rule. A property that sets both forms, or a malformed path, is refused (`MappingError` at import, `SchemaResolutionError`
@@ -1980,7 +1980,7 @@ text alone, as it does for every datatype.
 | Predicate | Subject list | Object list | Library | Service |
 | --- | --- | --- | --- | --- |
 | `fn:matchesText` | the entity; optionally `?score` (BM25, higher is better) | the property, the words, optionally a limit | ✅ `text_match_handler` | ✅ `service/search.py` |
-| `fn:nearText` | the entity; optionally `?score` | the property, the text, `k` (required) | WP-EXT-VEC, `near_text_handler` | WP-EXT-EMBED |
+| `fn:nearText` | the entity; optionally `?score` | the property, the text, `k` (required) | ✅ `near_text_handler` | WP-EXT-EMBED |
 
 - **The property is the text**, the one a reader would name (`:body`), never
   the attribute that holds the embedding. The mapping says which embedding and
@@ -1991,11 +1991,16 @@ text alone, as it does for every datatype.
 - **`fn:nearText`**: the `k` entities whose embeddings are nearest the text's.
   `?score` is the index's own metric: cosine similarity and inner product rise
   with nearness, L2 distance falls, and "nearest" MUST follow the metric. A raw
-  vector is not accepted in version 1.
+  vector is not accepted in version 1. There can be fewer than `k` answers.
 - **The text is embedded with the model that made the stored embeddings.** A
   different model, or a different number of dimensions, MUST be refused. The
   translator never calls a model provider: its caller supplies the embedding
-  function.
+  function, which is given the index with its embedding space (§6.9.5) and is
+  called only when nothing else about the search is left to refuse. In the
+  library (✅, `translate/near_text.py`) an embedding of another length, one
+  with a value that is not a finite number, and one of all zeros where the
+  metric is not L2 are refused with `E_PREDICATE`; ArangoDB scores every
+  document 0 against a zero vector and would answer with any `k` of them.
 - **The limit and `k` come first.** They count the entity's own matches, before
   the rest of the pattern. "The 10 nearest tickets, open ones only" takes the
   10 nearest and then drops the closed ones, so it can return fewer than 10. A
@@ -2010,7 +2015,10 @@ text alone, as it does for every datatype.
   (§6.5.1) and the graph scope restrict the search *before* its limit or `k`
   is taken, so another tenant's rows neither appear nor use up places.
 - **Vector results are approximate**: the index looks in some of its cells
-  (`nProbe`), so a near neighbour can be missed. The response MUST say so with
+  (`nProbe`), so a near neighbour can be missed. The handler asks for 20, and a
+  caller can choose. ArangoDB's own default, 1, found 63 % of the 10 nearest on
+  the scale set (15,000 documents in 100 cells); 5 found 98 % and 10 found all.
+  A required test holds the default to 90 %. The response MUST say so with
   `W_SEARCH_APPROXIMATE`, in `warnings` on the RPC routes and as a `Warning: 299`
   header on `/sparql`, as `W_RESULT_TRUNCATED` is (WP-EXT-EMBED).
 - **Scores are not comparable** across predicates, properties or engines. The
@@ -2047,7 +2055,7 @@ keys on a CSI property mapping are those proposed in arango-schema-analyzer
 | Key | Content | Status |
 | --- | --- | --- |
 | `geometry` | `encoding` (`geojson`, `latLonPair` with its two `fields`, `lonLatArray`, or `wkt`), `model` (`geography` or `planar`), `srid` | ✅ |
-| `embedding` | `dimensions`, `metric`, `index`, `space` (which model) | WP-EXT-VEC |
+| `embedding` | On the property that holds the vectors: `of` (the text they were made from), `space` (a name for the model that made them), `metric`, `dimensions`, `index` | ✅ |
 
 - The reader accepts a key **before** any producer writes it: a CSI property
   mapping is strict (§6.2), so a producer that went first would have every
@@ -2082,6 +2090,18 @@ keys on a CSI property mapping are those proposed in arango-schema-analyzer
   there has no value: nothing says which coordinate comes first, and ArangoDB
   would take it as longitude, latitude.
 
+- **`embedding` links a text to its vectors.** A query names the text
+  (`:body`), and the database does not say which of a document's texts a vector
+  was made from, nor by which model. So the mapping has to:
+  `"bodyEmbedding": {"embedding": {"of": "body", "space": "tickets-minilm-v2"}}`.
+  `of` is this project's addition to the key proposed in #45, and MUST be
+  another property of the same class. `metric` is `cosine`, `l2` or
+  `innerProduct`. Every part is optional; an unknown key or a malformed value is
+  refused when the mapping is read. Metric and dimensions come from the index
+  itself where the mapping records it, and otherwise from the declaration,
+  which then also has to name the `index`. The declaration has no `phys:`
+  annotation, since nothing reads one.
+
 **What an index serves** is recorded on the class, when the service analyses a
 database, or by hand:
 
@@ -2109,6 +2129,9 @@ translator, the editor and the NL prompt cannot disagree.
 - A geometry is listed when its declaration can be answered, with or without an
   index. Undeclared, it is listed only where a geo index made with
   `geoJson: true` serves it.
+- A text with embeddings is listed as searchable by vector (`Ticket.body`). An
+  embedding linked to no text is listed under its own name, and
+  `fn:nearText` cannot use it.
 - Text and vector need an index. When several serve one property, the first
   recorded is used: views in order of name, for an analysed database.
 - A property is listed for a class only when the mapping gives that class the

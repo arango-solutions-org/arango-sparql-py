@@ -67,9 +67,11 @@ becomes a live regression test.
 | F24 | **A geo index scan inside an outer loop loses rows.** In `FOR o … LET p = (FOR d IN c FILTER d.n == o.n FILTER GEO_DISTANCE(…) <= r …)` only the first `o` gets an answer, with or without `LIMIT`; a join with `LIMIT` does the same. It happens on 3.11.14 and 3.12.12. On 3.11.14, `GEO_CONTAINS` and `GEO_INTERSECTS` there never return, and `maxRuntime` does not stop them; on 3.12.12 they are right. Where the scanned document's loop comes first, every plan ArangoDB considers keeps it outermost | Write the form the index serves only for the document of the query's first loop. Everywhere else hide the call in a ternary, which no index serves |
 | F25 | **A geo index made without `geoJson: true`, the default, breaks GeoJSON queries.** ArangoDB uses it for `GEO_DISTANCE(c, d.loc)`, `GEO_CONTAINS` and `GEO_INTERSECTS` on a GeoJSON attribute, and finds no documents. For a `[lon, lat]` array it swaps the axes: it returned the wrong document and missed the right one. No index hint prevents it. 3.11.14 and 3.12.12 | The analyzer reads the flag and leaves it out of the mapping, so the service adds it to its own analysis (§7). Where it is false, use the form no index serves, and say so. Write an array as `[d.loc[0], d.loc[1]]`, which only an index with the flag serves |
 | F26 | An index on two fields, latitude first, serves `[d.lon, d.lat]`, nested fields included, and nearest-first order. One with the longitude first is not used. An array of three numbers is a point to the functions but is not in the index | Answer pairs from the index; take only arrays of two |
+| F27 | **Even a sparse vector index refuses an explicit `null`.** Creating one on a collection where a document has `e: null` fails (ERR 17); the attribute has to be missing | Documents without an embedding must leave the attribute out |
+| F28 | Against a zero vector, cosine and inner product score every document 0. The wrong sort direction, or the function of another metric than the index's, fails the query (ERR 1554); a vector of the wrong length does too (ERR 1542). `nProbe` above the number of lists is fine | Refuse a zero vector and a wrong length when translating; take the function and direction from the index's metric |
 
 F13–F17 were measured in WP-EXT-SPEC, F18–F22 in WP-EXT-GEO-WKT, F23 in WP-CY-DATA and
-F24 in WP-EXT-GEO-FN and F25–F26 in WP-EXT-GEO-MAP, on the same version. F21 and F22 used `arango-cypher` at 9633045.
+F24 in WP-EXT-GEO-FN, F25–F26 in WP-EXT-GEO-MAP and F27–F28 in WP-EXT-VEC, on the same version. F21 and F22 used `arango-cypher` at 9633045.
 
 ---
 
@@ -171,7 +173,7 @@ WP-EXT-ED-VOCAB, WP-EXT-ED-CORE, WP-EXT-ED-UI.
 
 | WP | Change | Done when |
 | --- | --- | --- |
-| **WP-EXT-VEC** | `near_text_handler(indexes, embed)` beside the text handler: cosine, L2 and inner product with the right sort direction, and `nProbe`. The caller supplies `embed`, so the translator never calls a model provider itself | Exact top-k match on the fixture; recall@10 ≥ 0.9 on the scale set at the documented `nProbe` |
+| **WP-EXT-VEC** ✅ | `near_text_handler(indexes, embed)` in `translate/near_text.py`: cosine, L2 and inner product with the right sort direction, and `nProbe` (20 unless the caller says otherwise). The caller supplies `embed`, so the translator never calls a model provider itself. A mapping's `embedding` key says which text the vectors are of (`of`) and which model made them (`space`); `arango_query_core.search_catalog` reads it, and `vector_indexes(catalog)` gives the handler its indexes | Exact top-k on the fixture for each metric, in both layouts, also through an analysed database; recall@10 of 1.0 on the scale set at the default `nProbe`, 0.63 at ArangoDB's |
 | **WP-EXT-EMBED** | Service embedding provider: model per embedding space, timeout, cache, dimension check | A wrong model or dimension is refused; provider failure is a typed error, not a 500 |
 | **WP-EXT-PRIVACY** | PRD §17: query text now goes to an embedding provider. Off by default, opt-in per deployment | Privacy tests extended; vectors and query text stay out of logs |
 
@@ -273,6 +275,8 @@ Per *fix upstream, don't fork*, detection belongs to the analyzer.
 | `arango-schema-analyzer` | `geometry` and `embedding` keys on a property mapping, detected from indexes; `geoJson` on each geo index entry (F25), and in the shape fingerprint, which today misses an index replaced by one with another flag | Issue #45, **open**; `arango_query_core.search_catalog` fills in the flag, and a vector index's metric and dimension, until then |
 | `arango-schema-analyzer` | ArangoSearch views: view, analyzer, indexed fields; views in the shape fingerprint | **Not covered by #45**. `arango_query_core.search_catalog` reads them for both services, whose heuristic paths do not run the analyzer. An issue is needed only for other users of the analyzer |
 | `arango-query-core` | `search_catalog`: the catalog and its reading of the database | Shipped in 0.3.3 (2026-12-27, arango-query-core #53), the floor here |
+| `arango-query-core` | The catalog lists a text by the embedding linked to it (`embedding.of`) | Built with WP-EXT-VEC, for the release after 0.3.3, which this project's floor then follows |
+| `arango-schema-analyzer` | `of` in the `embedding` key | To propose on #45 |
 | `arango-query-core` | `HostExtensions` for the prompt | Shipped, in 0.3.1 |
 | `arango-query-core` | `geometry`: checked WKT and GeoJSON constants | Shipped in 0.3.2 (2026-12-26, arango-query-core #48) |
 | CDF | Adopt vocabulary v2; register `cdf:nearText` | After our release; CDF's vector work also waits on its ADR-0012 |

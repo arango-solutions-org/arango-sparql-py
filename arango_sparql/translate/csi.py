@@ -64,7 +64,8 @@ _MULTI_VALUED_VERSIONS = ("1.2",)
 # acquisition: type, role, required, sentinelValues, numericLike,
 # sampleValues), and ``multiValued``, which changes how a value is read (one
 # per list element) and so is checked against the version. ``geometry`` changes
-# it too, and its content is checked by ``mapping.property_geometry``. A key starting with
+# it too, and its content is checked by ``mapping.property_geometry``, as that of
+# ``embedding`` is by ``mapping.check_embedding``. A key starting with
 # ``x-`` is an explicitly ignorable extra.
 _PROPERTY_LOCATION_KEYS = ("field", "path")
 _PROPERTY_DESCRIPTIVE_KEYS = (
@@ -78,6 +79,7 @@ _PROPERTY_DESCRIPTIVE_KEYS = (
     "sampleValues",
     "multiValued",
     "geometry",
+    "embedding",
 )
 _PROPERTY_EXTENSION_PREFIX = "x-"
 

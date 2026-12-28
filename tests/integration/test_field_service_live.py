@@ -3,9 +3,9 @@
 It loads completely, reads back through the translator with the same counts as
 in pyoxigraph, and answers the questions the library can answer today: plain
 SPARQL, text and geo. What a text match means is ArangoSearch's to decide, so
-those answers are checked only here. A vector question is still refused by the
-translator; its answer is checked in ``tests/test_field_service.py``, and here
-that ArangoDB's own index gives it from the documents as loaded.
+those answers are checked only here. The vector questions are asked in
+``test_near_text_live.py``; here, that ArangoDB's own index gives their answer
+from the documents as loaded.
 """
 
 from __future__ import annotations
