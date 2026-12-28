@@ -211,6 +211,10 @@ class _BindingState:
     pending_calls: dict[str, PredicateCall] = field(default_factory=dict)
     """Registered-predicate calls in the current BGP, by entity variable,
     waiting for the entity's type pattern to open the loop they shape."""
+    narrowed_searches: frozenset[str] = frozenset()
+    """The entities whose search the rest of the query narrows after its limit
+    (:func:`.search_limits.narrowed_searches`); shared with every nested scope
+    (:meth:`share_query_state`)."""
     geo: GeoScope = field(default_factory=GeoScope)
     """This scope's GeoSPARQL calls (:mod:`.geo_functions`). Not shared: it
     holds this builder's bind placeholders and what this body's FILTERs
@@ -354,6 +358,7 @@ class _BindingState:
         child.tenant = self.tenant
         child.tenant_bind_placeholder = self.tenant_bind_placeholder
         child.term_plan = self.term_plan
+        child.narrowed_searches = self.narrowed_searches
 
 
 def _subject_equals(value: str) -> Callable[[str], str]:
@@ -2305,8 +2310,8 @@ class AlgebraVisitor:
                     self.state.const_subject_alias[str(s)] = alias
                 return
             self._bind_subject(s, alias)
-            if plan is not None:
-                self._finish_predicate_loop(plan)
+            if call is not None and plan is not None:
+                self._finish_predicate_loop(call, plan)
             return
 
         # Case 2 — predicate is a fixed IRI (the common ``?s :name ?n`` shape).
@@ -2503,7 +2508,7 @@ class AlgebraVisitor:
         self._apply_graph_scope(alias)
         return alias, plan
 
-    def _finish_predicate_loop(self, plan: LoopPlan) -> None:
+    def _finish_predicate_loop(self, call: PredicateCall, plan: LoopPlan) -> None:
         """The plan's SORT, LIMIT and bindings, in the one form ArangoDB
         serves from a vector index: one FILTER before the SORT, and the score
         computed once. Any other form fails the query (ERR 1554) rather than
@@ -2520,6 +2525,8 @@ class AlgebraVisitor:
             self.builder.sort_here(sort, descending=plan.descending)
         if plan.limit is not None:
             self.builder.limit_here(plan.limit)
+            if str(call.entity) in self.state.narrowed_searches:
+                self.resolver.warn_search_limit_first(call.predicate)
         for name, expression in bindings.items():
             if name in self.state.var_to_expr:
                 raise UnsupportedSparqlError(

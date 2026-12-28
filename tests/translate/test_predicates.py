@@ -15,7 +15,7 @@ import pytest
 from rdflib import Literal
 
 from arango_sparql.api import translate
-from arango_sparql.errors import UnsupportedSparqlError
+from arango_sparql.errors import SearchIndexMissingError, SparqlError, UnsupportedSparqlError
 from arango_sparql.translate.predicates import (
     LoopEmitter,
     LoopPlan,
@@ -218,6 +218,33 @@ def test_an_empty_list_of_text_indexes_is_no_index() -> None:
     resolver = SchemaResolver.from_turtle(_TTL, predicates={MATCHES: text_match_handler({"chunks": ()})})
     with pytest.raises(UnsupportedSparqlError, match="collection 'chunks' has no text index"):
         translate(_PREFIX + 'SELECT ?c WHERE { ?c a :Chunk ; f:matchesText (:text "x") }', resolver=resolver)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "raised"),
+    [
+        ('?c a :Chunk ; f:matchesText (:text "x")', None),
+        ('?c a :Chunk ; f:matchesText (:title "x")', "chunks title"),
+        ('?d a :Document ; f:matchesText (:title "x")', "documents title"),
+        # What is wrong here is the query, not an index.
+        ('?d a :Document ; f:matchesText (:about "x")', "E_PREDICATE"),
+        ('?d a :Document ; f:matchesText (:title "")', "E_PREDICATE"),
+    ],
+)
+def test_a_caller_may_say_what_a_missing_text_index_means(pattern: str, raised: str | None) -> None:
+    def missing(call: PredicateCall) -> SearchIndexMissingError:
+        assert call.searched is not None
+        return SearchIndexMissingError(f"{call.collection} {'.'.join(call.searched.field_path)}")
+
+    handler = text_match_handler({"chunks": TextIndex("v", "text_en", ("text",))}, missing=missing)
+    resolver = SchemaResolver.from_turtle(_TTL, predicates={MATCHES: handler})
+    query = f"{_PREFIX}SELECT * WHERE {{ {pattern} }}"
+    if raised is None:
+        assert "SEARCH" in translate(query, resolver=resolver).aql
+        return
+    with pytest.raises(SparqlError) as error:
+        translate(query, resolver=resolver)
+    assert raised in (error.value.code, str(error.value))
 
 
 def test_an_unregistered_iri_stays_an_ordinary_predicate() -> None:

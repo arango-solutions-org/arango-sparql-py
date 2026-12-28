@@ -64,6 +64,7 @@ from ..translate.resolver import (
 )
 from ..translate.tenant_inference import apply_inferred_tenants
 from . import control_plane
+from .search import search_predicates
 
 # ---------------------------------------------------------------------------
 # Analyzer-bundle merge (enrich the inline ontology with discovered mapping)
@@ -276,6 +277,9 @@ def _resolver_from_request(req: Any, *, analyzer_bundle: MappingBundle | None = 
     otherwise map another class to the same collection and drop the tenant
     filter (#299). One that adds to it raises ``HTTPException`` 403
     ``E_ONTOLOGY_NOT_PROJECTS``.
+
+    The search predicates come from *analyzer_bundle* alone (:mod:`.search`):
+    a request names what it searches, never a view.
     """
     graph = _graph_from_request(req)
     if _is_imported_ontology(analyzer_bundle):
@@ -303,4 +307,5 @@ def _resolver_from_request(req: Any, *, analyzer_bundle: MappingBundle | None = 
         geo_indexes=analyze_geo_indexes(analyzer_bundle),
         # A refused class query on a detected triple store says what to supply.
         detected_triples_tables=triples_tables(analyzer_bundle),
+        predicates=search_predicates(analyzer_bundle),
     )

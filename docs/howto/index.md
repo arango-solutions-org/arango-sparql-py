@@ -20,6 +20,10 @@ interoperability, and §11.4 for the connectivity-recipe posture.
 | [`arq.md`](arq.md) | Apache Jena `rsparql` CLI | Headless command-line SPARQL querying against `/sparql`, used to drive and record the Protégé recipe's transcript; documented-manual only (D-07). |
 | [`yasgui.md`](yasgui.md) | [YASGUI](https://triply.cc/docs/yasgui) (browser SPARQL widget) | Embedding a browser-based query UI against `/sparql`; documented-manual only, no CI image (D-07). |
 
+To prepare a database rather than connect a tool:
+[`search-indexes.md`](search-indexes.md) creates the indexes that text and
+geospatial search use (PRD §6.9).
+
 Each recipe follows a consistent shape: Prerequisites, Connect, SELECT
 example, ASK example, Service Description fetch, and — for the JVM/browser
 tools (`protege.md`, `yasgui.md`) — a recorded transcript proving the flow

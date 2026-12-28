@@ -40,7 +40,8 @@ Headers (PRD §5.2 + §9.1):
 * ``Allow: GET, POST, OPTIONS`` — only on the 405 branch.
 * ``Retry-After: 30`` — on the 503 ``E_SCHEMA_UNAVAILABLE`` branch.
 * ``Warning: 299 - "W_RESULT_TRUNCATED"`` — when the row cap fires, and
-  ``"W_DATASET_CLAUSE_IGNORED"`` — when the query has ``FROM`` / ``FROM NAMED``.
+  ``"W_DATASET_CLAUSE_IGNORED"`` — when the query has ``FROM`` / ``FROM NAMED``,
+  and ``"W_SEARCH_LIMIT_FIRST"`` — when a search's limit came first (§6.9.4).
 * ``X-Response-Time``, ``X-Schema-Warnings-Count``,
   ``X-Aql-Bindings-Count`` — observability headers mirroring the
   legacy Foxx service so a browser-side debug panel can read them.
@@ -80,8 +81,10 @@ from ...errors import (
     UnsupportedSparqlError,
 )
 from ...translate.dataset_clause import W_DATASET_CLAUSE_IGNORED
+from ...translate.mapping import MappingBundle
 from ...translate.parser import parse_sparql
 from ...translate.resolver import SchemaResolver
+from ...translate.search_limits import SEARCH_LIMIT_FIRST, SEARCH_LIMIT_FIRST_SUMMARY
 from .. import control_plane, metrics
 from ..analysed_tenants import rests_on_analysis
 from ..app import _PUBLIC_MODE, app
@@ -99,6 +102,7 @@ from ..protocol.results_rdf import render_construct
 from ..protocol.service_description import render_service_description
 from ..protocol.update_detect import is_sparql_update
 from ..recording import record_question
+from ..search import property_features, search_predicates
 from ..security import (
     _check_compute_rate_limit,
     _control_plane_session,
@@ -465,7 +469,7 @@ def _resolver_for_session(session: _Session, tenant_id: str | None = None) -> Sc
     """
 
     if rests_on_analysis(session):
-        return SchemaResolver.from_mapping_bundle(_schema_without_tenants(session))
+        return _resolver_from_bundle(_schema_without_tenants(session))
     try:
         bundle, _cache_hit, _warming = _session_schema(
             session,
@@ -517,7 +521,11 @@ def _resolver_for_session(session: _Session, tenant_id: str | None = None) -> Sc
             headers={"Retry-After": "30"},
         )
 
-    return with_inferred_tenants(SchemaResolver.from_mapping_bundle(bundle), bundle, tenant_id)
+    return with_inferred_tenants(_resolver_from_bundle(bundle), bundle, tenant_id)
+
+
+def _resolver_from_bundle(bundle: MappingBundle) -> SchemaResolver:
+    return SchemaResolver.from_mapping_bundle(bundle, predicates=search_predicates(bundle))
 
 
 def _bundle_for_session(session: _Session):
@@ -635,12 +643,14 @@ def _add_observability_headers(
     show_aql: bool,
     truncated: bool,
     dataset_ignored: bool,
+    limit_first: bool,
 ) -> None:
     """Stamp the X-headers documented in PRD §5.2 onto *response*.
-    The ``Warning`` header is added only when the row cap fired or the
-    query's dataset clause was ignored (code 299 = "Miscellaneous
-    persistent warning", which the legacy Foxx service used too). It never
-    quotes the query, whose IRIs a header may not be able to carry.
+    The ``Warning`` header is added only when the row cap fired, the query's
+    dataset clause was ignored, or a search's limit came before the rest of
+    the pattern (*limit_first*, §6.9.4). Code 299 = "Miscellaneous persistent
+    warning", which the legacy Foxx service used too. It never quotes the
+    query, whose IRIs a header may not be able to carry.
     """
 
     response.headers["Vary"] = "Accept"
@@ -658,6 +668,8 @@ def _add_observability_headers(
         notes.append(f"W_RESULT_TRUNCATED row cap {_MAX_RESULT_DOCS} reached")
     if dataset_ignored:
         notes.append(f"{W_DATASET_CLAUSE_IGNORED} FROM and FROM NAMED are not applied")
+    if limit_first:
+        notes.append(f"{SEARCH_LIMIT_FIRST} {SEARCH_LIMIT_FIRST_SUMMARY}")
     if notes:
         # Each value's text must be quoted (RFC 7234 §5.5).
         response.headers["Warning"] = ", ".join(f'299 - "{note}"' for note in notes)
@@ -882,6 +894,7 @@ def _execute_protocol_query(request: Request, query: str) -> Response:
         show_aql=_show_aql_param(request),
         truncated=truncated,
         dataset_ignored=any(w.get("code") == W_DATASET_CLAUSE_IGNORED for w in transpiled.warnings),
+        limit_first=any(w.get("code") == SEARCH_LIMIT_FIRST for w in transpiled.warnings),
     )
 
     log_endpoint_timing(
@@ -991,6 +1004,7 @@ async def _service_description_response(request: Request) -> Response:
     body = render_service_description(
         endpoint_url=endpoint_url,
         bundle=bundle,
+        property_features=property_features(bundle),
     )
     response = PlainTextResponse(content=body, media_type="text/turtle")
     response.headers["Vary"] = "Accept"

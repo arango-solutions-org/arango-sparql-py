@@ -12,18 +12,20 @@ building an ``rdflib.Graph`` and serialising) for two reasons:
    across runs, which would defeat etag-based caching at any
    reverse proxy in front of the service.
 
-The supported-features set, default graph URI, and result-format
-list are sourced from PRD §5.2 — *not* from runtime configuration
-— because they are properties of the *implementation*, not of the
-deployment. A v1.1 release that adds CONSTRUCT support will update
-this module's :data:`_SUPPORTED_RESULT_FORMATS` constant in lockstep
-with the visitor.
+The supported-features set, extension functions, default graph URI, and
+result-format list are sourced from PRD §5.2 — *not* from runtime
+configuration — because they are properties of the *implementation*, not of
+the deployment. What a database's indexes decide (its named graphs, and the
+search predicates it can answer) is passed in. A v1.1 release that adds
+CONSTRUCT support will update this module's
+:data:`_SUPPORTED_RESULT_FORMATS` constant in lockstep with the visitor.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 
+from ...translate.geo_functions import GEO_FUNCTION_IRIS
 from ...translate.mapping import MappingBundle
 from .negotiate import CONSTRUCT_PRIORITY, SELECT_PRIORITY
 
@@ -165,6 +167,7 @@ def render_service_description(
     *,
     endpoint_url: str,
     bundle: MappingBundle | None = None,
+    property_features: Iterable[str] = (),
 ) -> str:
     """Return the Turtle Service Description for *endpoint_url*.
 
@@ -172,6 +175,10 @@ def render_service_description(
     ``None`` (or a bundle without entity mappings) to advertise only
     the default graph, which is the right behaviour when the
     schema layer hasn't acquired a mapping yet.
+
+    *property_features* are the predicates beyond SPARQL 1.1 that this
+    database can answer (``sd:propertyFeature``). GeoSPARQL's functions need no
+    index, so they are always listed (``sd:extensionFunction``).
 
     The endpoint URL is the absolute URL of the ``/sparql`` route as
     seen by the client (taken from the request's ``url_for`` /
@@ -201,6 +208,14 @@ def render_service_description(
     feat_iris = " ,\n".join(f"        <{iri}>" for iri in _SUPPORTED_FEATURES)
     parts.append("    sd:feature\n")
     parts.append(feat_iris + " ;\n")
+
+    # Extensions (PRD §6.9): functions called in an expression, and search
+    # predicates used as triple patterns.
+    for term, iris in (
+        ("sd:extensionFunction", GEO_FUNCTION_IRIS),
+        ("sd:propertyFeature", sorted(property_features)),
+    ):
+        parts.append(_format_iri_block(term, iris, "    "))
 
     # Result-format declarations. We emit both SELECT/ASK and
     # CONSTRUCT/DESCRIBE format IRIs even though CONSTRUCT isn't

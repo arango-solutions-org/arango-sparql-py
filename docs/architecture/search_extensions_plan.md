@@ -159,7 +159,7 @@ Each row is one small pull request that ships with its spec text and tests.
 | WP | Change | Done when |
 | --- | --- | --- |
 | **WP-EXT-CATALOG** ✅ | `arango_query_core.search_catalog`, released in 0.3.3: which `Class.property` supports text, geo or vector, through which index, and the reading of views, analyzers and index details from the database. Here: `schema/search_catalog.py`, the analysis records what it reads, the live fingerprint notices a changed view, and `text_match_handler` takes several views per collection | What it records is what a search on the server finds, for each way a view can index a field; an analysed field service database answers the text questions from the catalog. Its users are WP-EXT-SERVICE, WP-ED-VOCAB and WP-EXT-NL-PROMPT |
-| **WP-EXT-SERVICE** | Register handlers in **both** resolver paths: `service/mapping.py` (RPC) and `routes/protocol.py` (`/sparql`); add `sd:extensionFunction` and `sd:propertyFeature` to the Service Description | The same query gives the same AQL on `/translate`, `/execute` and `/sparql` |
+| **WP-EXT-SERVICE** ✅ | `fn:matchesText` registered from the catalog in **both** resolver paths, `service/mapping.py` (RPC) and `routes/protocol.py` (`/sparql`), by `service/search.py`; `E_SEARCH_INDEX_MISSING`; the advisory `W_SEARCH_LIMIT_FIRST` (`translate/search_limits.py`); `sd:extensionFunction` and `sd:propertyFeature` in the Service Description | The same query gives the same AQL on every route that translates (PRD §6.9.4, which also lists the known limits). Live, from `/connect`: the field service text questions in both layouts, and a limit that counts only the tenant's own matches |
 | **WP-EXT-CLI** | CLI takes a search-index config file | Text query translates offline |
 | **WP-EXT-TEXT-PLUS** | *Optional:* `fn:matchesPhrase`, `fn:matchesAny` | Live tests with stemming |
 
@@ -209,15 +209,15 @@ describe what exists, so each changes in the pull request that ships the feature
 | §2 Non-goals | Search extensions are in scope while `SERVICE` stays out | WP-EXT-SPEC ✅ |
 | §12.1, §13.1, §16.7 | Upstream keys; the vector test tier; the ArangoDB version and flag vector search needs | WP-EXT-SPEC ✅ |
 | §17.4 | The rules an embedding provider must meet | WP-EXT-SPEC ✅; its settings with WP-EXT-PRIVACY |
-| §5.1, §5.2 | New error codes; Service Description entries; the approximate and limit-first advisories | WP-EXT-SERVICE, WP-EXT-EMBED |
+| §5.1, §5.2 | New error codes; Service Description entries; the approximate and limit-first advisories | WP-EXT-SERVICE ✅; the approximate one with WP-EXT-EMBED |
 | §6.2, §6.7 | `phys:` annotations and CSI keys for geometry and embeddings; the missing-index advisory | WP-EXT-GEO-MAP, WP-EXT-GEO-FN, WP-EXT-VEC |
 | §7.2, §7.4 | NL prompt section and search corpus | WP-EXT-NL-* |
 | §8.6 | Threat model rows: embedding provider; a search match discloses data | WP-EXT-PRIVACY |
 | §10.2, §10.2.1 | Editor vocabulary v2 and completion rules | WP-EXT-ED-* |
 | App. A | New settings | the work package that reads each one |
 
-As features ship, also update `docs/SPARQL_SUPPORT_SCORECARD.md`, a new `docs/howto/` page on creating
-the indexes, and `README.md`.
+As features ship, also update `docs/SPARQL_SUPPORT_SCORECARD.md`, the page on creating the indexes
+([`docs/howto/search-indexes.md`](../howto/search-indexes.md)), and `README.md`.
 
 ---
 
