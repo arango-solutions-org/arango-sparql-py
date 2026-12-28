@@ -65,6 +65,7 @@ from ..translate.resolver import (
 from ..translate.tenant_inference import apply_inferred_tenants
 from . import control_plane
 from .search import search_predicates
+from .security import _sanitize_error
 
 # ---------------------------------------------------------------------------
 # Analyzer-bundle merge (enrich the inline ontology with discovered mapping)
@@ -309,3 +310,31 @@ def _resolver_from_request(req: Any, *, analyzer_bundle: MappingBundle | None = 
         detected_triples_tables=triples_tables(analyzer_bundle),
         predicates=search_predicates(analyzer_bundle),
     )
+
+
+def _resolver_or_422(
+    req: Any, *, analyzer_bundle: MappingBundle | None = None, tenant_id: str | None = None
+) -> SchemaResolver:
+    """Build a resolver from ``req``; map malformed-Turtle errors to 422.
+
+    Centralised so every route that accepts an inline ontology renders
+    the same 422 ``{error, code}`` shape on a parse failure rather than
+    bubbling the raw rdflib exception through ``_translate_errors``
+    (which would surface as a 500).
+
+    When *analyzer_bundle* is supplied, the discovered physical mapping is
+    merged into the inline ontology (see :func:`_resolver_from_request`).
+    """
+    try:
+        resolver = _resolver_from_request(req, analyzer_bundle=analyzer_bundle)
+        return with_inferred_tenants(resolver, analyzer_bundle, tenant_id)
+    except HTTPException:
+        raise  # a refusal with its own status and code, not a parse failure
+    except Exception as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": _sanitize_error(f"ontology_ttl parse failed: {exc}"),
+                "code": "E_SCHEMA_RESOLVE",
+            },
+        ) from exc

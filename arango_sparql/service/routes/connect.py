@@ -14,7 +14,6 @@ import secrets
 import time
 from typing import Any
 
-from arango import ArangoClient
 from arango.database import StandardDatabase
 from fastapi import Depends, HTTPException, Request
 
@@ -58,38 +57,16 @@ from ..platform_auth import (
     token_facts,
 )
 from ..security import (
+    _arango_client_class,
     _check_connect_target,
     _describe_connect_error,
     _evict_lru,
     _get_session,
     _prune_expired,
     _require_session_in_public_mode,
-    _service_pkg_candidates,
     _Session,
     _sessions,
 )
-
-
-def _resolve_arango_client():
-    """Return the currently patched service-level ArangoClient, if any.
-
-    Tests do ``monkeypatch.setattr("arango_sparql.service.ArangoClient", FakeClient)``
-    to drive ``/connect`` against a stub. This helper walks the live
-    ``arango_sparql.service`` package objects (see
-    :func:`arango_sparql.service.security._service_pkg_candidates`) and
-    returns the first override; falls through to the real
-    :class:`arango.ArangoClient` when nothing has been patched.
-    """
-    fallback = None
-    for pkg in _service_pkg_candidates():
-        client_cls = getattr(pkg, "ArangoClient", None)
-        if client_cls is None:
-            continue
-        if client_cls is not ArangoClient:
-            return client_cls
-        fallback = client_cls
-
-    return fallback or ArangoClient
 
 
 @app.post("/connect", response_model=ConnectResponse)
@@ -99,7 +76,7 @@ def connect(req: ConnectRequest):
     _check_connect_target(req.url)
     try:
         url = req.url.rstrip("/")
-        client = _resolve_arango_client()(hosts=url)
+        client = _arango_client_class()(hosts=url)
         db = client.db(req.database, username=req.username, password=req.password)
         # Force an authenticated round-trip — python-arango's ``.db()``
         # is lazy and doesn't validate credentials until the first call.
@@ -209,9 +186,9 @@ def connect_platform(req: PlatformConnectRequest, request: Request):
     verify = platform_tls_verify()
     # Deviation from the arango-cypher-py mirror: that project reads
     # ``_svc.ArangoClient`` directly here; this repo routes every client build
-    # through ``_resolve_arango_client()`` (see ``/connect`` above) so the test
+    # through ``_arango_client_class()`` (see ``/connect`` above) so the test
     # monkeypatch seam is identical across both connect paths.
-    client = _resolve_arango_client()(hosts=endpoint, verify_override=verify)
+    client = _arango_client_class()(hosts=endpoint, verify_override=verify)
 
     def _open(name: str) -> StandardDatabase:
         try:

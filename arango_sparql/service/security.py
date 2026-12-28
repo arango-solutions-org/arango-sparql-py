@@ -252,8 +252,11 @@ def _follow_platform_identity(session: _Session, request: Request, *, via_sessio
 
 
 def _arango_client_class() -> Any:
-    """The service-level ``ArangoClient``, or the override a test patched onto the package
-    (the same lookup the ``/connect`` route makes)."""
+    """The service-level ``ArangoClient``, or the override a test patched onto the package.
+
+    Every client the service builds goes through here, so
+    ``monkeypatch.setattr("arango_sparql.service.ArangoClient", Fake)`` reaches
+    all of them (:func:`_service_pkg_candidates`)."""
     for pkg in _service_pkg_candidates():
         client_cls = getattr(pkg, "ArangoClient", None)
         if client_cls is not None and client_cls is not ArangoClient:

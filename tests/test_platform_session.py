@@ -175,7 +175,7 @@ def _bearer(token: str) -> dict[str, str]:
 def _patch_client(monkeypatch: pytest.MonkeyPatch, rec: _Recorder) -> None:
     """Swap the service-level ArangoClient for the recorder's fake.
 
-    ``routes.connect._resolve_arango_client()`` scans the live
+    ``security._arango_client_class()`` scans the live
     ``arango_sparql.service`` objects for an override that is not the real
     ``arango.ArangoClient`` (see ``security._service_pkg_candidates``), so a
     plain ``setattr`` on the package is enough.
