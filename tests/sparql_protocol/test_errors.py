@@ -257,6 +257,26 @@ def test_no_warning_header_when_not_truncated(client: TestClient, session_token:
     assert "Warning" not in resp.headers
 
 
+@pytest.mark.parametrize("cap", [100, 3])
+def test_an_ignored_dataset_clause_emits_a_warning_header(
+    client: TestClient, session_token: str, monkeypatch: pytest.MonkeyPatch, cap: int
+) -> None:
+    """``FROM`` is not applied, and a protocol client has only the headers to
+    learn it from. Beside a truncated result, both are reported."""
+    monkeypatch.setattr(_protocol, "_MAX_RESULT_DOCS", cap)
+    set_aql_rows(session_token, [{"x": f"http://ex.org/{i}"} for i in range(10)])
+    resp = client.get(
+        "/sparql",
+        params={"query": SELECT_QUERY.replace("WHERE", "FROM <http://ex.org/gr\u00e4ph> WHERE")},
+        headers={"X-Arango-Session": session_token},
+    )
+    assert resp.status_code == 200, resp.text
+    ignored = '299 - "W_DATASET_CLAUSE_IGNORED FROM and FROM NAMED are not applied"'
+    truncated = '299 - "W_RESULT_TRUNCATED row cap 3 reached", '
+    assert resp.headers["Warning"] == (truncated if cap == 3 else "") + ignored
+    assert resp.headers["X-Schema-Warnings-Count"] == "0"
+
+
 # ---------------------------------------------------------------------------
 # 401 — Auth required in public mode (PRD §5.2 row 9)
 # ---------------------------------------------------------------------------

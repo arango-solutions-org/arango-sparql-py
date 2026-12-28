@@ -708,3 +708,49 @@ def test_a_failed_nl_translation_counts_its_warning(client: TestClient, override
     assert resp.status_code == 422, resp.text
     value = fresh_metrics.registry.get_sample_value
     assert value("arango_sparql_warnings_total", {"code": "W_NL_TRANSLATION_FAILED"}) == 1.0
+
+
+# ---------------------------------------------------------------------------
+# NL2SPARQL_ENABLED — the master switch (PRD §17.4)
+# ---------------------------------------------------------------------------
+
+
+def _nl_routes() -> list[str]:
+    """Every ``/nl-*`` route the app serves, so a new one cannot miss the switch."""
+    return sorted(path for path in app.openapi()["paths"] if path.startswith("/nl-"))
+
+
+def test_the_nl_family_is_the_one_the_switch_tests_cover() -> None:
+    assert _nl_routes() == ["/nl-execute", "/nl-explain", "/nl-samples", "/nl-translate"]
+
+
+@pytest.mark.parametrize("path", ["/nl-execute", "/nl-explain", "/nl-samples", "/nl-translate"])
+@pytest.mark.parametrize("raw", ["false", "off", "0", "flase"])
+def test_the_switch_turns_every_nl_route_off(
+    client: TestClient, override_llm, monkeypatch: pytest.MonkeyPatch, path: str, raw: str
+) -> None:
+    """No session and no valid body needed to be told, and no LLM call is made.
+    A value that is not a boolean turns it off too."""
+    llm = override_llm([_llm(_wrap(GOOD_SPARQL))])
+    monkeypatch.setenv("NL2SPARQL_ENABLED", raw)
+    for body in ({}, {"nl": "find people", "ontology_ttl": ONTOLOGY_TTL}):
+        resp = client.post(path, json=body)
+        assert resp.status_code == 503, resp.text
+        assert resp.json()["detail"]["code"] == "E_NL_DISABLED"
+    assert llm.calls == []
+
+
+@pytest.mark.parametrize("raw", ["", "true", "on"])
+def test_nl_stays_on_by_default(
+    client: TestClient, override_llm, monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    override_llm([_llm(_wrap(GOOD_SPARQL))])
+    monkeypatch.setenv("NL2SPARQL_ENABLED", raw)
+    resp = client.post("/nl-translate", json={"nl": "find people", "ontology_ttl": ONTOLOGY_TTL})
+    assert resp.status_code == 200, resp.text
+
+
+def test_the_switch_leaves_the_other_routes_on(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NL2SPARQL_ENABLED", "false")
+    resp = client.post("/translate", json={"sparql": GOOD_SPARQL, "ontology_ttl": ONTOLOGY_TTL})
+    assert resp.status_code == 200, resp.text

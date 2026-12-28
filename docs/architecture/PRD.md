@@ -357,8 +357,9 @@ session), 404, 413 (body too large), 429 (rate limit; `detail` is plain text), 5
 | `E_SPARQL` | `SparqlError` | Catch-all base; should never appear unaltered in production |
 
 A query that was answered may carry advisories in `warnings`, each `{code, message}`:
-among them `W_RESULT_TRUNCATED` (§5.2), `W_SEARCH_LIMIT_FIRST` (§6.9.4), and those
-about the schema, which §6.7 lists and `schema_warnings` holds too.
+among them `W_RESULT_TRUNCATED` (§5.2), `W_DATASET_CLAUSE_IGNORED` (§11.2),
+`W_SEARCH_LIMIT_FIRST` (§6.9.4), and those about the schema, which §6.7 lists and
+`schema_warnings` holds too.
 
 ### 5.2 W3C SPARQL 1.1 Protocol endpoint
 
@@ -441,7 +442,8 @@ and `test_error_bodies.py` enforce):
 | No schema yet (the first analysis is still running, §6.3.5) or acquisition failed | `503` | JSON `E_SCHEMA_UNAVAILABLE` | `Retry-After: 30` header |
 | Query timeout | `504` | JSON `E_TIMEOUT` | Includes `elapsed_ms` |
 | Hard result-row cap exceeded | `200` with truncated body | Result envelope + `X-Schema-Warnings-Count` + warning header `Warning: 299 - "W_RESULT_TRUNCATED row cap <n> reached"` | §8.6 T8 |
-| A search's limit was applied before the rest of the pattern (§6.9.4) | `200` | Result envelope + `Warning: 299 - "W_SEARCH_LIMIT_FIRST …"` | With truncation, one header holds both, separated by a comma |
+| Query has `FROM` / `FROM NAMED`, which are not applied | `200` | Result envelope + warning header `Warning: 299 - "W_DATASET_CLAUSE_IGNORED FROM and FROM NAMED are not applied"` | §11.2 |
+| A search's limit was applied before the rest of the pattern (§6.9.4) | `200` | Result envelope + `Warning: 299 - "W_SEARCH_LIMIT_FIRST …"` | When several of these three apply, one header holds them all in this order, comma-separated |
 | Request body too large | `413` | JSON `E_REQUEST_TOO_LARGE` | `SPARQL_PROTOCOL_MAX_BODY_BYTES` |
 | Tenant header names another tenant (control plane) | `403` | JSON `E_TENANT_MISMATCH` | §8.7 |
 | Project with no mapping whose analysis shows tenants (control plane) | `403` | JSON `E_PROJECT_MAPPING_REQUIRED` | §8.7 |
@@ -1252,28 +1254,38 @@ different questions:
 | Env var | Default | Question it answers | Failure mode when violated |
 | --- | --- | --- | --- |
 | `SCHEMA_ANALYZER_REQUIRED` (Appendix A.5) | `true` | "Must the analyzer be importable for the service to boot at all?" | Startup refuses (`AnalyzerStartupGuardError`) |
-| `ARANGO_SPARQL_ALLOW_HEURISTIC` (Appendix A.2) | `true` (forced `false` in `PUBLIC_MODE`) | "When the analyzer is not installed, may the heuristic detector stand in for it?" | `503` from `POST /schema/force-reacquire` only; see *As built* |
+| `ARANGO_SPARQL_ALLOW_HEURISTIC` (Appendix A.2) | `true` (forced `false` in `PUBLIC_MODE`) | "When the analyzer is not installed, may the heuristic detector stand in for it?" | `503` from every route that needs a schema; see *As built* |
 
 **As built.** The heuristic detector stands in only when the analyzer is **not
 installed** (or a caller asks for `strategy=heuristic`). An analyzer that is
 installed and fails does not fall back: its error reaches the next request
-(§6.3.5). `ARANGO_SPARQL_ALLOW_HEURISTIC` is read by `POST
-/schema/force-reacquire` alone:
+(§6.3.5).
 
 | `SCHEMA_ANALYZER_REQUIRED` | `ARANGO_SPARQL_ALLOW_HEURISTIC` | Boot without the analyzer | `/schema/force-reacquire` |
 | --- | --- | --- | --- |
 | `true` | `true` (default) | refused | runs the analyzer |
 | `true` | `false`, or `PUBLIC_MODE` | refused | runs the analyzer |
 | `false` | `true` | boots; mappings are heuristic, with `W_SCHEMA_HEURISTIC_FALLBACK` | runs what is installed |
-| `false` | `false` | boots | always `503 E_SCHEMA_UNAVAILABLE` |
+| `false` | `false`, or `PUBLIC_MODE` | boots | always `503 E_SCHEMA_UNAVAILABLE` |
 
-With the analyzer missing it also answers `503 E_ANALYZER_NOT_INSTALLED` for
-`strategy=analyzer`, and for `strategy=auto` when the heuristic is not allowed.
+Every route that acquires a schema obeys `ARANGO_SPARQL_ALLOW_HEURISTIC=false`
+(`routes/schema.py::_no_analysis_allowed`, asserted by
+`tests/test_service_schema_routes.py`). When the heuristic is not allowed:
 
-**Not built:** applying `ARANGO_SPARQL_ALLOW_HEURISTIC=false` to the other routes.
-A deployment that boots without the analyzer and with the heuristic disallowed
-still gets a heuristic mapping from `/schema/introspect`, `/sparql` and the
-translating routes. Keep `SCHEMA_ANALYZER_REQUIRED=true` where that matters.
+* **Without the analyzer nothing builds a schema.** The `/schema/*` routes that
+  need one answer `503 E_ANALYZER_NOT_INSTALLED` at once, and `/sparql` answers
+  `503 E_SCHEMA_UNAVAILABLE`. The routes that take an ontology in the request
+  (`/translate`, `/execute`, the NL routes) go on with that ontology alone, as
+  they do whenever no schema is available.
+* **`strategy=heuristic` is refused** (`403 E_SCHEMA_STRATEGY_REFUSED`), with the
+  analyzer installed too: its result would be cached for every session on the
+  database.
+* **A stored heuristic mapping is not served.** It is analyzed again, or refused
+  as above without the analyzer. A stored analyzer mapping is still served, also
+  past its lifetime when nothing can refresh it.
+
+With the analyzer missing, `strategy=analyzer` is a `503 E_ANALYZER_NOT_INSTALLED`
+whatever this setting says. The library and the CLI do not read it.
 
 The defaults are deliberate: a deployment without the analyzer is a conscious
 operator decision, not a silent one.
@@ -2542,14 +2554,17 @@ and Ontop checks stay in the fabric.
 
 ### 8.2 Public-mode posture
 
-`ARANGO_SPARQL_PUBLIC_MODE=1` flips the service's stance from "trusted
+`ARANGO_SPARQL_PUBLIC_MODE` (`1`, `true`, `yes` or `on`) flips the service's stance from "trusted
 local dev" to "untrusted internet exposure". When set:
 
 - Session auth is mandatory on every DB-bound endpoint (including the new
   Protocol `/sparql` endpoint).
+- The heuristic schema detector is not allowed (§6.3.4).
 - The `/connect` SSRF guard additionally rejects RFC1918 / loopback /
   link-local / ULA literal IPs unless explicitly allowlisted via
   `ARANGO_SPARQL_CONNECT_ALLOWED_HOSTS`.
+
+A value that is not a boolean leaves public mode **off** and logs a warning.
 
 In every mode, CORS credentials are off when `CORS_ALLOWED_ORIGINS` is `*` (asking
 for both refuses to start), and a request-validation 422 logs no body preview.
@@ -3633,7 +3648,11 @@ section pins the compatibility matrix.
 - **Named graphs**: `GRAPH` patterns are supported (§6.6, ADR-0001).
   **Not built:** `FROM <…>` / `FROM NAMED <…>`, and the protocol's
   `default-graph-uri` / `named-graph-uri` parameters. They are ignored, and the
-  query reads the whole dataset, with no warning yet.
+  query reads the whole dataset. For `FROM` and `FROM NAMED` the answer says so
+  with `W_DATASET_CLAUSE_IGNORED`: in `warnings` on the RPC routes and in the
+  library's result, naming the graphs, and as a `Warning: 299` header on
+  `/sparql` (`translate/dataset_clause.py`). The two parameters are ignored with
+  no warning yet.
 - **Auth**: `/sparql` takes a session token from `POST /connect`, as
   `Authorization: Bearer …`, `X-Arango-Session` or `?session=`; outside public
   mode a request without one uses the env-default connection (§5.2).
@@ -5342,7 +5361,10 @@ Operator obligations when enabling NL:
   `OPENROUTER_API_KEY`) and leave `SCHEMA_ANALYZER_PROVIDER` unset.
   `/nl-translate`, `/nl-explain` and `/nl-execute` then return 503
   `E_NL_PROVIDER_UNAVAILABLE`, and `/nl-samples` uses its templates.
-  **Not built:** the `NL2SPARQL_ENABLED` switch. Setting it does nothing.
+* To turn the feature off whatever keys are configured, set
+  `NL2SPARQL_ENABLED=false`. All four `/nl-*` routes then return 503
+  `E_NL_DISABLED`, before a session is read or a provider called. It does not
+  cover the schema analyzer's own provider (`SCHEMA_ANALYZER_PROVIDER`).
 
 The repo will ship a self-hosted-LLM connector recipe (Ollama, vLLM) in
 v1.1 to give operators a fully in-tenancy NL option.
@@ -5478,9 +5500,10 @@ workflows.
 Conventions: env var names are `SCREAMING_SNAKE_CASE`; precedence is
 *explicit env > `.env` file > built-in default*; booleans accept
 `1`/`true`/`yes` and `0`/`false`/`no` (case-insensitive). Do not write
-`on`/`off`: only `METRICS_*`, `ARANGO_SPARQL_LOG_INCLUDE_TENANT` and
-`ARANGO_SPARQL_PLATFORM_*` read them. **`ARANGO_SPARQL_PUBLIC_MODE=on` leaves
-public mode off.**
+`on`/`off` elsewhere: only `ARANGO_SPARQL_PUBLIC_MODE`, `NL2SPARQL_ENABLED`,
+`ARANGO_SPARQL_ALLOW_HEURISTIC`, `ARANGO_SPARQL_LOG_INCLUDE_TENANT`, `METRICS_*`
+and `ARANGO_SPARQL_PLATFORM_*` read them. All but the last read their value
+through `arango_sparql/_env.py::read_flag`, which logs one that is not a boolean.
 
 ### A.1 Service & process
 
@@ -5512,7 +5535,7 @@ public mode off.**
 | `ARANGO_SPARQL_PUBLIC_MODE` | `false` | no | Hosted multi-tenant posture — disables connect defaults, requires explicit `/connect` for every session (see §8.2) |
 | `ARANGO_SPARQL_CONNECT_ALLOWED_HOSTS` | empty | no | Comma-separated hosts that **skip** the `/connect` SSRF guard (§8.4), such as a private ArangoDB in `PUBLIC_MODE`. It does not restrict `/connect` to them |
 | `ARANGO_SPARQL_DEFAULT_TENANT` | empty | no | Tenant ID for a request without an `X-Tenant-Id` header (§6.5.1). Empty: no tenant, so a class with a declared tenant field is refused, and one whose field an analysis inferred is read unfiltered with a warning. Not read under a control plane |
-| `ARANGO_SPARQL_ALLOW_HEURISTIC` | `true` | no | Whether the heuristic detector may stand in for an analyzer that is not installed (distinct from the startup gate `SCHEMA_ANALYZER_REQUIRED` in A.5). Forced `false` in `PUBLIC_MODE`. Today only `POST /schema/force-reacquire` obeys it; see §6.3.4. |
+| `ARANGO_SPARQL_ALLOW_HEURISTIC` | `true` | no | Whether the heuristic detector may stand in for an analyzer that is not installed (distinct from the startup gate `SCHEMA_ANALYZER_REQUIRED` in A.5). Forced `false` in `PUBLIC_MODE`. When `false`, every route that acquires a schema refuses instead, and `strategy=heuristic` is a 403; see §6.3.4. |
 | `MAPPING_IMPORT_MAX_BYTES` | `2000000` (≈ 2 MB) | no | OWL-bomb defence (§8.6 T7): byte ceiling on `/mapping/import-owl` request bodies. Exceeding returns 413. |
 | `MAPPING_IMPORT_MAX_TRIPLES` | `200000` | no | OWL-bomb defence (§8.6 T7): post-parse triple-count ceiling. Exceeding returns 422 `E_OWL_TOO_LARGE`. |
 | `ARANGO_SPARQL_EXPOSE_DEFAULTS_PASSWORD` | `false` | no | `/connect/defaults` returns the `.env` password too (a single-user dev convenience). That endpoint is 404 in `PUBLIC_MODE` |
@@ -5607,7 +5630,7 @@ provisioning.
 
 | Env var | Default | Required? | Description |
 | --- | --- | --- | --- |
-| `NL2SPARQL_ENABLED` | `true` | no | **Not implemented:** nothing reads this variable yet. Master switch — disables the entire `/nl-*` family when `false` |
+| `NL2SPARQL_ENABLED` | `true` | no | Master switch — disables the entire `/nl-*` family when `false` (503 `E_NL_DISABLED`; §17.4). A value that is not a boolean counts as `false`. |
 | `NL2SPARQL_PROVIDER` | inferred | no | One of `openai`/`anthropic`/`openrouter`. When unset, inferred per §7.6. |
 | `LLM_PROVIDER` | empty | no | Generic provider selector honoured as a fallback when `NL2SPARQL_PROVIDER` is unset (§7.6) |
 | `NL2SPARQL_MODEL` | provider default | no | Model name within the provider (`gpt-4o-mini` for OpenAI, `claude-sonnet-4-5` for Anthropic) |

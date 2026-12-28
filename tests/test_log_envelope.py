@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from arango_sparql import __version__
+from arango_sparql import __version__, _env
 from arango_sparql._privacy import tenant_name
 from arango_sparql.service import app, observability
 from tests.helpers.log_capture import captured_service_logs, emit_access_line, service_handler
@@ -227,6 +227,7 @@ def test_tenant_identifiers_follow_the_switch(monkeypatch, public_mode, include_
 
 def test_an_unreadable_tenant_switch_is_reported(monkeypatch, caplog) -> None:
     monkeypatch.setenv("ARANGO_SPARQL_LOG_INCLUDE_TENANT", "maybe")
+    _env._reset_warning_state_for_tests()  # it is reported once per value
     with caplog.at_level(logging.WARNING, logger="arango_sparql"):
         assert observability.tenant_logging_enabled() is False
     assert any("ARANGO_SPARQL_LOG_INCLUDE_TENANT" in r.getMessage() for r in caplog.records)

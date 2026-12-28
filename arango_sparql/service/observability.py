@@ -63,6 +63,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote_plus
 
 from .. import __version__
+from .._env import public_mode, read_flag
 from .._privacy import REDACTED as REDACTED_TENANT
 from .._privacy import TenantName
 
@@ -253,27 +254,17 @@ def _redact_tenant_args(value: Any) -> Any:
     return value
 
 
-_TRUE = frozenset({"1", "true", "yes", "on"})
-_FALSE = frozenset({"0", "false", "no", "off"})
-
-
 def tenant_logging_enabled() -> bool:
     """``ARANGO_SPARQL_LOG_INCLUDE_TENANT``, defaulting to *not* public mode (PRD §17.2).
 
     A value that is neither true nor false fails closed: tenants stay out of
     the logs, and a warning says why."""
-    raw = os.getenv("ARANGO_SPARQL_LOG_INCLUDE_TENANT")
-    if raw is None or not raw.strip():
-        return os.getenv("ARANGO_SPARQL_PUBLIC_MODE", "").strip().lower() not in ("1", "true", "yes")
-    value = raw.strip().lower()
-    if value in _TRUE:
-        return True
-    if value not in _FALSE:
-        logging.getLogger("arango_sparql.service.observability").warning(
-            "ARANGO_SPARQL_LOG_INCLUDE_TENANT=%r is not a boolean; tenant identifiers stay out of the logs",
-            raw,
-        )
-    return False
+    return read_flag(
+        os.getenv("ARANGO_SPARQL_LOG_INCLUDE_TENANT"),
+        name="ARANGO_SPARQL_LOG_INCLUDE_TENANT",
+        default=not public_mode(),
+        unreadable=False,
+    )
 
 
 # ---------------------------------------------------------------------------

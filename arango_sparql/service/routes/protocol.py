@@ -39,7 +39,9 @@ Headers (PRD §5.2 + §9.1):
   ``application/json`` for error responses).
 * ``Allow: GET, POST, OPTIONS`` — only on the 405 branch.
 * ``Retry-After: 30`` — on the 503 ``E_SCHEMA_UNAVAILABLE`` branch.
-* ``Warning: 299 - "W_RESULT_TRUNCATED"`` — when the row cap fires.
+* ``Warning: 299 - "W_RESULT_TRUNCATED"`` — when the row cap fires, and
+  ``"W_DATASET_CLAUSE_IGNORED"`` — when the query has ``FROM`` / ``FROM NAMED``,
+  and ``"W_SEARCH_LIMIT_FIRST"`` — when a search's limit came first (§6.9.4).
 * ``X-Response-Time``, ``X-Schema-Warnings-Count``,
   ``X-Aql-Bindings-Count`` — observability headers mirroring the
   legacy Foxx service so a browser-side debug panel can read them.
@@ -78,6 +80,7 @@ from ...errors import (
     SparqlParseError,
     UnsupportedSparqlError,
 )
+from ...translate.dataset_clause import W_DATASET_CLAUSE_IGNORED
 from ...translate.mapping import MappingBundle
 from ...translate.parser import parse_sparql
 from ...translate.resolver import SchemaResolver
@@ -639,13 +642,15 @@ def _add_observability_headers(
     aql: str | None,
     show_aql: bool,
     truncated: bool,
+    dataset_ignored: bool,
     limit_first: bool,
 ) -> None:
     """Stamp the X-headers documented in PRD §5.2 onto *response*.
-    The ``Warning`` header is added only when the answer may lack rows: the
-    row cap fired, or a search's limit came first (*limit_first*, §6.9.4).
-    Code 299 = "Miscellaneous persistent warning" (RFC 7234 §5.5), which the
-    legacy Foxx service used too.
+    The ``Warning`` header is added only when the row cap fired, the query's
+    dataset clause was ignored, or a search's limit came before the rest of
+    the pattern (*limit_first*, §6.9.4). Code 299 = "Miscellaneous persistent
+    warning", which the legacy Foxx service used too. It never quotes the
+    query, whose IRIs a header may not be able to carry.
     """
 
     response.headers["Vary"] = "Accept"
@@ -658,11 +663,15 @@ def _add_observability_headers(
         # no non-token characters). Clients decode with
         # ``atob(headers["X-Aql-Query-B64"])``.
         response.headers["X-Aql-Query-B64"] = base64.b64encode(aql.encode("utf-8")).decode("ascii")
-    notes = [f"W_RESULT_TRUNCATED row cap {_MAX_RESULT_DOCS} reached"] if truncated else []
+    notes = []
+    if truncated:
+        notes.append(f"W_RESULT_TRUNCATED row cap {_MAX_RESULT_DOCS} reached")
+    if dataset_ignored:
+        notes.append(f"{W_DATASET_CLAUSE_IGNORED} FROM and FROM NAMED are not applied")
     if limit_first:
         notes.append(f"{SEARCH_LIMIT_FIRST} {SEARCH_LIMIT_FIRST_SUMMARY}")
     if notes:
-        # Each value's text must be quoted.
+        # Each value's text must be quoted (RFC 7234 §5.5).
         response.headers["Warning"] = ", ".join(f'299 - "{note}"' for note in notes)
 
 
@@ -884,6 +893,7 @@ def _execute_protocol_query(request: Request, query: str) -> Response:
         aql=transpiled.aql,
         show_aql=_show_aql_param(request),
         truncated=truncated,
+        dataset_ignored=any(w.get("code") == W_DATASET_CLAUSE_IGNORED for w in transpiled.warnings),
         limit_first=any(w.get("code") == SEARCH_LIMIT_FIRST for w in transpiled.warnings),
     )
 

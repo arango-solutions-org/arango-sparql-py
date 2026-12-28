@@ -189,14 +189,15 @@ def test_a_limit_taken_first_is_reported_on_both_protocols(client, token) -> Non
     assert "Warning" not in _get(client, token, SEARCH).headers
 
 
-def test_both_reasons_for_missing_rows_fit_one_header(client, token, monkeypatch) -> None:
+def test_every_warning_about_an_answer_fits_one_header(client, token, monkeypatch) -> None:
     from arango_sparql.service.routes import protocol
 
     monkeypatch.setattr(protocol, "_MAX_RESULT_DOCS", 1)
     set_aql_rows(token, [{"t": "a"}, {"t": "b"}])
-    header = _get(client, token, NARROWED).headers["Warning"]
+    header = _get(client, token, NARROWED.replace(" WHERE ", " FROM :g WHERE ")).headers["Warning"]
     assert [part.split()[2] for part in header.split(", 2")] == [
         '"W_RESULT_TRUNCATED',
+        '"W_DATASET_CLAUSE_IGNORED',
         '"W_SEARCH_LIMIT_FIRST',
     ]
 

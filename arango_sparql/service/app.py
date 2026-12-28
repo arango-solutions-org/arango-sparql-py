@@ -27,6 +27,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .. import __version__
+from .._env import public_mode
 from .metrics import start_metrics_server
 
 
@@ -57,7 +58,7 @@ app = FastAPI(
 # inside-trusted-network" defaults to "shared / multi-user / public-internet"
 # defaults. Read once at import time so the running config stays
 # deterministic for an operator.
-_PUBLIC_MODE = os.getenv("ARANGO_SPARQL_PUBLIC_MODE", "").lower() in ("true", "1", "yes")
+_PUBLIC_MODE = public_mode()
 
 _svc_logger = _logging.getLogger("arango_sparql.service")
 

@@ -67,6 +67,7 @@ from typing import Any
 from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
 
 from .. import __version__
+from .._env import read_flag
 
 logger = logging.getLogger("arango_sparql.service.metrics")
 
@@ -109,8 +110,6 @@ _WARNING_CODE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
 OTHER_CODE = "other"
 
 _PROMETHEUS_NAME = re.compile(r"^[a-zA-Z_:][a-zA-Z0-9_:]*$")
-_TRUE = ("1", "true", "yes", "on")
-_FALSE = ("0", "false", "no", "off")
 
 
 # ---------------------------------------------------------------------------
@@ -118,27 +117,14 @@ _FALSE = ("0", "false", "no", "off")
 # ---------------------------------------------------------------------------
 
 
-def _flag(raw: str, name: str, default: bool) -> bool:
-    """*raw*, the value of variable *name*, as a boolean; *default* when unset or unreadable."""
-    raw = raw.strip().lower()
-    if not raw:
-        return default
-    if raw in _TRUE:
-        return True
-    if raw in _FALSE:
-        return False
-    logger.warning("%s=%r is not a boolean; using the default, %s", name, raw, default)
-    return default
-
-
 def metrics_enabled() -> bool:
     """``METRICS_ENABLED`` (default true): whether the metrics listener starts."""
-    return _flag(os.getenv("METRICS_ENABLED", ""), "METRICS_ENABLED", True)
+    return read_flag(os.getenv("METRICS_ENABLED"), name="METRICS_ENABLED", default=True)
 
 
 def label_tenant() -> bool:
     """``METRICS_LABEL_TENANT`` (default false): whether request counts carry ``tenant``."""
-    return _flag(os.getenv("METRICS_LABEL_TENANT", ""), "METRICS_LABEL_TENANT", False)
+    return read_flag(os.getenv("METRICS_LABEL_TENANT"), name="METRICS_LABEL_TENANT", default=False)
 
 
 def metrics_port() -> int:
