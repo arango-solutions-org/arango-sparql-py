@@ -28,6 +28,7 @@ from typing import Any
 import yaml
 from rdflib import Literal
 
+from arango_sparql.translate.near_text import VectorIndex
 from arango_sparql.translate.predicates import TextIndex
 
 FIXTURE_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "field_service"
@@ -190,7 +191,15 @@ def text_indexes(layout: Layout) -> dict[str, TextIndex]:
     }
 
 
-def load(db: Any, data: FieldService, layout: Layout, *, vector_lists: int | None = None) -> None:
+def vector_indexes(layout: Layout, *, metric: str = "cosine", **options: Any) -> dict[str, VectorIndex]:
+    """What ``near_text_handler`` needs to search ``:body``."""
+    index = VectorIndex("body", "bodyEmbedding", metric, DIMENSIONS, **options)
+    return dict.fromkeys(text_indexes(layout), index)
+
+
+def load(
+    db: Any, data: FieldService, layout: Layout, *, vector_lists: int | None = None, metric: str = "cosine"
+) -> None:
     """Create the layout's collections, geo index and text view in *db*.
 
     *vector_lists* also builds the vector index, with that many lists: one
@@ -212,7 +221,7 @@ def load(db: Any, data: FieldService, layout: Layout, *, vector_lists: int | Non
                     "type": "vector",
                     "fields": ["bodyEmbedding"],
                     "sparse": True,
-                    "params": {"metric": "cosine", "dimension": DIMENSIONS, "nLists": vector_lists},
+                    "params": {"metric": metric, "dimension": DIMENSIONS, "nLists": vector_lists},
                 }
             )
     link = {"fields": {"body": {"analyzers": [ANALYZER]}}}

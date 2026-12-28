@@ -13,10 +13,11 @@ from typing import Any
 
 import pytest
 
-from arango_sparql.schema import SearchCatalog, search_catalog, text_indexes
+from arango_sparql.schema import SearchCatalog, search_catalog, text_indexes, vector_indexes
 from arango_sparql.schema.persistent_cache import _PRODUCER_MODULES, bundle_from_doc, bundle_to_doc
 from arango_sparql.translate.index_records import analyze_geo_indexes
 from arango_sparql.translate.mapping import MappingBundle, MappingSource, property_geometry
+from arango_sparql.translate.near_text import VectorIndex
 from arango_sparql.translate.predicates import TextIndex
 
 
@@ -125,3 +126,31 @@ def test_the_catalog_and_the_translator_agree_on_geometries(
         assert geo_indexes is not None
         assert found.fields == stored
         assert found.indexed is not geo_indexes.missing("tickets", stored)
+
+
+def _embedded(**embedding: Any) -> dict[str, Any]:
+    params = {"metric": "l2", "dimension": 8}
+    return _entity(
+        {"body": {"field": "text"}, "vector": {"path": ["n", "v"], "embedding": embedding}},
+        indexes=[{"type": "vector", "name": "x", "fields": ["n.v"], "params": params}],
+    )
+
+
+def test_the_vector_handler_gets_the_texts_with_embeddings() -> None:
+    catalog = search_catalog(_bundle({"Ticket": _embedded(of="body", space="minilm")}))
+    assert catalog.names("vector") == ("Ticket.body",)
+    assert vector_indexes(catalog) == {"tickets": (VectorIndex("text", "n.v", "l2", 8, space="minilm"),)}
+
+
+def test_an_embedding_the_handler_could_not_use_is_left_out() -> None:
+    unlinked = _embedded(space="minilm")
+    unmeasured = _embedded(of="body")
+    del unmeasured["indexes"][0]["params"]
+    for entity in (unlinked, unmeasured):
+        assert vector_indexes(search_catalog(_bundle({"Ticket": entity}))) == {}
+
+
+def test_two_classes_that_share_a_collection_share_its_vector_index() -> None:
+    entity = _embedded(of="body")
+    found = vector_indexes(search_catalog(_bundle({"Ticket": entity, "Note": entity})))
+    assert [i.field for i in found["tickets"]] == ["text"]

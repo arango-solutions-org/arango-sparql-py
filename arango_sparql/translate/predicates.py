@@ -34,7 +34,7 @@ its namespace is reserved (:mod:`.extension_iris`), which also refuses a
 registered predicate inside a property path.
 
 :func:`text_match_handler` is a ready handler for ArangoSearch full-text
-matching.
+matching, and :func:`~.near_text.near_text_handler` for vector search.
 """
 
 from __future__ import annotations
@@ -194,6 +194,40 @@ def resolve_call(
 
 
 @dataclass(frozen=True)
+class SearchArguments:
+    """What a search for a text asks: ``(:property "text" [count])``."""
+
+    field: str
+    """Where the searched property is stored, dotted when nested."""
+    text: str
+    count: int | None
+
+
+def read_search_arguments(call: PredicateCall, *, text: str, count: str) -> SearchArguments:
+    """Check and read the object list, and that at most a score is bound.
+    *text* and *count* are what the predicate calls them. Whether the count
+    may be left out is the handler's to say."""
+    prop_iri, value = call.arguments[0], call.arguments[1]
+    if not isinstance(prop_iri, URIRef):
+        raise call.refuse(f"the searched property must be an IRI, not {prop_iri.n3()}")
+    if not isinstance(value, Literal) or value.datatype is not None or not str(value).strip():
+        raise call.refuse(f"the {text} must be a non-empty plain string")
+    number: int | None = None
+    if len(call.arguments) == 3:
+        raw = call.arguments[2]
+        number = raw.toPython() if isinstance(raw, Literal) else None
+        if not isinstance(number, int) or isinstance(number, bool) or number < 1:
+            raise call.refuse(f"{count} must be a positive integer")
+    if len(call.subjects) > 2:
+        raise call.refuse("binds at most a score: (?entity ?score)")
+    if call.searched is None:
+        raise call.refuse(f"{prop_iri.n3()} is not a mapped datatype property of {call.class_iri}")
+    if call.searched.is_field_pair:
+        raise call.refuse(f"{prop_iri.n3()} is a point stored in two fields, not text")
+    return SearchArguments(".".join(call.searched.field_path), str(value), number)
+
+
+@dataclass(frozen=True)
 class TextIndex:
     """One collection's fields as an ArangoSearch view indexes them."""
 
@@ -233,36 +267,20 @@ def text_match_handler(
     def handle(call: PredicateCall, emit: LoopEmitter) -> LoopPlan:
         if not 2 <= len(call.arguments) <= 3:
             raise call.refuse('takes (:property "terms") or (:property "terms" limit)')
-        prop_iri, terms = call.arguments[0], call.arguments[1]
-        if not isinstance(prop_iri, URIRef):
-            raise call.refuse(f"the searched property must be an IRI, not {prop_iri.n3()}")
-        if not isinstance(terms, Literal) or terms.datatype is not None or not str(terms).strip():
-            raise call.refuse("the terms must be a non-empty plain string")
-        limit: int | None = None
-        if len(call.arguments) == 3:
-            raw = call.arguments[2]
-            value = raw.toPython() if isinstance(raw, Literal) else None
-            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-                raise call.refuse("the limit must be a positive integer")
-            limit = value
-        if len(call.subjects) > 2:
-            raise call.refuse("binds at most a score: (?entity ?score)")
-        if call.searched is None:
-            raise call.refuse(f"{prop_iri.n3()} is not a mapped datatype property of {call.class_iri}")
-        if call.searched.is_field_pair:
-            raise call.refuse(f"{prop_iri.n3()} is a point stored in two fields, not text")
-        path = call.searched.field_path
+        asked = read_search_arguments(call, text="terms", count="the limit")
+        assert call.searched is not None  # checked with the arguments
+        limit = asked.count
         found = indexes.get(call.collection) or ()
         candidates = (found,) if isinstance(found, TextIndex) else tuple(found)
-        index = next((i for i in candidates if ".".join(path) in i.fields), None)
+        index = next((i for i in candidates if asked.field in i.fields), None)
         if index is None and missing is not None:
             raise missing(call)
         if not candidates:
             raise call.refuse(f"collection {call.collection!r} has no text index")
         if index is None:
             views = " or ".join(dict.fromkeys(repr(i.view) for i in candidates))
-            raise call.refuse(f"view {views} does not index {call.collection}.{'.'.join(path)}")
-        query = emit.bind(str(terms), hint="text")
+            raise call.refuse(f"view {views} does not index {call.collection}.{asked.field}")
+        query = emit.bind(asked.text, hint="text")
         analyzer = emit.bind(index.analyzer, hint="analyzer")
         collection = emit.bind(call.collection, hint="collection")
         score = f"BM25({emit.alias})"
@@ -274,7 +292,7 @@ def text_match_handler(
         # to a constant, so an empty token list plans as no results.
         return LoopPlan(
             source=emit.bind_source(index.view),
-            search=f"LENGTH({tokens}) > 0 AND ANALYZER({tokens} ALL == {emit.field(path)}, {analyzer})",
+            search=f"LENGTH({tokens}) > 0 AND ANALYZER({tokens} ALL == {emit.field(call.searched.field_path)}, {analyzer})",
             options=f"{{ collections: [{collection}] }}",
             sort=score if limit is not None else None,
             limit=emit.bind(limit, hint="limit") if limit is not None else None,

@@ -59,7 +59,7 @@ from arango_sparql.schema.fingerprint import (
     bundle_shape_fingerprint,
     compute_bundle_fingerprint,
 )
-from arango_sparql.schema.search_catalog import SearchCatalog, search_catalog, text_indexes
+from arango_sparql.schema.search_catalog import SearchCatalog, search_catalog, text_indexes, vector_indexes
 
 __all__ = [
     "ANALYZER_INSTALL_HINT",
@@ -95,4 +95,5 @@ __all__ = [
     "detect_rpt_pattern",
     "search_catalog",
     "text_indexes",
+    "vector_indexes",
 ]

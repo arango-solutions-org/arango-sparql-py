@@ -16,6 +16,7 @@ from __future__ import annotations
 from arango_query_core import SearchableProperty, SearchCatalog, read_search_catalog
 
 from arango_sparql.translate.mapping import MappingBundle
+from arango_sparql.translate.near_text import METRICS, VectorIndex
 from arango_sparql.translate.predicates import TextIndex
 
 
@@ -42,4 +43,26 @@ def text_indexes(catalog: SearchCatalog) -> dict[str, tuple[TextIndex, ...]]:
     }
 
 
-__all__ = ["SearchCatalog", "SearchableProperty", "search_catalog", "text_indexes"]
+def vector_indexes(catalog: SearchCatalog) -> dict[str, tuple[VectorIndex, ...]]:
+    """*catalog*'s texts with embeddings, as
+    :func:`~arango_sparql.translate.near_text.near_text_handler` takes them: by
+    collection. An embedding that no text is linked to is left out, and so is
+    one whose metric or number of dimensions is not known."""
+    found: dict[str, dict[str, VectorIndex]] = {}
+    for prop in catalog.of("vector"):
+        if prop.text_field and prop.metric in METRICS and prop.dimensions:
+            by_text = found.setdefault(prop.collection, {})
+            by_text.setdefault(
+                prop.text_field,
+                VectorIndex(
+                    field=prop.text_field,
+                    embedding=prop.fields[0],
+                    metric=prop.metric,
+                    dimensions=prop.dimensions,
+                    space=prop.space,
+                ),
+            )
+    return {collection: tuple(by_text.values()) for collection, by_text in found.items()}
+
+
+__all__ = ["SearchCatalog", "SearchableProperty", "search_catalog", "text_indexes", "vector_indexes"]

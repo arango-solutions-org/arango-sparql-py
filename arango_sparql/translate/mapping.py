@@ -155,6 +155,10 @@ def property_field_path(prop_name: str, prop_spec: object) -> tuple[str, ...] | 
     return tuple(raw_path)
 
 
+#: The metrics of ArangoDB's vector indexes, by its own names.
+VECTOR_METRICS = ("cosine", "l2", "innerProduct")
+_EMBEDDING_KEYS = ("of", "space", "metric", "dimensions", "index")
+
 #: How a property mapping's ``geometry`` may say the value is stored.
 GEOMETRY_ENCODINGS = ("geojson", "latLonPair", "lonLatArray", "wkt")
 _GEOMETRY_MODELS = ("geography", "planar")
@@ -240,6 +244,41 @@ def property_geometry(prop_name: str, prop_spec: object) -> GeometryMapping | No
         raise MappingError(f"{where}: encoding {encoding!r} cannot be combined with 'multiValued'")
     fields = _latitude_longitude_fields(where, prop_name, prop_spec, raw, encoding)
     return GeometryMapping(encoding=encoding, fields=fields, model=model, srid=srid)
+
+
+def check_embedding(prop_name: str, prop_spec: object, properties: dict[str, Any]) -> None:
+    """Check the ``embedding`` of one property mapping, if it has one: the
+    property holds vectors that a model made (PRD §6.9.5). ``of`` names the
+    text they were made from, one of *properties*, the class's by name;
+    ``space`` names the model. ``metric``, ``dimensions`` and ``index`` say
+    what the vector index is like. The search catalog reads them.
+
+    Raises:
+        MappingError: when the declaration is malformed. Ignoring it would
+            search a text by vectors of something else.
+    """
+    if not isinstance(prop_spec, dict) or "embedding" not in prop_spec:
+        return
+    where = f"property {prop_name!r} 'embedding'"
+    raw = prop_spec["embedding"]
+    if not isinstance(raw, dict):
+        raise MappingError(f"{where} must be an object, got {type(raw).__name__!r}")
+    unknown = sorted(str(key) for key in raw if key not in _EMBEDDING_KEYS and not str(key).startswith("x-"))
+    if unknown:
+        raise MappingError(f"{where} has unknown key(s) {unknown}: it may hold {list(_EMBEDDING_KEYS)}")
+    for key in _EMBEDDING_KEYS:
+        value = raw.get(key)
+        if key not in raw:
+            continue
+        if key == "dimensions":
+            if type(value) is not int or value < 1:
+                raise MappingError(f"{where} has dimensions {value!r}; expected a positive integer")
+        elif not isinstance(value, str) or not value:
+            raise MappingError(f"{where} has {key} {value!r}; expected a name")
+    if raw.get("metric", VECTOR_METRICS[0]) not in VECTOR_METRICS:
+        raise MappingError(f"{where} has metric {raw['metric']!r}; expected one of {list(VECTOR_METRICS)}")
+    if "of" in raw and (raw["of"] == prop_name or raw["of"] not in properties):
+        raise MappingError(f"{where} is of {raw['of']!r}, which is not another property of the class")
 
 
 def _latitude_longitude_fields(
@@ -486,6 +525,7 @@ def _normalise_spec(spec: Any, *, label: str, where: str) -> dict[str, Any]:
         for prop_name, prop_spec in properties.items():
             property_field_path(str(prop_name), prop_spec)
             property_geometry(str(prop_name), prop_spec)
+            check_embedding(str(prop_name), prop_spec, properties)
     return out
 
 

@@ -25,11 +25,12 @@ dependencies = [
   # Floors: 0.2.0 postconditions; 0.2.3 PostconditionViolation.soft (PRD
   # §7.3.1; before it a soft check silently fails closed); 0.3.0 the breaking
   # cleanup batch (PropertyInfo.type default "", strict LLM_PROVIDER, public
-  # local_name / USAGE_KEYS); 0.3.2 geometry_from_wkt; 0.3.3 search_catalog
-  # (PRD §6.9.5). Raise it deliberately (CC-9: consumers re-run goldens), here
+  # local_name / USAGE_KEYS); 0.3.2 geometry_from_wkt; 0.3.3 search_catalog;
+  # 0.3.4 a text searched through its embedding (`embedding.of`, PRD §6.9.5).
+  # Raise it deliberately (CC-9: consumers re-run goldens), here
   # and in `dense` below. The <0.4.0 ceiling holds the semver-minor
   # compatibility band.
-  "arango-query-core>=0.3.3,<0.4.0",
+  "arango-query-core>=0.3.4,<0.4.0",
 ]
 
 [project.urls]
@@ -148,7 +149,7 @@ nl = [
 # extra (sentence-transformers) on top of `[nl]`'s deps.
 dense = [
   "arango-sparql-py[nl]",
-  "arango-query-core[dense]>=0.3.3,<0.4.0",
+  "arango-query-core[dense]>=0.3.4,<0.4.0",
 ]
 dev = [
   "pytest>=8.0.0",
