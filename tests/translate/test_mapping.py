@@ -59,6 +59,7 @@ def test_is_valid_collection_name_accepts_valid(name: str) -> None:
         "has space",
         "has.dot",
         "A" * 257,  # too long
+        "persons\n",  # ``$`` matches before a trailing newline
         None,
         123,
         ["persons"],
@@ -74,7 +75,7 @@ def test_is_valid_field_name_accepts_normal_and_unicode() -> None:
     assert is_valid_field_name("прізвище") is True
 
 
-@pytest.mark.parametrize("name", ["", "has\x00null", "has\nnewline", "has`backtick", None])
+@pytest.mark.parametrize("name", ["", "has\x00null", "has\nnewline", "trailing\n", "has`backtick", None])
 def test_is_valid_field_name_rejects_unsafe(name: object) -> None:
     assert is_valid_field_name(name) is False
 

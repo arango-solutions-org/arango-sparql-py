@@ -24,13 +24,14 @@ from ..errors import AqlEmitError, UnsupportedSparqlError
 if TYPE_CHECKING:
     from .resolver import ResolvedClass
 
-_AQL_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# ``\Z``, not ``$``, which also matches before a trailing newline.
+_AQL_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 
 # What ArangoDB's lexer accepts as an unquoted name after a dot: a leading
 # underscore must be followed by a letter (``_key``, ``__x``), so ``_2``, ``_``
 # and ``_2a`` are syntax errors bare (ERR 1501) and have to be backtick-quoted.
 # RDF container membership properties (``rdf:_1``, ``rdf:_2``) hit this.
-_AQL_BARE_ATTRIBUTE_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_]*|_+[A-Za-z][A-Za-z0-9_]*)$")
+_AQL_BARE_ATTRIBUTE_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_]*|_+[A-Za-z][A-Za-z0-9_]*)\Z")
 
 # AQL keywords ArangoDB rejects bare after a dot (``doc.filter``, ERR 1501),
 # case-insensitively — validated one by one with ``db.aql.validate`` against

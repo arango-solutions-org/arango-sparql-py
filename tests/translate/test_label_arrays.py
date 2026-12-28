@@ -180,3 +180,12 @@ def test_a_failing_probe_leaves_the_bundle_correct() -> None:
     out = acquire._apply_label_shape_enrichment(db, _label_bundle(), when=datetime.now(UTC))
     assert "typeFieldIsArray" not in out.physical_mapping["entities"]["Person"]
     assert out.physical_mapping["entities"]["Order"]["typeFieldIsArray"] is False
+
+
+def test_label_shape_skips_a_class_name_turtle_cannot_write() -> None:
+    """``Person\\n`` is not a prefixed name: written as one it would annotate ``:Person``."""
+    turtle = "@prefix : <http://example.org/> .\n:Person a :Thing .\n"
+    assert acquire._append_label_shape_annotations(turtle, {"Person\n": True}) == turtle
+    out = acquire._append_label_shape_annotations(turtle, {"Person": True, "Person\n": False})
+    assert out is not None and out.count("phys:typeFieldIsArray") == 1
+    assert ":Person phys:typeFieldIsArray true ." in out

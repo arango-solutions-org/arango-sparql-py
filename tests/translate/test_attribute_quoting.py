@@ -69,7 +69,7 @@ def test_rdf_container_membership_property_emits_valid_aql() -> None:
     assert "doc1._2" not in res.aql
 
 
-@pytest.mark.parametrize("name", ["phys:typeValue", "first name", "é", "a-b", "1st"])
+@pytest.mark.parametrize("name", ["phys:typeValue", "first name", "é", "a-b", "1st", "name\n"])
 def test_non_identifier_names_are_backtick_quoted(name: str) -> None:
     assert not is_aql_identifier(name)
     assert attribute_ref("doc1", name) == f"doc1.`{name}`"

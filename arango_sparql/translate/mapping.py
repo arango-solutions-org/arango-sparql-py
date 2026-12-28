@@ -75,14 +75,14 @@ class MappingError(SparqlError):
 # We re-validate on the client side so a malformed bundle is rejected
 # at the route boundary rather than at AQL emit time, where the error
 # would be far less actionable.
-_COLLECTION_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,255}$")
+_COLLECTION_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,255}\Z")
 
 # ArangoDB attribute names are far more permissive (any Unicode string
 # except a few sentinel values); we only reject control characters and
 # backticks so the AQL builder can safely emit ``doc.\`<field>\``` even
 # for fields that contain dots or hyphens. 1..256 chars matches the
 # server's practical limit.
-_FIELD_NAME_RE = re.compile(r"^[^\x00-\x1f`]{1,256}$")
+_FIELD_NAME_RE = re.compile(r"^[^\x00-\x1f`]{1,256}\Z")
 
 
 def is_valid_collection_name(name: object) -> bool:
