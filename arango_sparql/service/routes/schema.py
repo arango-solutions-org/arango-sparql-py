@@ -29,6 +29,7 @@ from typing import Any
 
 from fastapi import Depends, HTTPException
 
+from ..._env import read_flag
 from ..._privacy import tenant_name
 from ...editor import ARANGODB_KIND, EditorVocabV1, editor_vocab
 from ...schema.acquire import (
@@ -136,26 +137,45 @@ def _allow_heuristic_fallback() -> bool:
     """Read ``ARANGO_SPARQL_ALLOW_HEURISTIC`` — defaults to ``True``,
     forced ``False`` in :data:`arango_sparql.service.app._PUBLIC_MODE`.
 
-    Opt-out is deliberately verbose (PRD §6.3.4): only an explicit
-    known-false value (``false``/``0``/``no``) disables fallback.
-    Empty / unrecognised values stay at the safe ``True`` default so
-    a typo in deployment YAML does not silently degrade the surface.
+    Every route that acquires a schema obeys it (PRD §6.3.4). An empty or
+    unreadable value stays at the ``True`` default, so a typo does not take
+    the schema away; an unreadable one is logged.
     """
 
     from ..app import _PUBLIC_MODE
 
     if _PUBLIC_MODE:
         return False
-    raw = (os.getenv("ARANGO_SPARQL_ALLOW_HEURISTIC") or "").strip().lower()
-    return raw not in ("false", "0", "no")
+    return read_flag(
+        os.getenv("ARANGO_SPARQL_ALLOW_HEURISTIC"), name="ARANGO_SPARQL_ALLOW_HEURISTIC", default=True
+    )
+
+
+class HeuristicNotAllowedError(AnalyzerNotInstalledError):
+    """The analyzer is not installed and the operator does not let the
+    heuristic detector stand in for it, so nothing can build a schema."""
+
+    def __init__(self) -> None:
+        RuntimeError.__init__(
+            self,
+            "schema-analyzer is not installed and heuristic fallback is disabled "
+            "(ARANGO_SPARQL_ALLOW_HEURISTIC=false, or public mode). Install the analyzer "
+            "or re-enable the heuristic fallback.",
+        )
+        self.install_hint = ANALYZER_INSTALL_HINT
+
+
+def _no_analysis_allowed(strategy: Strategy) -> bool:
+    """Whether *strategy* could only be answered by a heuristic mapping that is not allowed."""
+    return strategy == "auto" and not _allow_heuristic_fallback() and not analyzer_available()
 
 
 def _analyzer_required() -> bool:
     """Read ``SCHEMA_ANALYZER_REQUIRED`` — defaults to ``True``.
 
-    Same deliberately-verbose opt-out semantics as
-    :func:`_allow_heuristic_fallback` above. Garbage values stay
-    at the safe default.
+    Opt-out is deliberately verbose (PRD §6.3.4): only an explicit
+    ``false``/``0``/``no`` counts, as at the startup guard. Garbage
+    values stay at the safe default.
     """
 
     raw = (os.getenv("SCHEMA_ANALYZER_REQUIRED") or "").strip().lower()
@@ -301,6 +321,18 @@ def _strategy_or_422(value: str) -> Strategy:
                 "code": "E_SCHEMA_STRATEGY_REFUSED",
             },
         )
+    if value == "heuristic" and not _allow_heuristic_fallback():
+        # Its result would be cached for every session on the database.
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": (
+                    "The heuristic strategy is disabled in this deployment "
+                    "(ARANGO_SPARQL_ALLOW_HEURISTIC=false, or public mode). Use 'auto' or 'analyzer'."
+                ),
+                "code": "E_SCHEMA_STRATEGY_REFUSED",
+            },
+        )
     return value  # type: ignore[return-value]
 
 
@@ -332,8 +364,13 @@ def _build_and_cache_full_bundle(
     Called synchronously by explicit paths (``force-reacquire``, the
     heuristic strategy) and in the background by
     :mod:`arango_sparql.service.schema_warm`. *fingerprints* passes live
-    ``(shape, counts)`` fingerprints a caller just took.
+    ``(shape, counts)`` fingerprints a caller just took. Raises
+    :class:`HeuristicNotAllowedError` rather than fall back to a heuristic
+    mapping the operator does not allow.
     """
+
+    if _no_analysis_allowed(strategy):
+        raise HeuristicNotAllowedError()
 
     # The live fingerprints are taken *before* the analysis, so a change that
     # lands while it runs is caught by the next drift check rather than
@@ -429,7 +466,10 @@ def _scoped(db: Any, bundle: MappingBundle, graph_name: str | None) -> MappingBu
 def _usable(entry: Any, *, include_owl: bool) -> bool:
     # The cache key does not encode ``include_owl``: a bundle cached without
     # OWL (e.g. by an older force-reacquire) cannot satisfy an OWL request.
-    return entry is not None and not (include_owl and entry.bundle.owl_turtle is None)
+    if entry is None or (include_owl and entry.bundle.owl_turtle is None):
+        return False
+    # A heuristic mapping stored before the operator disallowed them.
+    return getattr(entry.bundle.source, "kind", None) != "heuristic" or _allow_heuristic_fallback()
 
 
 def _get_or_acquire(
@@ -518,7 +558,13 @@ def _read_or_warm(
     # A cache hit means "served what was already cached"; a bundle that this
     # call's own warm just built (inline, under test) is a fresh acquisition.
     cache_hit = usable and not force
-    if force or expired or outdated or not usable:
+    stale = force or expired or outdated or not usable
+    if stale and _no_analysis_allowed(strategy):
+        # Said now rather than after a background analysis that can only fail.
+        if force or not usable:
+            raise HeuristicNotAllowedError()
+        stale = False  # nothing can refresh it: keep serving the stored analysis
+    if stale:
         # Only the TTL ran out → a drift check suffices; anything else needs
         # a full analysis.
         revalidate = not (force or outdated or not usable)
@@ -1336,25 +1382,6 @@ def schema_force_reacquire(
 
     _enforce_force_reacquire_policy()
     typed_strategy = _strategy_or_422(strategy)
-
-    # Honour the per-request fallback gate: if the operator has
-    # disabled heuristic fallback AND the analyzer is missing, we
-    # cannot serve any path even when ``strategy="auto"`` would
-    # normally degrade to heuristic.
-    if typed_strategy == "auto" and not _allow_heuristic_fallback() and not analyzer_available():
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "error": (
-                    "schema-analyzer is not installed and heuristic "
-                    "fallback is disabled "
-                    "(ARANGO_SPARQL_ALLOW_HEURISTIC=false). Install "
-                    "the analyzer or re-enable the heuristic fallback."
-                ),
-                "code": "E_ANALYZER_NOT_INSTALLED",
-                "install_hint": ANALYZER_INSTALL_HINT,
-            },
-        )
 
     t0 = time.perf_counter()
     try:

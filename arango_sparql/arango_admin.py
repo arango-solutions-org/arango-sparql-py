@@ -21,6 +21,7 @@ import os
 from typing import Any
 
 from ._env import (
+    public_mode,
     read_arango_database,
     read_arango_password,
     read_arango_url,
@@ -186,7 +187,7 @@ def maybe_bootstrap_configured_database(
     Never raises — boot must proceed even if provisioning is impossible.
     """
     log = logger or _logger
-    if _is_truthy(os.getenv("ARANGO_SPARQL_PUBLIC_MODE")):
+    if public_mode():
         log.debug("DB bootstrap skipped: public mode is enabled.")
         return None
     if _is_truthy(os.getenv("ARANGO_SPARQL_SKIP_DB_BOOTSTRAP")):

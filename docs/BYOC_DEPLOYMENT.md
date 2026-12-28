@@ -132,7 +132,8 @@ uv run --group deploy arango-byoc-deploy verify --expect-version <version>
 
 Beyond the `ARANGO_*` connection vars above: `ARANGO_SPARQL_PUBLIC_MODE`,
 `CORS_ALLOWED_ORIGINS`, `ARANGO_SPARQL_CORS_CREDENTIALS`, `SESSION_TTL_SECONDS`,
-`MAX_SESSIONS`, `OPENAI_API_KEY`/`ANTHROPIC_API_KEY` (NL), `ROOT_PATH` (above),
+`MAX_SESSIONS`, `OPENAI_API_KEY`/`ANTHROPIC_API_KEY` (NL), `NL2SPARQL_ENABLED`
+(`false` turns the `/nl-*` routes off), `ROOT_PATH` (above),
 and `ARANGO_SPARQL_UI_DIR` (set automatically by `entrypoint` to the bundled
 `ui/dist`; the service serves the SPA only when this points at a real bundle).
 PRD Appendix A lists every setting. `PACKAGE_INCLUDE_ENV=1` bakes every one the
