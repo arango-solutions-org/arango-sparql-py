@@ -384,6 +384,8 @@ program that also parses SPARQL with rdflib itself calls its `parse_query`,
 `translate_query` and `prepare_query` in place of rdflib's, or it races this
 package. A query sent to `/sparql` is parsed, translated and executed in a
 worker thread, so the event loop waits neither for the lock nor for ArangoDB.
+The Service Description is built in one too. Requests without a session share
+one default session, built once.
 
 **Result-format negotiation** must implement RFC 9110 §12.5.1 q-value
 parsing. The default media-type preference list (used when the request

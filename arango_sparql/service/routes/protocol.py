@@ -58,6 +58,7 @@ from __future__ import annotations
 import base64
 import logging as _log
 import os
+import threading
 import time
 from collections.abc import Mapping
 from typing import Any
@@ -309,6 +310,7 @@ async def _extract_query_from_post(request: Request) -> tuple[str, bytes | None]
 
 
 _env_default_session: _Session | None = None
+_env_default_lock = threading.Lock()
 
 
 def _build_env_default_session() -> _Session:
@@ -325,20 +327,21 @@ def _build_env_default_session() -> _Session:
     """
 
     global _env_default_session
-    if _env_default_session is not None and not _env_default_session.expired:
-        _env_default_session.touch()
+    with _env_default_lock:
+        if _env_default_session is not None and not _env_default_session.expired:
+            _env_default_session.touch()
+            return _env_default_session
+
+        url = read_arango_url(caller="protocol_env_default") or "http://localhost:8529"
+        db_name = read_arango_database(default="_system", caller="protocol_env_default") or "_system"
+        username = read_arango_username(default="root", caller="protocol_env_default") or "root"
+        password = read_arango_password(caller="protocol_env_default") or ""
+
+        cls = _arango_client_class()
+        client = cls(hosts=url)
+        db = client.db(db_name, username=username, password=password)
+        _env_default_session = _Session(token="<env-default>", db=db, client=client)
         return _env_default_session
-
-    url = read_arango_url(caller="protocol_env_default") or "http://localhost:8529"
-    db_name = read_arango_database(default="_system", caller="protocol_env_default") or "_system"
-    username = read_arango_username(default="root", caller="protocol_env_default") or "root"
-    password = read_arango_password(caller="protocol_env_default") or ""
-
-    cls = _arango_client_class()
-    client = cls(hosts=url)
-    db = client.db(db_name, username=username, password=password)
-    _env_default_session = _Session(token="<env-default>", db=db, client=client)
-    return _env_default_session
 
 
 def _resolve_protocol_session(request: Request) -> _Session:
@@ -937,7 +940,7 @@ async def sparql_get(request: Request) -> Response:
 
     query = request.query_params.get("query")
     if not query:
-        return await _service_description_response(request)
+        return await run_in_threadpool(_service_description_response, request)
     return await run_in_threadpool(_execute_protocol_query, request, query)
 
 
@@ -965,7 +968,7 @@ async def sparql_post(request: Request) -> Response:
     return await run_in_threadpool(_execute_protocol_query, request, query)
 
 
-async def _service_description_response(request: Request) -> Response:
+def _service_description_response(request: Request) -> Response:
     """Build the ``GET /sparql`` (no query) response — Service
     Description as ``text/turtle``. Skips schema acquisition in
     public mode without a session (we don't know which database
