@@ -276,7 +276,7 @@ Per *fix upstream, don't fork*, detection belongs to the analyzer.
 | `arango-schema-analyzer` | ArangoSearch views: view, analyzer, indexed fields; views in the shape fingerprint | **Not covered by #45**. `arango_query_core.search_catalog` reads them for both services, whose heuristic paths do not run the analyzer. An issue is needed only for other users of the analyzer |
 | `arango-query-core` | `search_catalog`: the catalog and its reading of the database | Shipped in 0.3.3 (2026-12-27, arango-query-core #53) |
 | `arango-query-core` | The catalog lists a text by the embedding linked to it (`embedding.of`) | Shipped in 0.3.4 (2026-12-28, arango-query-core #59), the floor here |
-| `arango-schema-analyzer` | `of` in the `embedding` key | Proposed on #45 (2026-12-28), no answer yet |
+| `arango-schema-analyzer` | `of` in the `embedding` key | Proposed on #45 (2026-12-28), no answer yet. The reader takes it in a CSI document of version 1.3, with the rest of the key |
 | `arango-query-core` | `HostExtensions` for the prompt | Shipped, in 0.3.1 |
 | `arango-query-core` | `geometry`: checked WKT and GeoJSON constants | Shipped in 0.3.2 (2026-12-26, arango-query-core #48) |
 | CDF | Adopt vocabulary v2; register `cdf:nearText` | After our release; CDF's vector work also waits on its ADR-0012 |

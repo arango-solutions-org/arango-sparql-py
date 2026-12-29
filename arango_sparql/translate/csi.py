@@ -17,14 +17,14 @@ CSI provenance is preserved verbatim under ``metadata["csiProvenance"]``.
 See contextual-data-fabric ADR-0001 / M5 implementation-plan WP-A3, and the
 forward producer in r2g (``src/r2g/csi.py``).
 
-Versions: ``"1"``, ``"1.1"`` and ``"1.2"``. 1.1 adds ``path`` to a property
-mapping (a value inside a nested object, issue #72); 1.2 adds ``multiValued``
-(the attribute holds a list, one value per element; CDF #220). A producer
-writes each only for a document that uses it. ``geometry`` (how a stored
-geometry is encoded, arango-schema-analyzer #45) is read in every version: the
-reader takes it before any producer writes it, and #45 has not said which
-version will carry it. Property mappings are strict in
-every version: a key this reader does not know is refused, since it could
+Versions: ``"1"``, ``"1.1"``, ``"1.2"`` and ``"1.3"``. 1.1 adds ``path`` to a
+property mapping (a value inside a nested object, issue #72); 1.2 adds
+``multiValued`` (the attribute holds a list, one value per element; CDF #220);
+1.3 adds ``geometry`` (how a stored geometry is encoded) and ``embedding``
+(which text a vector was made from, and by which model;
+arango-schema-analyzer #45). A document declares the version its keys need, and
+one that uses a key of a later version is refused. Property mappings are strict
+in every version: a key this reader does not know is refused, since it could
 change where or how a value is read.
 """
 
@@ -47,13 +47,19 @@ _ENDPOINT_FIELDS = ("fromEntity", "toEntity")
 # mapping (issue #72); a producer writes it only for a document that uses
 # ``path``, so a reader that knows only "1" refuses just those documents
 # instead of silently reading every nested property as a missing field.
-CSI_VERSIONS = ("1", "1.1", "1.2")
+CSI_VERSIONS = ("1", "1.1", "1.2", "1.3")
 
 # The versions whose property mappings may carry ``multiValued``. A reader of
 # "1" or "1.1" would ignore the key and bind a whole list as one value, so a
 # document that uses it declares "1.2" (arango-schema-analyzer writes it only
 # then), and a "1" or "1.1" document that carries it is refused.
-_MULTI_VALUED_VERSIONS = ("1.2",)
+_MULTI_VALUED_VERSIONS = ("1.2", "1.3")
+
+# The keys "1.3" adds. A reader of an earlier version refuses them as unknown
+# keys, so a document that uses one declares "1.3" and is refused there for its
+# version, which says what to do: upgrade the reader.
+_SEARCH_KEYS = ("geometry", "embedding")
+_SEARCH_VERSIONS = ("1.3",)
 
 # What a CSI property mapping (``arangoPhysicalMapping.entities.<E>.properties.
 # <p>``) may hold. The rest of a CSI document keeps the schema's additive rule
@@ -94,8 +100,8 @@ def _check_property_mappings(entity: str, spec: dict[str, Any], version: str) ->
     """Refuse a property mapping this reader could misread (issue #72).
 
     Every key must be a location key, a known descriptive extra, or an
-    ``x-`` extension; ``path`` needs ``csiVersion`` "1.1", and ``multiValued``
-    (a boolean) needs "1.2".
+    ``x-`` extension; ``path`` needs ``csiVersion`` "1.1", ``multiValued``
+    (a boolean) "1.2", and ``geometry`` and ``embedding`` "1.3".
     """
     properties = spec.get("properties")
     if properties is None:
@@ -137,6 +143,11 @@ def _check_property_mappings(entity: str, spec: dict[str, Any], version: str) ->
             if not isinstance(prop_spec["multiValued"], bool):
                 raise MappingError(
                     f"CSI {prop_where} sets 'multiValued' to {prop_spec['multiValued']!r}; expected true or false"
+                )
+        for key in _SEARCH_KEYS:
+            if key in prop_spec and version not in _SEARCH_VERSIONS:
+                raise MappingError(
+                    f"CSI {prop_where} uses {key!r}, which needs csiVersion '1.3' (the document says {version!r})"
                 )
 
 

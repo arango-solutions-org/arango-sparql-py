@@ -914,16 +914,18 @@ attribute `city` inside the object `address`, or one attribute named exactly
 or wire mapping, `properties.<name>.field` is the literal form and
 `properties.<name>.path` the nested one. A CSI document that uses `path`
 declares `csiVersion` `"1.1"` (and only then, so a reader that knows only
-`"1"` refuses just those documents); the reader accepts `"1"`, `"1.1"` and
-`"1.2"`. Version 1.2 adds `multiValued` (a boolean) to a property mapping: the
+`"1"` refuses just those documents); the reader accepts `"1"`, `"1.1"`,
+`"1.2"` and `"1.3"`. Version 1.2 adds `multiValued` (a boolean) to a property mapping: the
 attribute holds a list, one value per element (`phys:multiValued` above); a
 `"1"` or `"1.1"` document carrying it, or a non-boolean value, is refused,
 because a reader of those versions would bind the whole list as one value
 (arango-schema-analyzer writes `"1.2"` only for a document that uses it).
+Version 1.3 adds `geometry` and `embedding` (§6.9.5); an earlier version
+carrying either is refused.
 A CSI property mapping is strict in every version: besides `field` and `path`
 it may hold only the descriptive extras producers write today (`type`,
 `indexed`, `unique`, `required`, `role`, `sentinelValues`, `numericLike`,
-`sampleValues`, `multiValued`), `geometry` and `embedding` (§6.9.5, in every version), or an ignorable `x-` key, and anything else is refused, since
+`sampleValues`, `multiValued`), `geometry` and `embedding`, or an ignorable `x-` key, and anything else is refused, since
 an ignored location key is how a reader answers from the wrong field
 (`translate/csi.py`). The rest of a CSI document keeps the schema's additive
 rule. A property that sets both forms, or a malformed path, is refused (`MappingError` at import, `SchemaResolutionError`
@@ -2075,7 +2077,8 @@ keys on a CSI property mapping are those proposed in arango-schema-analyzer
 
 - The reader accepts a key **before** any producer writes it: a CSI property
   mapping is strict (§6.2), so a producer that went first would have every
-  document refused.
+  document refused. A document that uses either key declares `csiVersion`
+  `"1.3"`. No producer writes that version yet (#45).
 - `encoding` is required; `model` defaults to `geography` and `srid` to 4326.
   `fields` names the latitude's field, then the longitude's, each as one
   literal name or as a list with one name per level (`["at", "lat"]`). A key,
@@ -3824,7 +3827,7 @@ Already covered in §6.3; restated here for the integration map:
 - **Requested upstream for search (§6.9.5)**: the `geometry` and `embedding`
   keys on a property mapping, detected from geo and vector indexes
   (arango-schema-analyzer #45, open). This project's reader accepts them
-  first; the analyzer writes them after that release. ArangoSearch views are
+  first, in a CSI document of version 1.3; the analyzer writes them after that release. ArangoSearch views are
   not part of #45.
 
 ### 12.2 `arango-ontoextract` (downstream — it depends on us)
