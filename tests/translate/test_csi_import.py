@@ -192,7 +192,7 @@ def test_a_variable_predicate_still_reads_what_the_documents_hold() -> None:
     assert _aql(_unmapped_csi(), "SELECT ?v WHERE { ?o a c:Order ; !c:placed_by ?v }").aql
 
 
-@pytest.mark.parametrize("bad_version", ["2", "1.3", 1, 1.1, 1.2, None, ""])
+@pytest.mark.parametrize("bad_version", ["2", "1.4", 1, 1.1, 1.2, 1.3, None, ""])
 def test_bad_version_rejected(bad_version):
     csi = _forward_csi()
     csi["csiVersion"] = bad_version
@@ -235,7 +235,7 @@ def test_path_in_a_version_1_document_is_refused():
         mapping_bundle_from_csi(csi)
 
 
-@pytest.mark.parametrize("version", ["1", "1.1"])
+@pytest.mark.parametrize("version", ["1", "1.1", "1.3"])
 def test_known_descriptive_keys_and_x_extensions_are_accepted(version):
     spec = {
         "field": "name",
@@ -253,7 +253,7 @@ def test_known_descriptive_keys_and_x_extensions_are_accepted(version):
     assert bundle.entities()["User"]["properties"]["name"] == spec
 
 
-@pytest.mark.parametrize("version", ["1", "1.1"])
+@pytest.mark.parametrize("version", ["1", "1.1", "1.3"])
 def test_unknown_property_mapping_key_is_refused(version):
     # A misspelled or future location key must not be ignored: ignoring it is
     # exactly how a reader answers from the wrong field without a word.
@@ -262,7 +262,7 @@ def test_unknown_property_mapping_key_is_refused(version):
         mapping_bundle_from_csi(csi)
 
 
-@pytest.mark.parametrize("version", ["1", "1.1"])
+@pytest.mark.parametrize("version", ["1", "1.1", "1.3"])
 @pytest.mark.parametrize("spec", [{"field": None}, {"path": None, "field": "city"}, {"path": None}])
 def test_explicit_null_location_is_refused(version, spec):
     # The canonical CSI schema (arango-schema-analyzer) refuses an explicit

@@ -85,8 +85,15 @@ def test_multi_valued_must_be_a_boolean(bad):
         mapping_bundle_from_csi(_csi(multiValued=bad))
 
 
-def test_csi_1_2_without_the_key_reads_as_before():
-    csi = _csi()
+@pytest.mark.parametrize("version", ["1.2", "1.3"])
+def test_multi_valued_is_read_from_csi_1_2_on(version):
+    resolver = _resolver(_csi(version, multiValued=True))
+    assert resolver.resolve_property(NS + "questionsServed").multi_valued is True
+
+
+@pytest.mark.parametrize("version", ["1.2", "1.3"])
+def test_a_document_without_the_key_reads_as_before(version):
+    csi = _csi(version)
     before = copy.deepcopy(csi)
     resolver = _resolver(csi)
     assert csi == before

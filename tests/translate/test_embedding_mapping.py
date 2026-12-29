@@ -23,7 +23,6 @@ def _csi(version: str, embedding: Any) -> dict[str, Any]:
     }
 
 
-@pytest.mark.parametrize("version", ["1", "1.1", "1.2"])
 @pytest.mark.parametrize(
     "embedding",
     [
@@ -32,11 +31,17 @@ def _csi(version: str, embedding: Any) -> dict[str, Any]:
         {"dimensions": 384, "metric": "innerProduct", "x-source": "index"},
     ],
 )
-def test_a_csi_document_may_declare_an_embedding(version: str, embedding: dict[str, Any]) -> None:
-    bundle = mapping_bundle_from_csi(_csi(version, embedding))
+def test_a_csi_document_may_declare_an_embedding(embedding: dict[str, Any]) -> None:
+    bundle = mapping_bundle_from_csi(_csi("1.3", embedding))
     assert bundle.entities()["Ticket"]["properties"]["vector"]["embedding"] == embedding
     # The declaration survives the wire format a client sends back.
     assert mapping_from_wire_dict(mapping_to_wire_dict(bundle)).physical_mapping == bundle.physical_mapping
+
+
+@pytest.mark.parametrize("version", ["1", "1.1", "1.2"])
+def test_an_embedding_needs_csi_1_3(version: str) -> None:
+    with pytest.raises(MappingError, match="'vector'.*'embedding', which needs csiVersion '1.3'"):
+        mapping_bundle_from_csi(_csi(version, {"of": "body"}))
 
 
 @pytest.mark.parametrize(
@@ -59,5 +64,5 @@ def test_a_csi_document_may_declare_an_embedding(version: str, embedding: dict[s
 )
 def test_a_malformed_declaration_is_refused_at_import(embedding: Any, says: str) -> None:
     with pytest.raises(MappingError) as refusal:
-        mapping_bundle_from_csi(_csi("1.2", embedding))
+        mapping_bundle_from_csi(_csi("1.3", embedding))
     assert says in str(refusal.value) and "'vector'" in str(refusal.value)

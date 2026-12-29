@@ -42,7 +42,7 @@ def _entity(properties: dict[str, Any], collection: str = "sites") -> dict[str, 
     return {"style": "COLLECTION", "collectionName": collection, "properties": properties}
 
 
-def _csi(version: str = "1.2", **entities: dict[str, Any]) -> dict[str, Any]:
+def _csi(version: str = "1.3", **entities: dict[str, Any]) -> dict[str, Any]:
     return {
         "csiVersion": version,
         "conceptualModel": {"entities": [{"name": name} for name in entities], "relationships": []},
@@ -68,7 +68,6 @@ def _filtered(condition: str, geometry: dict[str, Any], indexes: GeoIndexes | No
 # -- the declaration -----------------------------------------------------------
 
 
-@pytest.mark.parametrize("version", ["1", "1.1", "1.2"])
 @pytest.mark.parametrize(
     ("geometry", "read"),
     [
@@ -84,12 +83,18 @@ def _filtered(condition: str, geometry: dict[str, Any], indexes: GeoIndexes | No
         ({"encoding": "geojson", "x-source": "index"}, GeometryMapping()),
     ],
 )
-def test_a_csi_document_may_declare_a_geometry(version: str, geometry: Any, read: GeometryMapping) -> None:
-    bundle = mapping_bundle_from_csi(_csi(version, Site=_entity({"loc": {"geometry": geometry}})))
+def test_a_csi_document_may_declare_a_geometry(geometry: Any, read: GeometryMapping) -> None:
+    bundle = mapping_bundle_from_csi(_csi(Site=_entity({"loc": {"geometry": geometry}})))
     prop = SchemaResolver.from_mapping_bundle(bundle).resolve_property("urn:arango-sparql:concept#loc")
     assert prop.geometry == read
     # The declaration survives the wire format a client sends back.
     assert mapping_from_wire_dict(mapping_to_wire_dict(bundle)).physical_mapping == bundle.physical_mapping
+
+
+@pytest.mark.parametrize("version", ["1", "1.1", "1.2"])
+def test_a_geometry_needs_csi_1_3(version: str) -> None:
+    with pytest.raises(MappingError, match="'loc'.*'geometry', which needs csiVersion '1.3'"):
+        mapping_bundle_from_csi(_csi(version, Site=_entity({"loc": {"geometry": _ARRAY}})))
 
 
 @pytest.mark.parametrize(
