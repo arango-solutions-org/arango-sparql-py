@@ -41,7 +41,8 @@ Headers (PRD §5.2 + §9.1):
 * ``Retry-After: 30`` — on the 503 ``E_SCHEMA_UNAVAILABLE`` branch.
 * ``Warning: 299 - "W_RESULT_TRUNCATED"`` — when the row cap fires, and
   ``"W_DATASET_CLAUSE_IGNORED"`` — when the query has ``FROM`` / ``FROM NAMED``,
-  and ``"W_SEARCH_LIMIT_FIRST"`` — when a search's limit came first (§6.9.4).
+  and ``"W_SEARCH_LIMIT_FIRST"`` — when a search's limit came first — and
+  ``"W_SEARCH_APPROXIMATE"`` — when its index can miss a match (§6.9.4).
 * ``X-Response-Time``, ``X-Schema-Warnings-Count``,
   ``X-Aql-Bindings-Count`` — observability headers mirroring the
   legacy Foxx service so a browser-side debug panel can read them.
@@ -86,7 +87,12 @@ from ...translate.dataset_clause import W_DATASET_CLAUSE_IGNORED
 from ...translate.mapping import MappingBundle
 from ...translate.parser import parse_sparql
 from ...translate.resolver import SchemaResolver
-from ...translate.search_limits import SEARCH_LIMIT_FIRST, SEARCH_LIMIT_FIRST_SUMMARY
+from ...translate.search_limits import (
+    SEARCH_APPROXIMATE,
+    SEARCH_APPROXIMATE_SUMMARY,
+    SEARCH_LIMIT_FIRST,
+    SEARCH_LIMIT_FIRST_SUMMARY,
+)
 from .. import control_plane, metrics
 from ..analysed_tenants import rests_on_analysis
 from ..app import _PUBLIC_MODE, app
@@ -110,6 +116,7 @@ from ..security import (
     _check_compute_rate_limit,
     _control_plane_session,
     _follow_platform_identity,
+    _refusal_status,
     _sanitize_error,
     _Session,
     _sessions,
@@ -196,7 +203,8 @@ def _log_sparql(t0: float, **extras: Any) -> None:
 
 
 def _translation_refusal(exc: SparqlError, *, t0: float, form: QueryForm, method: str) -> JSONResponse:
-    """The 422 for a query the translator refused (PRD §5.2).
+    """The refusal of a query the translator refused (PRD §5.2): a 422, or a
+    503 when it was the embedding provider that failed (§6.9.6).
 
     A tenant-scope refusal and an unsupported construct name the query form,
     in the body and the timing line, and an unsupported construct reports the
@@ -211,7 +219,7 @@ def _translation_refusal(exc: SparqlError, *, t0: float, form: QueryForm, method
     code = "E_TRANSLATE_UNSUPPORTED_ALGEBRA" if unsupported else exc.code
     _log_sparql(t0, status="error", code=code, **({"form": form.value} if with_form else {}), method=method)
     return _error_response(
-        status_code=422,
+        status_code=_refusal_status(exc),
         code=code,
         message=str(exc),
         extra={"query_form": form.value} if with_form else None,
@@ -628,11 +636,13 @@ def _add_observability_headers(
     truncated: bool,
     dataset_ignored: bool,
     limit_first: bool,
+    approximate: bool,
 ) -> None:
     """Stamp the X-headers documented in PRD §5.2 onto *response*.
     The ``Warning`` header is added only when the row cap fired, the query's
     dataset clause was ignored, or a search's limit came before the rest of
-    the pattern (*limit_first*, §6.9.4). Code 299 = "Miscellaneous persistent
+    the pattern (*limit_first*) or its index can miss a match (*approximate*,
+    both §6.9.4). Code 299 = "Miscellaneous persistent
     warning", which the legacy Foxx service used too. It never quotes the
     query, whose IRIs a header may not be able to carry.
     """
@@ -654,6 +664,8 @@ def _add_observability_headers(
         notes.append(f"{W_DATASET_CLAUSE_IGNORED} FROM and FROM NAMED are not applied")
     if limit_first:
         notes.append(f"{SEARCH_LIMIT_FIRST} {SEARCH_LIMIT_FIRST_SUMMARY}")
+    if approximate:
+        notes.append(f"{SEARCH_APPROXIMATE} {SEARCH_APPROXIMATE_SUMMARY}")
     if notes:
         # Each value's text must be quoted (RFC 7234 §5.5).
         response.headers["Warning"] = ", ".join(f'299 - "{note}"' for note in notes)
@@ -882,6 +894,7 @@ def _execute_protocol_query(request: Request, query: str) -> Response:
         truncated=truncated,
         dataset_ignored=any(w.get("code") == W_DATASET_CLAUSE_IGNORED for w in transpiled.warnings),
         limit_first=any(w.get("code") == SEARCH_LIMIT_FIRST for w in transpiled.warnings),
+        approximate=any(w.get("code") == SEARCH_APPROXIMATE for w in transpiled.warnings),
     )
 
     log_endpoint_timing(

@@ -350,8 +350,9 @@ session), 404, 413 (body too large), 429 (rate limit; `detail` is plain text), 5
 | `E_SPARQL_PARSE` | `SparqlParseError` | rdflib rejected the query string |
 | `E_SPARQL_UNSUPPORTED` | `UnsupportedSparqlError` | Translator reached an Algebra node it doesn't yet emit AQL for |
 | `E_PREDICATE` | `UnsupportedSparqlError` | A search predicate (§6.6, caller-registered predicates) is unknown, or is used in a way it cannot answer |
-| `E_GEO` | `UnsupportedSparqlError` | A GeoSPARQL function is unknown, or is called with arguments, a constant or a stored geometry it cannot answer; or a GeoJSON constant is compared with stored data (§6.9.6, which also lists the search codes still to come) |
+| `E_GEO` | `UnsupportedSparqlError` | A GeoSPARQL function is unknown, or is called with arguments, a constant or a stored geometry it cannot answer; or a GeoJSON constant is compared with stored data (§6.9.6) |
 | `E_SEARCH_INDEX_MISSING` | `SearchIndexMissingError` | A search asks for a property the service knows no index for, or the request has no schema analysis to find one in (§6.9.6) |
+| `E_EMBEDDING_UNAVAILABLE` | `EmbeddingUnavailableError` | The text of an `fn:nearText` search could not be embedded (§6.9.6). A **503**, not a 422: the query is fine. On the `/nl-*` routes it ends a generation like any refusal, with their 422 |
 | `E_SCHEMA_RESOLVE` | `SchemaResolutionError` | An IRI couldn't be mapped to a physical collection / property |
 | `E_AQL_EMIT` | `AqlEmitError` | Builder produced no FOR clause, or a structurally invalid plan |
 | `E_TEMPLATE_BINDING` | `TemplateBindingError` | A SPARQL template's caller-supplied binding is missing or invalid (§7.8) |
@@ -361,8 +362,8 @@ session), 404, 413 (body too large), 429 (rate limit; `detail` is plain text), 5
 
 A query that was answered may carry advisories in `warnings`, each `{code, message}`:
 among them `W_RESULT_TRUNCATED` (§5.2), `W_DATASET_CLAUSE_IGNORED` (§11.2),
-`W_SEARCH_LIMIT_FIRST` (§6.9.4), and those about the schema, which §6.7 lists and
-`schema_warnings` holds too.
+`W_SEARCH_LIMIT_FIRST` and `W_SEARCH_APPROXIMATE` (§6.9.4), and those about the
+schema, which §6.7 lists and `schema_warnings` holds too.
 
 ### 5.2 W3C SPARQL 1.1 Protocol endpoint
 
@@ -455,10 +456,12 @@ and `test_error_bodies.py` enforce):
 | Unsupported algebra (`Service`, etc.) | `422` | JSON `E_TRANSLATE_UNSUPPORTED_ALGEBRA` | Other typed refusals keep their own code (`E_SCHEMA_RESOLVE`, `E_AQL_EMIT`, `E_TRANSLATE_CROSS_TENANT_JOIN`, `E_SEARCH_INDEX_MISSING`, …) |
 | `Accept` matches nothing supported | `406` | JSON listing supported types | See above |
 | No schema yet (the first analysis is still running, §6.3.5) or acquisition failed | `503` | JSON `E_SCHEMA_UNAVAILABLE` | `Retry-After: 30` header |
+| The text of a vector search could not be embedded (§6.9.6) | `503` | JSON `E_EMBEDDING_UNAVAILABLE` | No `Retry-After` header: the provider may be down, or not configured |
 | Query timeout | `504` | JSON `E_TIMEOUT` | Includes `elapsed_ms` |
 | Hard result-row cap exceeded | `200` with truncated body | Result envelope + `X-Schema-Warnings-Count` + warning header `Warning: 299 - "W_RESULT_TRUNCATED row cap <n> reached"` | §8.6 T8 |
 | Query has `FROM` / `FROM NAMED`, which are not applied | `200` | Result envelope + warning header `Warning: 299 - "W_DATASET_CLAUSE_IGNORED FROM and FROM NAMED are not applied"` | §11.2 |
-| A search's limit was applied before the rest of the pattern (§6.9.4) | `200` | Result envelope + `Warning: 299 - "W_SEARCH_LIMIT_FIRST …"` | When several of these three apply, one header holds them all in this order, comma-separated |
+| A search's limit was applied before the rest of the pattern (§6.9.4) | `200` | Result envelope + `Warning: 299 - "W_SEARCH_LIMIT_FIRST …"` | |
+| A search used a vector index, which can miss a match (§6.9.4) | `200` | Result envelope + `Warning: 299 - "W_SEARCH_APPROXIMATE …"` | When several of these four apply, one header holds them all in this order, comma-separated |
 | Request body too large | `413` | JSON `E_REQUEST_TOO_LARGE` | `SPARQL_PROTOCOL_MAX_BODY_BYTES` |
 | Tenant header names another tenant (control plane) | `403` | JSON `E_TENANT_MISMATCH` | §8.7 |
 | Project with no mapping whose analysis shows tenants (control plane) | `403` | JSON `E_PROJECT_MAPPING_REQUIRED` | §8.7 |
@@ -495,7 +498,7 @@ Works against `localhost:8529`.
   `sd:BasicFederatedQuery`, etc.),
 - the GeoSPARQL functions of §6.9.2 as `sd:extensionFunction`, and as
   `sd:propertyFeature` each search predicate of §6.9.4 that the connected database
-  has an index for,
+  has an index for, and for `fn:nearText` the service an embedding model,
 - a link to this PRD as the service's `dcterms:description`.
 
 **CORS posture for browser-resident SPARQL clients** (YASGUI, Microsoft
@@ -2000,7 +2003,7 @@ text alone, as it does for every datatype.
 | Predicate | Subject list | Object list | Library | Service |
 | --- | --- | --- | --- | --- |
 | `fn:matchesText` | the entity; optionally `?score` (BM25, higher is better) | the property, the words, optionally a limit | ✅ `text_match_handler` | ✅ `service/search.py` |
-| `fn:nearText` | the entity; optionally `?score` | the property, the text, `k` (required) | ✅ `near_text_handler` | WP-EXT-EMBED |
+| `fn:nearText` | the entity; optionally `?score` | the property, the text, `k` (required) | ✅ `near_text_handler` | ✅ `service/search.py`, where a provider is enabled |
 
 - **The property is the text**, the one a reader would name (`:body`), never
   the attribute that holds the embedding. The mapping says which embedding and
@@ -2040,31 +2043,49 @@ text alone, as it does for every datatype.
   the scale set (15,000 documents in 100 cells); 5 found 98 % and 10 found all.
   A required test holds the default to 90 %. The response MUST say so with
   `W_SEARCH_APPROXIMATE`, in `warnings` on the RPC routes and as a `Warning: 299`
-  header on `/sparql`, as `W_RESULT_TRUNCATED` is (WP-EXT-EMBED).
+  header on `/sparql`, as `W_RESULT_TRUNCATED` is (✅; a handler of an
+  application's own says so with `LoopPlan.approximate`).
 - **Scores are not comparable** across predicates, properties or engines. The
   library never adds or compares them.
 - One search with a limit or `k` per query in version 1, and the entity's
   loop must be the query's first (§6.6).
 
-**In the service** (✅ for text), every route that translates answers a search
+**In the service** (✅), every route that translates answers a search
 alike: `/translate`, `/explain`, `/execute`, `/profile`, `/nl-*` and `/sparql`
 give the same AQL for the same query and ontology.
 
-- The views come from the session's schema analysis only (§6.9.5). A mapping sent
-  with the request MUST NOT name one: a view is looked up by the collection and
-  the field that the request's mapping gives the property.
+- The views and vector indexes come from the session's schema analysis only
+  (§6.9.5). A mapping sent with the request MUST NOT name one: it is looked up by
+  the collection and the field that the request's mapping gives the property.
+- **The embedding provider** (✅, `service/embeddings.py`) is any server that
+  answers OpenAI's `POST /embeddings`: OpenAI itself, or Ollama, vLLM and others
+  in the operator's own network. It is off by default; §17.4 states what it is
+  sent, and Appendix A.6 the settings.
+  - Each embedding space has its own model. A text whose space has none is
+    refused, never embedded by another model.
+  - The number of dimensions is checked against the index. Two models can have
+    the same number, and then nothing shows that the wrong one is configured.
+  - A provider that times out, cannot be reached, refuses, redirects, or answers
+    with something else is `503 E_EMBEDDING_UNAVAILABLE`, never a 500. It is not
+    retried.
+  - Embeddings are cached in memory by model and text, so `/translate` followed by
+    `/execute`, or an NL repair, asks the provider once. Failures are not cached.
+  - A model that wants a prefix on a search text (E5's `query: `, for example) is
+    sent the text without it, and finds less.
 - With no session, or while the first analysis runs, an RPC route refuses the
   search with `E_SEARCH_INDEX_MISSING` and says to connect or retry. `/sparql`
   answers `503` then, as for any query (§5.2).
 - **Known limits.** A project's mapping under a control plane (§8.7) is an
-  imported ontology, which records no views, so text search is refused there. A
+  imported ontology, which records no indexes, so both searches are refused there. A
   BM25 score is computed from the statistics of the whole view, so its value
   depends on documents of other classes and tenants, though none of them is
   returned. The NL prompt does not offer searches yet (WP-EXT-NL-PROMPT); one the
   model writes anyway is answered.
 - **Tested** on each route in `tests/sparql_protocol/test_search.py`, and on
   ArangoDB, from `/connect` to the answers, in
-  `tests/integration/test_search_service_live.py`.
+  `tests/integration/test_search_service_live.py` and
+  `test_near_text_service_live.py`. The provider is tested against a server on
+  localhost, in `tests/service/test_embeddings.py`.
 
 #### 6.9.5 Which properties can be searched
 
@@ -2122,6 +2143,12 @@ keys on a CSI property mapping are those proposed in arango-schema-analyzer
   itself where the mapping records it, and otherwise from the declaration,
   which then also has to name the `index`. The declaration has no `phys:`
   annotation, since nothing reads one.
+- **In the service the operator states the link** (✅), in `EMBEDDING_SPACES`
+  (Appendix A.6): an analysis cannot know it, and a request cannot say it. It is
+  given for one database, because another can have the same class and properties
+  with embeddings of another model. It is added to the analysed schema where a
+  session reads it, so `/schema/introspect` shows it. A link to a property the
+  analysis did not find is logged once and has no effect.
 
 **What an index serves** is recorded on the class, when the service analyses a
 database, or by hand:
@@ -2162,7 +2189,7 @@ translator, the editor and the NL prompt cannot disagree.
   `arango_query_core.search_catalog`, which `arango-cypher-py` is to use too.
 - View, index and analyzer names go to the translator only. The editor and the
   prompt get `Class.property` (§17.4).
-- The service registers the text handler from it (§6.9.4). The editor
+- The service registers both handlers from it (§6.9.4). The editor
   (WP-ED-VOCAB) and the prompt (WP-EXT-NL-PROMPT) are to follow.
 
 #### 6.9.6 Refusals
@@ -2171,8 +2198,8 @@ translator, the editor and the NL prompt cannot disagree.
 | --- | --- | --- |
 | `E_PREDICATE` | An unknown `fn:` name; a search predicate used as a function or in a property path; wrong arguments; an entity the seam cannot shape (§6.6) | ✅ |
 | `E_GEO` | An unsupported function, unit, argument, constant (§6.9.3) or stored encoding (§6.9.5); a GeoJSON constant compared with stored data (§6.9.3) | ✅ |
-| `E_SEARCH_INDEX_MISSING` | The service has no text or vector index for the property, or the server was started without vector indexes. The message names the property, the kind of index to create and the properties that can be searched, never a collection, field or view, because the repair loop sends it to the language model (§17.4). A handler registered directly through the library keeps `E_PREDICATE`, unless its caller passes `missing=` | ✅ for text; WP-EXT-VEC |
-| `E_EMBEDDING_UNAVAILABLE` | No embedding provider is enabled, it timed out or failed, or its model or dimensions do not match the property's | WP-EXT-EMBED |
+| `E_SEARCH_INDEX_MISSING` | The service has no text or vector index for the property, or the server was started without vector indexes. The message names the property, the kind of index to create and the properties that can be searched, never a collection, field or view, because the repair loop sends it to the language model (§17.4). A handler registered directly through the library keeps `E_PREDICATE`, unless its caller passes `missing=` | ✅ |
+| `E_EMBEDDING_UNAVAILABLE` | No embedding provider is enabled, it timed out or failed, no model is configured for the property's embedding space, or its dimensions do not match. In the service it is a 503 | ✅ |
 
 A search never falls back to something weaker, such as a `CONTAINS` scan in
 place of a missing text index.
@@ -2707,7 +2734,7 @@ review does.
    library call; trust boundary collapses, but analyzer reaches out to
    ArangoDB on the service's behalf — see §6.3.2 hard-dependency
    contract for the allowlist.
-4. **Service ↔ LLM provider** — egress to a third-party HTTPS endpoint
+4. **Service ↔ LLM provider, and ↔ embedding provider** (§17.4) — egress to a third-party HTTPS endpoint
    carrying user-supplied prompts; treated as semi-trusted (we trust the
    transport, not the response — see prompt-injection row).
 5. **Service ↔ Prometheus / OTel collector** — in-cluster only; metrics
@@ -2739,6 +2766,8 @@ deferred / accepted (with rationale).
 | T19 | A context reaching another tenant's or project's data | **E** | 1, 2 | A valid token for another tenant, or a project binding a database on another deployment | §8.7: the deployment pins one tenant and one source and refuses the rest; a session is keyed by tenant, project, user and database, never by the token. The row-level tenant filter takes the pinned tenant's value (T12) | `tests/test_control_plane_tenant.py::test_the_filter_takes_the_deployments_tenant`, `tests/test_control_plane_mode.py::test_a_context_for_another_tenant_is_refused`, `tests/test_control_plane_mode.py::test_a_binding_on_another_source_is_never_served_from_this_one`, `tests/test_control_plane_mode.py::test_users_and_projects_get_their_own_sessions` |
 | T20 | Writing through the query tool under a control plane | **T**, **E** | 1, 2 | `/execute-aql` with a REMOVE, a schema refresh writing the persistent cache, or a new route that writes | §8.7: every route is classified open, refused or served, and an unclassified route is refused; `/execute-aql` and the connect routes are refused; SPARQL Update is 405 as everywhere; the schema cache stores, re-stamps and deletes nothing in the project's database; no default database user | `tests/test_control_plane_mode.py::test_every_route_is_open_refused_or_served_exactly_once`, `tests/test_control_plane_mode.py::test_refused_routes_are_refused_even_with_a_valid_context`, `tests/test_control_plane_mode.py::test_the_schema_cache_writes_nothing_to_the_projects_database`, `tests/schema/test_persistent_cache.py::test_a_read_only_store_writes_nothing_even_where_a_copy_exists`, `tests/sparql_protocol/test_errors.py::test_post_application_sparql_update_returns_405` |
 | T21 | Spending another user's budget, or an unlimited one, under a control plane | **D** | 1, 4 | Junk first `Authorization` headers, or a renewed token, to escape the rate limits on the LLM and analysis routes | §8.7: one `Authorization` header per request; limits keyed by tenant, project and user | `tests/test_control_plane_mode.py::test_a_request_carries_one_authorization_header`, `tests/test_control_plane_mode.py::test_rate_limits_count_the_user_not_the_token` |
+| T22 | Search text reaching an embedding provider nobody chose | **I** | 4 | A vector search sends the text to a third party by default, after a redirect, or through a log line, a metric or an error | Off unless `EMBEDDING_ENABLED=true`, and a value that is not a boolean counts as off; the address has no default and no request can name one; a redirect is not followed; the language model's keys are never used for it. The provider gets only what §17.4 lists. Neither the text, its embedding nor the key is logged, counted or echoed, also when the provider's own error quotes them. **Accepted:** the provider sees the text, and any caller who may query can send one, within the compute rate limit | `tests/service/test_embeddings.py`, `tests/security/test_no_body_in_logs.py::test_a_vector_search_logs_neither_the_text_nor_its_embedding`, `tests/sparql_protocol/test_search.py::test_every_route_embeds_the_text_and_gives_the_same_aql` |
+| T23 | A search disclosing another tenant's documents | **I** | 1, 2 | A limit or `k` filled by another tenant's better matches, or a request that names a view or index of its own | The tenant and class restrict the search before its limit (§6.9.4), and views and indexes come from the analysis only. **Accepted:** a BM25 score is computed from the whole view, so a score can change with other tenants' documents, though none is returned | `tests/sparql_protocol/test_search.py::test_the_tenant_restricts_a_search_before_its_limit_on_every_route`, `tests/sparql_protocol/test_search.py::test_a_request_cannot_name_a_view_of_its_own`, `tests/integration/test_search_service_live.py::test_a_limit_counts_only_the_tenants_own_matches`, `tests/integration/test_near_text_service_live.py::test_k_counts_only_the_tenants_own_nearest` |
 
 **Threats explicitly accepted / deferred:**
 
@@ -2991,6 +3020,7 @@ only.
 | `arango_sparql_schema_cache_size` *(gauge)* | `tier` (`l1_inproc`) | Database schemas held in this process |
 | `arango_sparql_llm_calls_total` | `provider`, `model`, `outcome` (`ok`/`repair`/`fail`) | |
 | `arango_sparql_llm_cost_usd_total` | `provider`, `model` | Cumulative; rate gives per-second spend |
+| `arango_sparql_embedding_calls_total` | `model`, `outcome` (`ok`/`fail`) | Texts sent to the embedding provider (§6.9.4). One answered from the cache is not counted. Each call also logs an `embedding_call` line with its model, status and latency |
 | `arango_sparql_llm_hourly_budget_usd` *(gauge)* | — | `LLM_HOURLY_BUDGET_USD`, for alert `SparqlLLMCostBudget` (§9.7) |
 | `arango_sparql_active_sessions` *(gauge)* | — | |
 | `arango_sparql_build_info` *(gauge)* | `version`, `git_sha`, `python_version` | Always `1`; for build-tagging |
@@ -5387,15 +5417,23 @@ a literal is flagged.
   `contextual-data-fabric` (M5 FR-24), behind its own `CDF_NL_VALUES`
   operator setting, off by default.
 
-**Vector search (§6.9.4) will add a second destination: an embedding
-provider.** It is not built yet (WP-EXT-EMBED, WP-EXT-PRIVACY). When it is:
-* the service sends the provider the search text of an `fn:nearText` pattern,
-  and nothing else;
-* it is off by default and enabled per deployment by an operator setting of
-  its own, separate from the NL one. Until it is enabled, `fn:nearText` is
-  refused;
-* the search text and its embedding stay out of logs and metrics, as query
-  bodies do (§17.3).
+**Vector search (§6.9.4) has a second destination: an embedding provider**
+(`service/embeddings.py`).
+* The service sends the provider the search text of an `fn:nearText` pattern,
+  the name of the model and the number of dimensions, where one is configured.
+  Nothing else: no schema, query, tenant, database or user.
+* It is off by default. An operator enables it with settings of its own
+  (`EMBEDDING_*`, Appendix A.6), separate from the NL ones: neither feature uses
+  the other's switch, address or key. Until then `fn:nearText` is refused.
+* The operator names the address. There is no default, and a redirect to another
+  one is not followed.
+* The search text and its embedding stay out of logs, metrics and errors, as
+  query bodies do (§17.3). They are kept in the process's memory, for at most
+  `EMBEDDING_CACHE_SIZE` texts; `0` keeps none.
+* The embedding is a bind variable of the AQL, so a caller sees it in `bind_vars`,
+  and ArangoDB receives it with the query.
+* To keep all data in-tenancy, leave it off or name a provider inside the
+  tenancy.
 
 Operator obligations when enabling NL:
 * Choose a provider whose data-handling policy matches the operator's
@@ -5440,7 +5478,7 @@ SOC 2, FedRAMP, …). Concrete commitments:
   tenant IDs, which the operator controls).
 * No telemetry is emitted to project maintainers (no anonymous usage
   pings; the service makes zero outbound calls except (a) ArangoDB,
-  (b) a configured LLM provider (§17.4), (c) on the Arango Platform, the
+  (b) a configured LLM or embedding provider (§17.4), (c) on the Arango Platform, the
   integration sidecar (§15.8), and (d) the control plane, when it runs
   under one (§8.7)).
 * Encryption-at-rest is delegated to the underlying ArangoDB deployment
@@ -5691,6 +5729,22 @@ provisioning.
 | `OPENAI_MODEL` / `ANTHROPIC_MODEL` / `OPENROUTER_MODEL` | empty | no | Read only to label NL log lines with a provider and model when `NL2SPARQL_PROVIDER` / `NL2SPARQL_MODEL` are unset (`service/observability.py`). The client does not read them: it calls `NL2SPARQL_MODEL` or the provider default, so a log line can name a model the call did not use |
 | `ARANGO_SPARQL_FEWSHOT_MODE` | `auto` | no | Few-shot retrieval: `auto` (dense when the `[dense]` extra is installed, else BM25), `dense` (fails without the extra), `bm25` |
 | `ARANGO_SPARQL_EXAMPLES_COLLECTION` | `arango_sparql_examples` | no | Collection of verified examples mined from saved queries, kept in the database they were mined from (`query_mining/store.py`) |
+
+**The embedding provider of `fn:nearText`** (§6.9.4, §17.4). None of these falls
+back to a setting above.
+
+| Env var | Default | Required? | Description |
+| --- | --- | --- | --- |
+| `EMBEDDING_ENABLED` | `false` | no | Whether search texts may be sent to the provider. A value that is not a boolean counts as `false` |
+| `EMBEDDING_BASE_URL` | empty | yes when enabled | The address before `/embeddings`, such as `https://api.openai.com/v1` or `http://ollama:11434/v1` |
+| `EMBEDDING_API_KEY` | empty | no | Sent as `Authorization: Bearer`. A server that needs no key gets none |
+| `EMBEDDING_SPACES` | empty | yes when enabled | JSON: for each embedding space its `model`, optionally the `dimensions` to ask the model for, and the `texts` it covers, as `{database: {"Class.text": "embedding property"}}` (§6.9.5) |
+| `EMBEDDING_TIMEOUT_SECONDS` | `10` | no | Seconds to connect to the provider, and to wait for data each time. A value that is not a positive number logs a warning and the default applies |
+| `EMBEDDING_CACHE_SIZE` | `1000` | no | Texts whose embeddings are kept in memory, about 12 KB each at 1,536 dimensions; `0` keeps none |
+
+While it is enabled, a missing or malformed `EMBEDDING_BASE_URL` or
+`EMBEDDING_SPACES` turns the whole feature off, with one error in the log that
+names the mistake; callers are told only that it is not set up correctly.
 
 **Key precedence (§7.6).** For the selected provider the key is read from
 `NL2SPARQL_API_KEY` first, then the matching standard variable

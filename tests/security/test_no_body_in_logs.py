@@ -16,6 +16,7 @@ widens the SPARQL inputs beyond the hand-written ones.
 
 from __future__ import annotations
 
+import json
 import random
 import string
 from typing import Any
@@ -23,13 +24,17 @@ from urllib.parse import urlencode
 
 import pytest
 from fastapi.testclient import TestClient
+from prometheus_client import generate_latest
 
 import arango_sparql.service as svc
 from arango_sparql.nl2sparql import ScriptedLLMClient
 from arango_sparql.service import _sessions, app
+from arango_sparql.service.metrics import METRICS
 from arango_sparql.service.routes import schema as _schema
 from arango_sparql.service.routes.nl import _llm_client_factory
+from arango_sparql.translate.mapping import mapping_from_wire_dict
 from arango_sparql.translate.owl import turtle_to_mapping
+from tests.helpers.embedding_server import embedding_server
 from tests.helpers.fake_arango import FakeDb
 from tests.helpers.log_capture import captured_service_logs, emit_access_line
 from tests.test_service_nl_routes import ONTOLOGY_TTL, _llm, _wrap
@@ -329,3 +334,71 @@ def test_an_imported_mapping_names_the_session_by_hash_not_by_token(monkeypatch:
     returned = resp.text
     assert token[:8] not in returned and token not in returned
     assert hash_session_token(token) in returned
+
+
+def _embedded_people(monkeypatch: pytest.MonkeyPatch, url: str, *, key: str) -> None:
+    """The connected database has a vector index on ``Person.name``'s embeddings."""
+    person = {
+        "style": "COLLECTION",
+        "collectionName": "Person",
+        "properties": {"name": {}, "nameEmbedding": {}},
+        "indexes": [
+            {
+                "type": "vector",
+                "fields": ["nameEmbedding"],
+                "name": "near",
+                "params": {"metric": "cosine", "dimension": 2},
+            }
+        ],
+    }
+    _schema._resolve_schema_cache().put(
+        DATABASE_MARKER,
+        mapping_from_wire_dict(
+            {
+                "physicalMapping": {"entities": {"Person": person}, "relationships": {}},
+                "owl_turtle": ONTOLOGY,
+                "source": {"kind": "analyzer"},
+            }
+        ),
+    )
+    texts = {DATABASE_MARKER: {"Person.name": "nameEmbedding"}}
+    monkeypatch.setenv("EMBEDDING_ENABLED", "true")
+    monkeypatch.setenv("EMBEDDING_BASE_URL", url)
+    monkeypatch.setenv("EMBEDDING_API_KEY", key)
+    monkeypatch.setenv("EMBEDDING_SPACES", json.dumps({"names": {"model": "small", "texts": texts}}))
+
+
+@pytest.mark.parametrize("json_mode", [True, False], ids=["json", "key-value"])
+@pytest.mark.parametrize("fault", [None, "status", "garbage", "size", "unreachable"])
+def test_a_vector_search_logs_neither_the_text_nor_its_embedding(
+    monkeypatch: pytest.MonkeyPatch, json_mode: bool, fault: str | None
+) -> None:
+    """The search text, its embedding and the provider's key (PRD §17.4), whether
+    the provider answers or fails, even with the text in its answer."""
+    key_marker, component = "kmk6Tz9Bd", 0.7316254981
+    near = f'PREFIX : <http://ex.org/> PREFIX fn: <urn:arango-sparql:fn#> SELECT ?s WHERE {{ ?s a :Person ; fn:nearText (:name "{QUERY_MARKER}" 3) }}'
+    with (
+        embedding_server(lambda text: [component] * (3 if fault == "size" else 2)) as provider,
+        captured_service_logs(monkeypatch, json_mode=json_mode, public_mode=True) as buf,
+    ):
+        client = TestClient(app)
+        token = _connect(client)
+        url = "http://127.0.0.1:1/v1" if fault == "unreachable" else provider.url
+        _embedded_people(monkeypatch, url, key=key_marker)
+        if fault in ("status", "garbage"):
+            provider.status = 500 if fault == "status" else 200
+            provider.body = json.dumps({"error": f"cannot embed {QUERY_MARKER} [{component}]"}).encode()
+        session = {"X-Arango-Session": token}
+        for path in ("/translate", "/execute", "/explain", "/profile"):
+            resp = client.post(path, json={"sparql": near, "ontology_ttl": ONTOLOGY}, headers=session)
+            assert resp.status_code == (503 if fault else 200), f"{path}: {resp.text[:300]}"
+            if fault:
+                assert QUERY_MARKER not in resp.text
+        address = "/sparql?" + urlencode({"query": near})
+        assert client.get(address, headers=session).status_code == (503 if fault else 200)
+        emit_access_line(address)
+        assert bool(provider.requests) == (fault != "unreachable")
+    output = buf.getvalue()
+    assert "embedding_call" in output
+    _assert_clean(output, extra=(token, key_marker, str(component)))
+    _assert_clean(generate_latest(METRICS.registry).decode(), extra=(key_marker, str(component)))

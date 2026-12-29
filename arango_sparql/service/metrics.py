@@ -248,6 +248,13 @@ class ServiceMetrics:
             registry=self.registry,
         )
 
+        self.embedding_calls = Counter(
+            "embedding_calls_total",
+            "Texts sent to the embedding provider for a vector search, by model and outcome (ok, fail).",
+            ["model", "outcome"],
+            namespace=namespace,
+            registry=self.registry,
+        )
         self.llm_hourly_budget = Gauge(
             "llm_hourly_budget_usd",
             "LLM_HOURLY_BUDGET_USD: the hourly LLM spend the cost alert allows, in US dollars.",
@@ -321,6 +328,11 @@ class ServiceMetrics:
         else:
             # Keep the series present, so a rate over it reads 0 rather than nothing.
             self.llm_cost.labels(provider, model)
+
+    def observe_embedding_call(self, *, model: str, outcome: str) -> None:
+        """One call to the embedding provider; a cached embedding makes none. *model* is
+        from server configuration, never a request."""
+        self.embedding_calls.labels(model, outcome).inc()
 
     def observe_translation(self, result: Any) -> None:
         """One translation answered: a ``TranslateResult`` or an NL ``PipelineOutcome``.

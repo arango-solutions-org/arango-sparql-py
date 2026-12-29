@@ -54,7 +54,7 @@ from ..security import (
     _sanitize_error,
     _Session,
     _translate_errors,
-    _typed_422,
+    _typed_refusal,
 )
 from ..tenant import resolve_tenant_id
 
@@ -387,7 +387,7 @@ def nl_explain_endpoint(
             code=exc.code,
             sparql_len=len(req.sparql or ""),
         )
-        raise _typed_422(exc) from exc
+        raise _typed_refusal(exc) from exc
 
     _log_outcome("/nl-explain", outcome)
     if req.nl and not outcome.aql:

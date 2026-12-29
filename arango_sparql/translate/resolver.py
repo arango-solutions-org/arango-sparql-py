@@ -58,7 +58,7 @@ from .index_records import GeoIndexes, UriIndexes, analyze_geo_indexes, analyze_
 from .mapping import GeometryMapping, MappingError, RelationshipStyle, property_field_path
 from .predicates import PredicateHandler
 from .resolved import ResolvedClass, ResolvedProperty
-from .search_limits import SEARCH_LIMIT_FIRST, limit_first_message
+from .search_limits import SEARCH_APPROXIMATE, SEARCH_LIMIT_FIRST, approximate_message, limit_first_message
 from .stored_geometry import read_geometry_annotations
 
 if TYPE_CHECKING:
@@ -1069,6 +1069,10 @@ class SchemaResolver(AdvisoryLog):
         """Warn that the rest of the query narrows a search after its limit
         (PRD §6.9.4)."""
         self._warn_schema(code=SEARCH_LIMIT_FIRST, message=limit_first_message(predicate), iri=predicate)
+
+    def warn_search_approximate(self, predicate: str) -> None:
+        """Warn that a search's index can miss a match (PRD §6.9.4)."""
+        self._warn_schema(code=SEARCH_APPROXIMATE, message=approximate_message(predicate), iri=predicate)
 
     def triple_store_class(self) -> ResolvedClass | None:
         """The triples table, when the whole mapping is one triple store.

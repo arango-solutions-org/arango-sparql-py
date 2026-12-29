@@ -1,12 +1,14 @@
-"""``fn:matchesText`` through the service (PRD §6.9.4, WP-EXT-SERVICE).
+"""``fn:matchesText`` and ``fn:nearText`` through the service (PRD §6.9.4).
 
-Every route answers it from the session's schema alone, with the same AQL.
+Every route answers them from the session's schema alone, with the same AQL.
 What that AQL finds is tested on ArangoDB, in
 ``tests/integration/test_search_service_live.py``.
 """
 
 from __future__ import annotations
 
+import json
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -15,11 +17,13 @@ from rdflib import Graph, URIRef
 
 from arango_sparql.nl2sparql.client import LLMResponse, ScriptedLLMClient
 from arango_sparql.service import app
+from arango_sparql.service.metrics import METRICS
 from arango_sparql.service.protocol.service_description import SD_NAMESPACE
 from arango_sparql.service.routes import schema as _schema
 from arango_sparql.service.routes.nl import _llm_client_factory
-from arango_sparql.service.search import MATCHES_TEXT
+from arango_sparql.service.search import MATCHES_TEXT, NEAR_TEXT
 from arango_sparql.translate.mapping import MappingBundle, mapping_from_wire_dict
+from tests.helpers.embedding_server import EmbeddingServer, embedding_server
 
 from .conftest import _FakeAql, set_aql_rows
 from .test_tenant import _last_call
@@ -47,8 +51,11 @@ def _analysis(*, tenants: bool = False) -> MappingBundle:
     ticket: dict[str, Any] = {
         "style": "COLLECTION",
         "collectionName": "tickets",
-        "properties": {"body": {"field": "text_body"}, "name": {}},
+        "properties": {"body": {"field": "text_body"}, "name": {}, "bodyEmbedding": {"field": "vec"}},
         "textIndexes": [{"view": "ticket_texts", "analyzer": "text_de", "fields": ["text_body"]}],
+        "indexes": [
+            {"type": "vector", "fields": ["vec"], "params": {"metric": "cosine", "dimension": 3}, "name": "v"}
+        ],
     }
     if tenants:
         ticket["tenantScope"] = {"role": "tenant_scoped", "tenantEntity": "Org", "tenantField": "org_id"}
@@ -224,4 +231,105 @@ def test_a_projects_mapping_is_asked_with_its_own_indexes(monkeypatch) -> None:
     monkeypatch.setenv("CONTROL_PLANE_URL", "http://control-plane:8000/api")
     monkeypatch.setattr(protocol, "_schema_without_tenants", lambda session: _analysis())
     resolver = protocol._resolver_for_session(SimpleNamespace(project_mapping=None))  # type: ignore[arg-type]
-    assert set(resolver.predicates) == {MATCHES_TEXT}
+    assert set(resolver.predicates) == {MATCHES_TEXT, NEAR_TEXT}
+
+
+# --- fn:nearText ------------------------------------------------------------
+
+NEAR = PREFIXES + 'SELECT ?t ?s WHERE { ?t a :Ticket . (?t ?s) fn:nearText (:body "zzfrustrated" 5) }'
+NEAR_NO_INDEX = PREFIXES + 'SELECT ?x WHERE { ?x a :Site ; fn:nearText (:name "zzfrustrated" 5) }'
+
+
+@pytest.fixture
+def provider(monkeypatch: pytest.MonkeyPatch) -> Iterator[EmbeddingServer]:
+    spaces = {"tickets-v1": {"model": "small", "texts": {"test_db": {"Ticket.body": "bodyEmbedding"}}}}
+    with embedding_server(lambda text: [0.25, 0.5, 1.0]) as server:
+        monkeypatch.setenv("EMBEDDING_ENABLED", "true")
+        monkeypatch.setenv("EMBEDDING_BASE_URL", server.url)
+        monkeypatch.setenv("EMBEDDING_SPACES", json.dumps(spaces))
+        yield server
+
+
+def test_every_route_embeds_the_text_and_gives_the_same_aql(client, token, llm, provider) -> None:
+    llm(NEAR)
+    assert _get(client, token, NEAR).status_code == 200
+    aql, bind_vars = _last_call(token)
+    assert "APPROX_NEAR_COSINE(doc1.vec, " in aql
+    assert [0.25, 0.5, 1.0] in bind_vars.values()
+    for route in RPC:
+        r = _post(client, route, token, NEAR)
+        assert r.status_code == 200, (route, r.text)
+        assert (r.json()["aql"], r.json()["bind_vars"]) == (aql, bind_vars), route
+    # The provider is asked once, and learns the text and nothing else.
+    [asked] = provider.requests
+    assert (asked["model"], asked["input"]) == ("small", "zzfrustrated")
+    assert asked.keys() == {"model", "input", "path", "authorization"}
+
+
+@pytest.mark.parametrize("route", ["/translate", "/execute", "/explain", "/profile", "/sparql"])
+@pytest.mark.parametrize("fault", ["off", "down"])
+def test_without_a_working_provider_the_query_is_not_to_blame(
+    client, token, provider, monkeypatch, route, fault
+) -> None:
+    if fault == "off":
+        monkeypatch.delenv("EMBEDDING_ENABLED")
+    else:
+        provider.status = 500
+    if route == "/sparql":
+        r = _get(client, token, NEAR)
+        body = r.json()
+    else:
+        r = _post(client, route, token, NEAR)
+        body = r.json()["detail"]
+    assert (r.status_code, body["code"]) == (503, "E_EMBEDDING_UNAVAILABLE")
+    assert ("turned off" if fault == "off" else "HTTP 500") in body["error"]
+    assert "zzfrustrated" not in body["error"]
+
+
+def test_a_text_with_no_embeddings_is_refused_by_name_and_not_sent(client, token, provider) -> None:
+    detail = _post(client, "/translate", token, NEAR_NO_INDEX).json()["detail"]
+    assert detail["code"] == "E_SEARCH_INDEX_MISSING"
+    assert "Site.name (searchable here: Ticket.body)" in detail["error"]
+    assert provider.requests == []
+
+
+def test_a_malformed_search_is_refused_before_the_text_is_sent(client, token, provider) -> None:
+    detail = _post(client, "/translate", token, NEAR.replace(" 5)", ")")).json()["detail"]
+    assert detail["code"] == "E_PREDICATE"
+    assert provider.requests == []
+
+
+def test_a_near_search_says_it_is_approximate_on_both_protocols(client, token, provider) -> None:
+    codes = [w["code"] for w in _post(client, "/execute", token, NEAR).json()["warnings"]]
+    assert "W_SEARCH_APPROXIMATE" in codes
+    assert _get(client, token, NEAR).headers["Warning"].startswith('299 - "W_SEARCH_APPROXIMATE ')
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_near_search_is_a_feature_only_with_a_provider(client, token, provider, monkeypatch, enabled) -> None:
+    if not enabled:
+        monkeypatch.delenv("EMBEDDING_ENABLED")
+    turtle = client.get("/sparql", headers={"X-Arango-Session": token}).text
+    listed = set(
+        Graph().parse(data=turtle, format="turtle").objects(None, URIRef(SD_NAMESPACE + "propertyFeature"))
+    )
+    assert listed == {URIRef(MATCHES_TEXT), *([URIRef(NEAR_TEXT)] if enabled else [])}
+
+
+def test_the_introspected_schema_shows_the_link(client, token, provider) -> None:
+    r = client.get("/schema/introspect", headers={"X-Arango-Session": token})
+    ticket = r.json()["mapping"]["physicalMapping"]["entities"]["Ticket"]
+    assert ticket["properties"]["bodyEmbedding"]["embedding"] == {"of": "body", "space": "tickets-v1"}
+
+
+def test_calls_to_the_provider_are_counted_by_model(client, token, provider) -> None:
+    def count(outcome: str) -> float:
+        labels = {"model": "small", "outcome": outcome}
+        return METRICS.registry.get_sample_value("arango_sparql_embedding_calls_total", labels) or 0.0
+
+    before = count("ok"), count("fail")
+    for text in ("one", "one", "two"):
+        _post(client, "/translate", token, NEAR.replace("zzfrustrated", text))
+    provider.status = 429
+    _post(client, "/translate", token, NEAR.replace("zzfrustrated", "three"))
+    assert (count("ok"), count("fail")) == (before[0] + 2, before[1] + 1)

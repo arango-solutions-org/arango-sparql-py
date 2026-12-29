@@ -153,9 +153,12 @@ SPARQL raises a type error (issues #82, #255).
   is refused (`E_SEARCH_INDEX_MISSING`);
   [`howto/search-indexes.md`](howto/search-indexes.md) shows how to add one. A
   library caller registers the handler itself.
-- **Vector:** the library has a handler, `translate/near_text.py`, to which the
-  caller supplies the embedding function. The service does not register it yet and
-  refuses `fn:nearText` (`E_PREDICATE`). Status and order of work:
+- **Vector:** `fn:nearText` on every route of the service, over the vector indexes
+  its schema analysis finds, once an operator enables an embedding provider
+  (`service/embeddings.py`). It is off by default and then refused
+  (`E_EMBEDDING_UNAVAILABLE`). The answer is approximate and says so. A library
+  caller registers the handler (`translate/near_text.py`) with an embedding
+  function of its own. Status and order of work:
   [`search_extensions_plan.md`](architecture/search_extensions_plan.md).
 
 ## 7. Term types / RDF

@@ -40,6 +40,7 @@ exactly where it should.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import warnings
 
@@ -150,6 +151,26 @@ def read_flag(raw: str | None, *, name: str, default: bool, unreadable: bool | N
         _warned.add(key)
         _logger.warning("%s=%r is not a boolean; using %s", name, raw, str(result).lower())
     return result
+
+
+def read_number(raw: str | None, *, name: str, default: float, zero: bool = False) -> float:
+    """*raw*, the value of variable *name*, as a positive number, or 0 where
+    *zero* allows it. Unset or blank is *default*; so is any other value, which
+    is logged once. Takes the value for the reason :func:`read_flag` does."""
+    value = (raw or "").strip()
+    if not value:
+        return default
+    try:
+        number = float(value)
+    except ValueError:
+        number = -1.0
+    if math.isfinite(number) and (number > 0 or (zero and number == 0)):
+        return number
+    if (name, value) not in _warned:
+        _warned.add((name, value))
+        kind = "a number that is 0 or more" if zero else "a positive number"
+        _logger.warning("%s=%r is not %s; using the default, %g", name, raw, kind, default)
+    return default
 
 
 def public_mode() -> bool:

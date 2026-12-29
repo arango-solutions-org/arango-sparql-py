@@ -28,8 +28,8 @@ ROOT = Path(__file__).resolve().parents[2]
 PRD = ROOT / "docs" / "architecture" / "PRD.md"
 SECURITY_DIR = ROOT / "tests" / "security"
 
-#: Rows the matrix must have: T1–T21.
-ROW_IDS = [f"T{n}" for n in range(1, 22)]
+#: Rows the matrix must have: T1–T23.
+ROW_IDS = [f"T{n}" for n in range(1, 24)]
 #: How an Asserted-by cell without a test says why.
 EXEMPT_PREFIXES = ("**Process:**", "**Not built:**")
 #: A cited test: a backticked path under tests/ or ui/, optionally ``::Name`` parts.

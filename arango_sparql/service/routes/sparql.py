@@ -49,7 +49,7 @@ from ..security import (
     _sanitize_error,
     _Session,
     _translate_errors,
-    _typed_422,
+    _typed_refusal,
 )
 from ..tenant import resolve_tenant_id
 
@@ -68,7 +68,7 @@ def _truncation_warning() -> dict[str, str]:
 
 @contextmanager
 def _translation_refusals(endpoint: str, label: str, t0: float, sparql: str | None) -> Iterator[None]:
-    """Turn a :class:`SparqlError` from translating *sparql* into the route's 422.
+    """Turn a :class:`SparqlError` from translating *sparql* into the route's refusal.
 
     Logs the error's code and class, never its message, which quotes the query
     (PRD §17.3), and an error timing line for *endpoint* measured from *t0*.
@@ -84,7 +84,7 @@ def _translation_refusals(endpoint: str, label: str, t0: float, sparql: str | No
             code=exc.code,
             sparql_len=len(sparql or ""),
         )
-        raise _typed_422(exc) from exc
+        raise _typed_refusal(exc) from exc
 
 
 def _analyzer_bundle_for_session(session: _Session | None) -> Any | None:

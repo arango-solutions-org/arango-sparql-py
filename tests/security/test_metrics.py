@@ -108,6 +108,7 @@ def test_the_namespace_prefixes_every_metric() -> None:
         "svc_request_duration_seconds",
         "svc_active_sessions",
         "svc_build_info",
+        "svc_embedding_calls",
         "svc_errors",
         "svc_llm_calls",
         "svc_llm_cost_usd",
