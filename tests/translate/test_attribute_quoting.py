@@ -6,7 +6,7 @@ fell back to the local name ``phys:typeValue`` as the document attribute and
 the visitor spliced it in bare — ``doc1.phys:typeValue`` — which ArangoDB
 rejects (ERR 1501). The hard rule is never to emit plausible-but-wrong AQL.
 
-Now (``translate/builder.py::attribute_ref``, mirroring arango-cypher-py's
+Now (``translate/aql_text.py::attribute_ref``, mirroring arango-cypher-py's
 backtick rule): an identifier stays bare, anything else is backtick-quoted, and a
 name AQL cannot quote (backtick / backslash) raises ``UnsupportedSparqlError``.
 """
@@ -17,12 +17,7 @@ import pytest
 
 from arango_sparql.api import translate
 from arango_sparql.errors import AqlEmitError, UnsupportedSparqlError
-from arango_sparql.translate.builder import (
-    AQL_RESERVED_NAMES,
-    attribute_ref,
-    is_aql_identifier,
-    object_key,
-)
+from arango_sparql.translate.aql_text import AQL_RESERVED_NAMES, attribute_ref, is_aql_identifier, object_key
 from arango_sparql.translate.resolver import SchemaResolver
 
 _TTL = """
@@ -68,7 +63,7 @@ def test_rdf_container_membership_property_emits_valid_aql() -> None:
     assert "doc1._2" not in res.aql
 
 
-@pytest.mark.parametrize("name", ["phys:typeValue", "first name", "é", "a-b", "1st"])
+@pytest.mark.parametrize("name", ["phys:typeValue", "first name", "é", "a-b", "1st", "name\n"])
 def test_non_identifier_names_are_backtick_quoted(name: str) -> None:
     assert not is_aql_identifier(name)
     assert attribute_ref("doc1", name) == f"doc1.`{name}`"

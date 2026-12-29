@@ -105,11 +105,11 @@ from ..protocol.update_detect import is_sparql_update
 from ..recording import record_question
 from ..search import property_features, search_predicates
 from ..security import (
+    _arango_client_class,
     _check_compute_rate_limit,
     _control_plane_session,
     _follow_platform_identity,
     _sanitize_error,
-    _service_pkg_candidates,
     _Session,
     _sessions,
     _translate_errors,
@@ -308,26 +308,6 @@ async def _extract_query_from_post(request: Request) -> tuple[str, bytes | None]
 # ---------------------------------------------------------------------------
 
 
-def _resolve_arango_client():
-    """Return the patched ``ArangoClient`` from the service package
-    if a test has injected one, else the real driver class. Same
-    indirection the ``connect`` route module uses so the env-default
-    code path here is reachable in tests without spinning a real
-    ArangoDB.
-    """
-
-    for pkg in _service_pkg_candidates():
-        cls = getattr(pkg, "ArangoClient", None)
-        if cls is not None:
-            return cls
-    # Imported lazily so the protocol module itself doesn't hard-
-    # depend on the driver — keeps the import graph clean for
-    # unit-testing the negotiate / results helpers.
-    from arango import ArangoClient as _Real
-
-    return _Real
-
-
 _env_default_session: _Session | None = None
 
 
@@ -354,7 +334,7 @@ def _build_env_default_session() -> _Session:
     username = read_arango_username(default="root", caller="protocol_env_default") or "root"
     password = read_arango_password(caller="protocol_env_default") or ""
 
-    cls = _resolve_arango_client()
+    cls = _arango_client_class()
     client = cls(hosts=url)
     db = client.db(db_name, username=username, password=password)
     _env_default_session = _Session(token="<env-default>", db=db, client=client)

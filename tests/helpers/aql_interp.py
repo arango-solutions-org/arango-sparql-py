@@ -26,10 +26,11 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from arango_sparql.translate.aql_text import AQL_RESERVED_NAMES
+
 # The keyword list is ArangoDB's, re-validated against a live server by
 # ``tests/integration/test_aql_names_live.py`` — so importing it here keeps
 # one list, pinned to the server, not a second copy that could drift.
-from arango_sparql.translate.builder import AQL_RESERVED_NAMES
 
 _FOR_RE = re.compile(r"FOR\s+(\w+)\s+IN\s+@@(\w+)")
 # Graph traversal the edge-collection visitor emits for object

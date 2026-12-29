@@ -4,7 +4,7 @@ The translator read a document's identity from ``_uri`` only (an RDF-import
 convention). Ordinary ArangoDB data has no ``_uri``, so every subject bound
 ``null`` and ``COUNT(DISTINCT ?s)`` collapsed to 1 — on prod.demo IAM, 1
 instead of 37,516 roles, and the Workbench showed ``null`` rows. Identity is
-now ``_uri`` when present, else ``_id`` (``translate/builder.py::subject_ref``).
+now ``_uri`` when present, else ``_id`` (``translate/aql_text.py::subject_ref``).
 
 Live because the bug is about what ArangoDB returns, not the AQL text. Gated
 like the rest of the integration suite (``RUN_INTEGRATION=1``).

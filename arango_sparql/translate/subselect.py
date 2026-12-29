@@ -52,7 +52,9 @@ from typing import TYPE_CHECKING, Any
 from rdflib import Literal, URIRef, Variable
 
 from ..errors import UnsupportedSparqlError
-from .builder import attribute_ref
+from .aql_text import attribute_ref
+from .bind_values import term_to_python
+from .scan_scope import refuse_graph_var_without_documents
 
 if TYPE_CHECKING:
     from .visitor import AlgebraVisitor
@@ -91,18 +93,18 @@ def _emit_subselect(
 
     Variable scoping follows SPARQL semantics:
 
-    * The inner pattern has its own ``_BindingState`` — inner
+    * The inner pattern has its own ``BindingState`` — inner
       variables that *aren't* in the projection list don't
       escape. A nested ``?p`` inside the sub-SELECT can't be
       referenced from the outer query, exactly as SPARQL §18.2.2
       mandates. We get this for free by spawning a fresh
       :class:`AlgebraVisitor` whose ``state`` is a default
-      ``_BindingState``.
+      ``BindingState``.
     * The inner projection variables (``inner.PV``) become bound
       to ``<row>.<var>`` in the OUTER ``var_to_expr``. If the
       outer scope already binds any of those variables (a shared
       variable forces the SPARQL join), we emit an equality
-      FILTER — the same recipe ``_emit_triple`` / ``_bind_subject``
+      FILTER — the same recipe ``_emit_triple`` / ``bind_subject``
       use for BGP-level shared vars.
 
     Carry-overs to the child visitor:
@@ -230,7 +232,7 @@ def _inherit_graph_scope(visitor: AlgebraVisitor, child_visitor: AlgebraVisitor,
         return None
     if expr is not None and name in visitor.state.graph_vars_unbound_on_entry:
         # An OPTIONAL of this GRAPH group bound ?g first (review of #198).
-        visitor._refuse_graph_var_without_documents(name)  # noqa: SLF001 - the parent visitor's own check
+        refuse_graph_var_without_documents(name)  # noqa: SLF001 - the parent visitor's own check
     if _has_whole_result_modifier(inner):
         raise UnsupportedSparqlError(
             f"a sub-SELECT with LIMIT, OFFSET or an aggregate inside GRAPH ?{name}, before a pattern of "
@@ -308,7 +310,6 @@ def _emit_values(visitor: AlgebraVisitor, values_node: Any) -> None:
 
     # Local import to break the visitor ↔ subselect cycle at
     # module-import time.
-    from .visitor import _term_to_python
 
     rows_python: list[dict[str, Any]] = []
     for row in res:
@@ -323,7 +324,7 @@ def _emit_values(visitor: AlgebraVisitor, values_node: Any) -> None:
                     None
                     if not isinstance(term_by_name.get(name), (URIRef, Literal))
                     else visitor.state.term_plan.box(
-                        name, term_by_name[name], _term_to_python(term_by_name[name])
+                        name, term_by_name[name], term_to_python(term_by_name[name])
                     )
                 )
                 for name in var_names
@@ -394,7 +395,7 @@ def _emit_semi_join(visitor: AlgebraVisitor, var_names: list[str], rows: list[di
     for the same leg). ``NOOPT`` keeps the LET a variable: 5 ms.
 
     A subject is tested in its ``NOT_NULL(_uri, _id)`` form, not
-    :func:`~arango_sparql.translate.builder.subject_in`: the rule does not
+    :func:`.aql_text.subject_in`: the rule does not
     sort an ``IN`` under an ``||``, so that form searched linearly (509 ms
     for 10,000 subjects, against 18 ms).
     """

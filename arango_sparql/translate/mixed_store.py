@@ -68,7 +68,7 @@ from typing import TYPE_CHECKING, Any
 from rdflib import OWL, RDF, Literal, URIRef, Variable
 
 from ..errors import UnsupportedSparqlError
-from .builder import (
+from .aql_text import (
     attribute_ref,
     subject_matches,
     subject_matches_value,
@@ -76,9 +76,14 @@ from .builder import (
     triple_object_is_iri,
     triple_object_ref,
 )
-from .resolver import ResolvedClass
+from .bind_values import term_to_python
+from .class_ranges import class_tests, concrete_classes
+from .resolved import ResolvedClass
+from .rpt_triples import refuse_generated_iri_on_triples
+from .scan_scope import graph_scope_test, refuse_graph_var_without_documents
 from .stored_geometry import stored_exists, stored_value
-from .tenant_scope import enforce_classes_tenant_scope
+from .tenant_scope import enforce_classes_tenant_scope, refuse_tenant_scoped_triples, tenant_test
+from .unbound_join import emit_unbound_join, fan_out_source, join_maybe_unbound, value_match_expr
 from .union_paths import _spawn_child
 from .variable_predicates import attribute_triple_loop, document_triple_arms, refuse_nested_attribute_scan
 
@@ -152,7 +157,7 @@ def route_subject(visitor: AlgebraVisitor, subject: Any, predicate: Any) -> Stor
 
     domain = resolver.domain_classes(str(predicate)) if isinstance(predicate, URIRef) else ()
     if domain:
-        classes = visitor._concrete_classes(domain, domain_of=str(predicate))
+        classes = concrete_classes(visitor, domain, domain_of=str(predicate))
         route = _route_of(classes)
     else:
         route = StoreRoute(tables=tables, documents=tuple((c, ()) for c in collections))
@@ -277,11 +282,11 @@ def _bind_graph_variable(visitor: AlgebraVisitor, graph_expr: str) -> None:
     """Inside ``GRAPH ?g``, bind ``?g`` to the graph the triple was read in.
 
     Each arm already holds its store to the scope
-    (:meth:`AlgebraVisitor._graph_scope_test`): a named graph while ``?g`` is
+    (:func:`.scan_scope.graph_scope_test`): a named graph while ``?g`` is
     unbound, ``?g``'s graph once bound, either where it can be unbound. The
     arms did not bind ``?g``, so a read before any other in the group joined
     across graphs and took in the default graph (review of #199; #203). As
-    :meth:`AlgebraVisitor._apply_graph_scope` binds it for a document: the
+    :func:`.scan_scope.apply_graph_scope` binds it for a document: the
     row's graph when ``?g`` has no value, the row's graph where an outer
     OPTIONAL left it unbound (SPARQL 1.1 §18.3), and a refusal when an
     OPTIONAL of the group itself bound it first (#198).
@@ -296,7 +301,7 @@ def _bind_graph_variable(visitor: AlgebraVisitor, graph_expr: str) -> None:
         state.var_to_expr[name] = graph_expr
     elif name in state.maybe_unbound:
         if name in state.graph_vars_unbound_on_entry:
-            visitor._refuse_graph_var_without_documents(name)
+            refuse_graph_var_without_documents(name)
         state.var_to_expr[name] = f"NOT_NULL({existing}, {graph_expr})"
         state.maybe_unbound.discard(name)
 
@@ -311,8 +316,8 @@ def _bind_value(visitor: AlgebraVisitor, name: str, expr: str) -> None:
         return
     if existing == expr:
         return
-    if not visitor._join_maybe_unbound(
-        name, existing, f"NOT_NULL({existing}, {expr})", f"{expr} == {existing}"
+    if not join_maybe_unbound(
+        visitor, name, existing, f"NOT_NULL({existing}, {expr})", f"{expr} == {existing}"
     ):
         visitor.builder.filter_raw(f"{expr} == {existing}")
 
@@ -329,7 +334,7 @@ def _table_arm(
     """Read one triples table into *arm*: its rows on the subject (and the
     predicate). Returns the ``{s, [p,] o}`` fields."""
     builder = arm.builder
-    arm._refuse_tenant_scoped_triples(table.collection)
+    refuse_tenant_scoped_triples(arm, table.collection)
     row = builder.fresh_alias(prefix="doc")
     builder.for_(row, table.collection)
     subject_column = attribute_ref(row, table.subject_column)
@@ -337,7 +342,8 @@ def _table_arm(
         # A subject an earlier OPTIONAL can leave unbound joins every row
         # (SPARQL 1.1 §18.3): the scan is split so a bound one keeps its
         # subject-column index (#196).
-        arm._emit_unbound_join(
+        emit_unbound_join(
+            arm,
             subject_expr,
             lambda alias: f"{attribute_ref(alias, table.subject_column)} == {subject_expr}",
             alias=row,
@@ -347,19 +353,17 @@ def _table_arm(
         builder.filter_raw(f"{subject_column} == {subject_expr}")
     predicate_column = attribute_ref(row, table.predicate_column)
     if isinstance(predicate, URIRef):
-        arm._refuse_generated_iri_on_triples(predicate, table.collection, role="predicate")
+        refuse_generated_iri_on_triples(predicate, table.collection, role="predicate")
         builder.filter_eq(predicate_column, builder.bind(str(predicate), hint="pred"))
-    scope = arm._graph_scope_test(row)
+    scope = graph_scope_test(arm, row)
     if scope is not None:
         builder.filter_raw(scope)
     if isinstance(obj, URIRef):
         # Either column, as the triples-table reader matches an IRI object.
         builder.filter_raw(triple_object_is_iri(row, table, builder.bind(str(obj), hint="obj")))
     elif isinstance(obj, Literal):
-        from .visitor import _term_to_python
-
         builder.filter_eq(
-            attribute_ref(row, table.object_value_column), builder.bind(_term_to_python(obj), hint="obj")
+            attribute_ref(row, table.object_value_column), builder.bind(term_to_python(obj), hint="obj")
         )
     elif not isinstance(obj, Variable):
         raise UnsupportedSparqlError(
@@ -394,21 +398,21 @@ def _document_arm(
     doc = builder.fresh_alias(prefix="doc")
     builder.for_(doc, collection)
     if subject_expr is not None and open_subject:
-        arm._emit_unbound_join(
-            subject_expr, lambda alias: subject_matches(alias, subject_expr), alias=doc, builder=builder
+        emit_unbound_join(
+            arm, subject_expr, lambda alias: subject_matches(alias, subject_expr), alias=doc, builder=builder
         )
     elif subject_expr is not None:
         builder.filter_raw(subject_matches_value(doc, subject_expr))
-    for test in arm._class_tests(builder, doc, list(classes), f"the documents of {collection!r}"):
+    for test in class_tests(arm, builder, doc, list(classes), f"the documents of {collection!r}"):
         builder.filter_raw(test)
-    scope = arm._graph_scope_test(doc)
+    scope = graph_scope_test(arm, doc)
     if scope is not None:
         builder.filter_raw(scope)
     if any(c.tenant_field for c in classes):
         # Each document by its own class's tenant field (#218).
         enforce_classes_tenant_scope(arm, doc, classes)
     else:
-        tenant = arm._tenant_test(doc, builder=builder)
+        tenant = tenant_test(arm, doc, builder=builder)
         if tenant is not None:
             builder.filter_raw(tenant)
     indexes = arm.resolver.uri_indexes
@@ -434,7 +438,7 @@ def _document_arm(
     value = path
     if fan_out and isinstance(obj, Variable):
         value = builder.fresh_alias(prefix="lv")
-        builder.for_inline(value, arm._fan_out_source(path))
+        builder.for_inline(value, fan_out_source(arm, path))
     _document_object_test(arm, path, obj, fan_out=fan_out and not isinstance(obj, Variable), triple=triple)
     return [("s", subject_ref(doc)), ("o", value), _graph_field(arm, doc)]
 
@@ -454,7 +458,6 @@ def _document_object_test(arm: AlgebraVisitor, value: str, obj: Any, *, fan_out:
         raise UnsupportedSparqlError(
             f"object term type {type(obj).__name__!r} is not supported in {triple!r}"
         )
-    from .visitor import _term_to_python
 
-    bind = arm.builder.bind(_term_to_python(obj), hint="obj")
-    arm.builder.filter_raw(arm._value_match_expr(value, bind, fan_out=fan_out))
+    bind = arm.builder.bind(term_to_python(obj), hint="obj")
+    arm.builder.filter_raw(value_match_expr(arm, value, bind, fan_out=fan_out))

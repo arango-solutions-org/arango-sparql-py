@@ -35,7 +35,7 @@ cases:
     # with the join FILTER ``doc2._uri == doc1.p`` enforcing the
     # semantic link the SPARQL spec requires (without it the AQL
     # would emit the Cartesian product). This shape pre-dates the
-    # path implementation in the sense that ``_ensure_subject_alias``
+    # path implementation in the sense that ``ensure_subject_alias``
     # now lifts a Variable's prior ``var_to_expr`` binding into a
     # join FILTER on the new FOR — the same defence as the
     # object-side Variable case in ``_emit_triple`` Case 2.
@@ -351,7 +351,7 @@ cases:
 
   - name: sequence_with_sibling_attribute_triple
     # A path triple and a plain attribute triple sharing a subject.
-    # Confirms ``_ensure_subject_alias`` returns the already-bound
+    # Confirms ``ensure_subject_alias`` returns the already-bound
     # alias for the second triple's ``?s`` (so we don't open a third
     # FOR) and that the projection picks up the attribute (?n) from
     # the same alias the path's first step opened (doc1.name).

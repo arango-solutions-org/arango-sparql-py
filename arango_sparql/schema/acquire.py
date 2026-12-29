@@ -81,11 +81,8 @@ from arango_sparql.schema.detect import (
     infer_edge_endpoints_from_db,
     infer_rpt_object_property_relationships,
 )
-from arango_sparql.translate.mapping import (
-    MappingBundle,
-    MappingSource,
-    mapping_from_wire_dict,
-)
+from arango_sparql.schema.vocabulary import default_namespace, is_prefixed_name_local
+from arango_sparql.translate.mapping import MappingBundle, mapping_from_wire_dict
 
 from .._privacy import tenant_name
 
@@ -661,6 +658,13 @@ def _acquire_via_heuristic(db: Any, *, when: datetime) -> MappingBundle:
 # ---------------------------------------------------------------------------
 
 
+def _log_enrichment(metadata: dict[str, Any], kind: str, *, when: datetime, **details: Any) -> None:
+    """Record one enrichment step in *metadata*'s ``enrichmentApplied`` list (a new
+    list: *metadata* is a shallow copy of the bundle's)."""
+    entry = {"kind": kind, "appliedAt": when.isoformat(), **details}
+    metadata["enrichmentApplied"] = [*(metadata.get("enrichmentApplied") or []), entry]
+
+
 def _apply_rpt_enrichment(db: Any, bundle: MappingBundle, *, when: datetime) -> MappingBundle:
     """Run the RPT detector over *db* and merge any RPT-classified
     collections into the bundle's physical mapping.
@@ -758,24 +762,12 @@ def _apply_rpt_enrichment(db: Any, bundle: MappingBundle, *, when: datetime) -> 
         detected.append("rpt")
     detected.sort()
     new_metadata["detectedPatterns"] = detected
-    enrichment_log = list(new_metadata.get("enrichmentApplied") or [])
-    entry: dict[str, Any] = {
-        "kind": "rpt_overlay",
-        "appliedAt": when.isoformat(),
-        "collections": sorted(rpt_entries.keys()),
-    }
+    details: dict[str, Any] = {"collections": sorted(rpt_entries)}
     if rpt_relationships:
-        entry["relationships"] = sorted(rpt_relationships.keys())
-    enrichment_log.append(entry)
-    new_metadata["enrichmentApplied"] = enrichment_log
+        details["relationships"] = sorted(rpt_relationships)
+    _log_enrichment(new_metadata, "rpt_overlay", when=when, **details)
 
-    return MappingBundle(
-        conceptual_schema=bundle.conceptual_schema,
-        physical_mapping=new_physical,
-        metadata=new_metadata,
-        owl_turtle=bundle.owl_turtle,
-        source=bundle.source,
-    )
+    return dataclasses.replace(bundle, physical_mapping=new_physical, metadata=new_metadata)
 
 
 # ---------------------------------------------------------------------------
@@ -904,28 +896,12 @@ def _apply_edge_endpoint_enrichment(db: Any, bundle: MappingBundle, *, when: dat
     new_physical["relationships"] = new_relationships
 
     new_metadata = dict(bundle.metadata)
-    enrichment_log = list(new_metadata.get("enrichmentApplied") or [])
-    enrichment_log.append(
-        {
-            "kind": "edge_endpoint_inference",
-            "appliedAt": when.isoformat(),
-            "relationships": sorted(filled),
-        }
-    )
-    new_metadata["enrichmentApplied"] = enrichment_log
+    _log_enrichment(new_metadata, "edge_endpoint_inference", when=when, relationships=sorted(filled))
 
-    return MappingBundle(
-        conceptual_schema=bundle.conceptual_schema,
-        physical_mapping=new_physical,
-        metadata=new_metadata,
-        owl_turtle=bundle.owl_turtle,
-        source=bundle.source,
-    )
+    return dataclasses.replace(bundle, physical_mapping=new_physical, metadata=new_metadata)
 
 
 _LABEL_SHAPE_PROBE = "FOR d IN @@coll FILTER d[@field] != null LIMIT 1 RETURN IS_ARRAY(d[@field])"
-_PN_LOCAL_SAFE = re.compile(r"^[A-Za-z_][A-Za-z0-9_\-]*$")
-_OWL_DEFAULT_PREFIX = re.compile(r"@prefix\s+:\s*<([^>]+)>", re.IGNORECASE)
 _OWL_PHYS_PREFIX = re.compile(r"@prefix\s+phys:\s*<([^>]+)>", re.IGNORECASE)
 
 
@@ -937,7 +913,7 @@ def _apply_label_shape_enrichment(db: Any, bundle: MappingBundle, *, when: datet
     that, and ``doc.labels == @v`` silently matches nothing. One cheap probe
     per LABEL collection (``LIMIT 1``) sets ``typeFieldIsArray`` true/false, so
     the translator emits the index-friendly form for the real shape
-    (``translate/builder.py::type_predicate``) instead of the slower
+    (``translate/aql_text.py::type_predicate``) instead of the slower
     shape-agnostic one. The flag goes into ``physicalMapping`` and is appended
     to the analyzer's OWL as ``phys:typeFieldIsArray``, because the Workbench
     sends that OWL back on every translate.
@@ -975,22 +951,18 @@ def _apply_label_shape_enrichment(db: Any, bundle: MappingBundle, *, when: datet
     new_physical = dict(bundle.physical_mapping)
     new_physical["entities"] = new_entities
     new_metadata = dict(bundle.metadata)
-    enrichment_log = list(new_metadata.get("enrichmentApplied") or [])
-    enrichment_log.append(
-        {
-            "kind": "label_shape_probe",
-            "appliedAt": when.isoformat(),
-            "entities": sorted(probed),
-            "arrays": sorted(n for n, is_array in probed.items() if is_array),
-        }
+    _log_enrichment(
+        new_metadata,
+        "label_shape_probe",
+        when=when,
+        entities=sorted(probed),
+        arrays=sorted(n for n, is_array in probed.items() if is_array),
     )
-    new_metadata["enrichmentApplied"] = enrichment_log
-    return MappingBundle(
-        conceptual_schema=bundle.conceptual_schema,
+    return dataclasses.replace(
+        bundle,
         physical_mapping=new_physical,
         metadata=new_metadata,
         owl_turtle=_append_label_shape_annotations(bundle.owl_turtle, probed),
-        source=bundle.source,
     )
 
 
@@ -1003,14 +975,14 @@ def _append_label_shape_annotations(owl_turtle: str | None, probed: dict[str, bo
     line byte-identical. Classes are named by the analyzer's entity name in its
     default ``:`` namespace (the same names its ``owl:Class`` lines use).
     """
-    if not owl_turtle or not _OWL_DEFAULT_PREFIX.search(owl_turtle):
+    if not owl_turtle or default_namespace(owl_turtle) is None:
         return owl_turtle
     phys = _OWL_PHYS_PREFIX.search(owl_turtle)
     prefix_line = "" if phys else "@prefix phys: <http://arangodb.com/schema/physical#> .\n"
     lines = [
         f":{name} phys:typeFieldIsArray {'true' if is_array else 'false'} ."
         for name, is_array in sorted(probed.items())
-        if _PN_LOCAL_SAFE.match(name)
+        if is_prefixed_name_local(name)
     ]
     if not lines:
         return owl_turtle
@@ -1048,13 +1020,7 @@ def _attach_warning(
         entry["install_hint"] = install_hint
     warnings.append(entry)
     new_metadata["warnings"] = warnings
-    return MappingBundle(
-        conceptual_schema=bundle.conceptual_schema,
-        physical_mapping=bundle.physical_mapping,
-        metadata=new_metadata,
-        owl_turtle=bundle.owl_turtle,
-        source=bundle.source,
-    )
+    return dataclasses.replace(bundle, metadata=new_metadata)
 
 
 #: Analyzer notes recognised by message prefix → (code, severity). ``info``
@@ -1108,13 +1074,7 @@ def _normalize_bundle_warnings(bundle: MappingBundle) -> MappingBundle:
 
     new_metadata = dict(bundle.metadata)
     new_metadata["warnings"] = [_normalize_warning_entry(w) for w in raw]
-    return MappingBundle(
-        conceptual_schema=bundle.conceptual_schema,
-        physical_mapping=bundle.physical_mapping,
-        metadata=new_metadata,
-        owl_turtle=bundle.owl_turtle,
-        source=bundle.source,
-    )
+    return dataclasses.replace(bundle, metadata=new_metadata)
 
 
 def _stamp_acquisition_timestamp(bundle: MappingBundle, *, when: datetime) -> MappingBundle:
@@ -1132,17 +1092,7 @@ def _stamp_acquisition_timestamp(bundle: MappingBundle, *, when: datetime) -> Ma
     new_metadata = dict(bundle.metadata)
     if "acquisitionTimestamp" not in new_metadata:
         new_metadata["acquisitionTimestamp"] = when.isoformat()
-    if bundle.source is None:
-        new_source: MappingSource | None = None
-    else:
-        new_source = bundle.source
-    return MappingBundle(
-        conceptual_schema=bundle.conceptual_schema,
-        physical_mapping=bundle.physical_mapping,
-        metadata=new_metadata,
-        owl_turtle=bundle.owl_turtle,
-        source=new_source,
-    )
+    return dataclasses.replace(bundle, metadata=new_metadata)
 
 
 # ---------------------------------------------------------------------------

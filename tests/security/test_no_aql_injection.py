@@ -34,7 +34,7 @@ from hypothesis import strategies as st
 
 from arango_sparql.api import translate
 from arango_sparql.errors import SparqlError, UnsupportedSparqlError
-from arango_sparql.translate.builder import is_aql_identifier
+from arango_sparql.translate.aql_text import is_aql_identifier
 from arango_sparql.translate.mapping import MappingBundle, MappingSource
 from arango_sparql.translate.resolver import SchemaResolver
 

@@ -38,45 +38,33 @@ import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, get_args
-from urllib.parse import quote
 
-from rdflib import OWL, RDF, RDFS, Graph, Literal, Namespace, URIRef
+from rdflib import OWL, RDF, RDFS, Graph, URIRef
 from rdflib.collection import Collection
 
-from ..errors import AqlEmitError, SchemaResolutionError
+from ..errors import SchemaResolutionError
 from ..geometry_terms import JSON_LITERAL
 from .advisories import AdvisoryLog
-from .builder import parse_flag
+from .aql_text import parse_flag
+from .bundle_graph import (
+    _PHYS_NAMESPACES,
+    is_synthetic_iri,
+    project_shard_families,
+    synthesize_graph_from_bundle,
+    triples_tables,
+)
+from .edge_reach import EdgeReach, edge_reach
 from .index_records import GeoIndexes, UriIndexes, analyze_geo_indexes, analyze_uri_indexes
 from .mapping import GeometryMapping, MappingError, RelationshipStyle, property_field_path
 from .predicates import PredicateHandler
+from .resolved import ResolvedClass, ResolvedProperty
 from .search_limits import SEARCH_LIMIT_FIRST, limit_first_message
-from .stored_geometry import geometry_annotation, read_geometry_annotations
+from .stored_geometry import read_geometry_annotations
 
 if TYPE_CHECKING:
     from .mapping import MappingBundle
 
-# Every physical-IRI spelling seen in the wild. The FIRST entry is the
-# canonical one the analyzers emit by default (``arango-schema-analyzer``
-# ``DEFAULT_OWL_PHYSICAL_IRI``); it must lead so the synthesizer (which
-# uses ``_PHYS_NAMESPACES[0]``) aligns with real analyzer output. The
-# remaining spellings are accepted so ontologies from older mappers still
-# resolve.
-_PHYS_NAMESPACES = (
-    Namespace("http://arangodb.com/schema/physical#"),
-    Namespace("https://arango.solutions/phys#"),
-    Namespace("https://arango-schema-mapper.example.org/phys#"),
-)
 _LOCAL_NAME_RE = re.compile(r"[#/]([^#/]+)$")
-
-#: An edge collection's ``(domain, range)`` document collections; ``None``
-#: for an end the mapping leaves open (:meth:`SchemaResolver.traversal_reach`).
-EdgeReach = tuple[tuple[str, ...] | None, tuple[str, ...] | None]
-
-
-def _merge_end(a: tuple[str, ...] | None, b: tuple[str, ...] | None) -> tuple[str, ...] | None:
-    return None if a is None or b is None else tuple(sorted({*a, *b}))
-
 
 #: ``phys:mappingStyle`` values a class may carry (PRD §6.1). ``LABELS`` is
 #: arango-schema-analyzer's label-array style and ``MULTI_LABEL`` / ``UNION``
@@ -87,19 +75,6 @@ CLASS_MAPPING_STYLES = frozenset({"COLLECTION", "DOCUMENT", "LABEL", "LABELS", "
 #: ``phys:mappingStyle`` values an object property may carry (PRD §6.1); any
 #: other value is refused rather than read as a dedicated edge collection (#89).
 RELATIONSHIP_MAPPING_STYLES = frozenset(get_args(RelationshipStyle))
-
-# Synthetic-IRI namespace used by :meth:`SchemaResolver.from_mapping_bundle`
-# when a :class:`~arango_sparql.translate.mapping.MappingBundle` carries no
-# inline OWL ontology. The choice of ``urn:`` rather than a resolvable
-# ``https:`` IRI is deliberate — the synthesized concepts are not meant to
-# be dereferenced, only to give the resolver a stable IRI per entity/
-# relationship label.
-_SYNTHETIC_CONCEPT_NS = Namespace("urn:arango-sparql:concept#")
-# Canonical ``phys:*`` namespace used by the synthesizer. Matches the
-# first entry in :data:`_PHYS_NAMESPACES` so the resolver's lookup logic
-# (which accepts either spelling) finds the annotations on the first
-# probe.
-_SYNTHETIC_PHYS_NS = _PHYS_NAMESPACES[0]
 
 
 def local_name(iri: URIRef | str) -> str:
@@ -114,183 +89,6 @@ def local_name(iri: URIRef | str) -> str:
     if match:
         return match.group(1)
     return text
-
-
-@dataclass
-class ResolvedClass:
-    """An OWL class resolved to its ArangoDB physical collection.
-
-    The four ``*_column`` defaults match the legacy Foxx RPT layout
-    (``references/arango-sparql/src/lib/rpt-translator.js`` with
-    ``constants.COLLECTIONS.TRIPLES`` columns ``subject_uri`` /
-    ``predicate`` / ``object_uri`` / ``object_value``). Customers who
-    renamed these columns can override via the corresponding
-    ``phys:*Column`` annotations on the OWL class — see PRD §6.2.
-    """
-
-    iri: str
-    collection: str
-    type_field: str | None = None
-    type_value: str | None = None
-    type_field_is_array: bool | None = None
-    """``phys:typeFieldIsArray``: whether ``type_field`` holds an array of
-    labels (r2g's LPG ``labels``) rather than one value. ``None`` = unknown —
-    the visitor then emits a test that is correct for both shapes (issue #10;
-    ``builder.type_predicate``)."""
-    style: str | None = None
-    """One of :data:`CLASS_MAPPING_STYLES` (PRD §6.1) when the OWL ontology
-    declared ``phys:mappingStyle``; ``None`` for legacy mappings that omit
-    the explicit style. The visitor treats ``None`` as ``COLLECTION``
-    (default PG) — keeps pre-existing ontologies working without
-    mass-annotation. ``LABELS`` / ``MULTI_LABEL`` resolve to a label-array
-    test (``type_field`` = ``phys:labelsField``); a ``UNION`` supertype has
-    no collection of its own (``collection == ""``) and is read through
-    :meth:`SchemaResolver.supertype_members`."""
-    subject_column: str = "subject_uri"
-    predicate_column: str = "predicate"
-    object_uri_column: str = "object_uri"
-    object_value_column: str = "object_value"
-    tenant_field: str | None = None
-    """Discriminator column the visitor uses to gate every read of
-    this entity with ``FILTER doc.<tenant_field> == @tenant_id``.
-    Sourced from ``phys:tenantField`` on the OWL class — see PRD
-    §6.5.1. ``None`` means single-tenant deployment for this entity
-    (no tenant FILTER emitted)."""
-    tenant_entity: str | None = None
-    """Name of the tenant root entity (e.g. ``"Org"``) this class
-    is scoped under, sourced from ``phys:tenantEntity``. Two
-    classes that resolve to *different* ``tenant_entity`` values
-    must never be joined in the same BGP — the visitor raises
-    ``E_TRANSLATE_CROSS_TENANT_JOIN`` (PRD §6.5.1) rather than
-    emit AQL that could broadcast across tenants."""
-
-    shard_family: tuple[str, ...] | None = None
-    """Sorted tuple of physical collections this class's
-    ``collection`` belongs to (per PRD §6.5.3 ``shardFamilies``), or
-    ``None`` when the class is not part of any sharded family.
-
-    When set, the visitor swaps the plain ``FOR doc IN @@coll`` into a
-    ``FOR row IN UNION_DISTINCT((FOR a IN @@shard1 RETURN a), ...)``
-    fan-out so every shard contributes rows, and the builder emits a
-    leading ``WITH @@shard1, @@shard2, …`` so the cluster optimiser
-    locks the family at parse time. Sourced from
-    ``MappingBundle.physical_mapping.shardFamilies`` — there's no
-    OWL ``phys:`` representation today because the analyzer attaches
-    the family list to the mapping wire shape, not the per-class
-    annotations.
-
-    Stored sorted so two classes that resolve into the same family
-    compare ``==`` regardless of declaration order — important for
-    the resolver's cache and for the builder's de-duplication of the
-    ``WITH`` clause."""
-
-    @property
-    def table_layout(self) -> tuple[str, str, str, str, str]:
-        """A triples-table (RPT) class's collection and column names: two
-        classes with the same layout read the same rows, so a read of every
-        table reads each layout once (:meth:`SchemaResolver.store_sources`,
-        :mod:`.mixed_store`)."""
-        return (
-            self.collection,
-            self.subject_column,
-            self.predicate_column,
-            self.object_uri_column,
-            self.object_value_column,
-        )
-
-
-@dataclass
-class ResolvedProperty:
-    """An OWL property resolved to its ArangoDB physical attribute or
-    edge collection (depending on whether it is a datatype or object
-    property).
-
-    For ``owl:ObjectProperty`` resolutions, the additional
-    ``mapping_style`` / ``type_field`` / ``type_value`` fields tell the
-    visitor which AQL traversal pattern to emit (PRD §6.1):
-
-    * ``DEDICATED_COLLECTION`` (the default when ``edge_collection`` is
-      set but no discriminator) → ``FOR v, e IN OUTBOUND <s>
-      @@edgeColl``.
-    * ``GENERIC_WITH_TYPE`` → the same traversal plus
-      ``FILTER e.<type_field> == @<type_value>`` so we don't bleed in
-      sibling edge types riding the same shared collection.
-
-    For a datatype property stored inside a nested object (issue #72,
-    ``phys:attributePath``), ``nested_path`` holds one name per level and
-    ``attribute`` is its first segment, the top-level attribute that
-    contains the value. Readers use :attr:`field_path`, never
-    ``attribute`` alone, so a nested value is never read from the top level.
-    """
-
-    iri: str
-    attribute: str
-    is_object_property: bool = False
-    edge_collection: str | None = None
-    mapping_style: str | None = None
-    type_field: str | None = None
-    type_value: str | None = None
-    domain_iri: str | None = None
-    range_iri: str | None = None
-    """The first of :attr:`range_iris`; ``None`` when there is none."""
-    range_iris: tuple[str, ...] = ()
-    """Every class ``rdfs:range`` names: each value of a repeated
-    ``rdfs:range`` (the shape the schema analyzer's ``owl_export`` writes for
-    a relationship with several target classes), and each member of an
-    ``owl:unionOf`` (issue #122)."""
-    symmetric: bool = False
-    """``owl:SymmetricProperty``: ``a p b`` holds exactly when ``b p a`` does.
-
-    For an edge-backed property this means each pair is stored once, in
-    either direction, and the visitor traverses ``ANY`` (LDBC's ``knows``
-    stored once, read as the symmetric ``directKnows``; plan decision D10).
-    An edge collection that stores both directions must not be declared
-    symmetric: ``ANY`` would return each pair twice."""
-
-    nested_path: tuple[str, ...] | None = None
-
-    reified_edge: bool = False
-    """``phys:reifiedEdge "true"``: the relationship's instances are edge
-    documents (LDBC plan decision D8). In ``?s p ?k`` the object ``?k`` is the
-    edge itself — the node that stands for the relationship and carries its
-    data (``?k :creationDate ?d`` reads the edge's attribute) — not the vertex
-    at its far end, which an exit predicate (:attr:`edge_target_of`) reaches."""
-
-    edge_target_of: tuple[str, ...] = ()
-    """``phys:edgeTargetOf <entry>`` (repeatable): in ``?k p ?o``, ``?k`` is an
-    edge of one of these reified relationships and ``?o`` is the vertex at its
-    ``_to`` end (LDBC's ``snvoc:hasPerson`` for ``knows`` and ``hasMember``)."""
-
-    multi_valued: bool = False
-    """``phys:multiValued "true"`` on a datatype property (CSI ``multiValued``):
-    its attribute holds a list, and each element is one value, one triple. Read
-    one element per row, and matched by membership, as
-    :attr:`SchemaResolver.fan_out_list_values` reads every attribute; every other
-    attribute keeps whole-value semantics (CDF #220). Use
-    :meth:`SchemaResolver.fans_out`, which also honours the global flag."""
-
-    geometry: GeometryMapping | None = None
-    """``phys:geometry`` on a datatype property (CSI ``geometry``): how the
-    stored geometry is encoded. Read the value through
-    :mod:`.stored_geometry`, which knows the encodings, not :attr:`field_path`."""
-
-    @property
-    def is_field_pair(self) -> bool:
-        """Whether the value is a point stored in two fields, so that no one
-        attribute holds it."""
-        return self.geometry is not None and self.geometry.encoding == "latLonPair"
-
-    @property
-    def field_path(self) -> tuple[str, ...]:
-        """Where the value is stored: one name per level, top level first."""
-        if self.is_field_pair:
-            raise AqlEmitError(f"property {self.iri!r} is stored in two fields and has no single path")
-        return self.nested_path if self.nested_path is not None else (self.attribute,)
-
-    @property
-    def field_name(self) -> str:
-        """The innermost stored name, to name a bind parameter after."""
-        return self.nested_path[-1] if self.nested_path is not None else self.attribute
 
 
 #: The ``iri`` of the class :meth:`SchemaResolver.triple_store_class` returns:
@@ -412,7 +210,7 @@ class SchemaResolver(AdvisoryLog):
 
     detected_triples_tables: tuple[str, ...] = ()
     """The triples tables (RPT) of the schema this resolver was built from
-    (:func:`triples_tables`). Schema detection describes a triple store per
+    (:func:`.bundle_graph.triples_tables`). Schema detection describes a triple store per
     table, never per ``rdf:type`` class (PRD §6.3.2), so a class query on a
     table no declared class reads cannot be answered; :meth:`resolve_class`
     names these tables when it refuses one, so the caller knows to supply an
@@ -618,13 +416,13 @@ class SchemaResolver(AdvisoryLog):
         stores one (PRD §6.3.2).
         """
 
-        shard_families = _project_shard_families(bundle.physical_mapping)
+        shard_families = project_shard_families(bundle.physical_mapping)
         uri_indexes = analyze_uri_indexes(bundle)
         if bundle.owl_turtle:
             graph = Graph()
             graph.parse(data=bundle.owl_turtle, format="turtle")
         else:
-            graph = _synthesize_graph_from_bundle(bundle)
+            graph = synthesize_graph_from_bundle(bundle)
         return cls(
             ontology=graph,
             default_collection=default_collection,
@@ -1166,7 +964,7 @@ class SchemaResolver(AdvisoryLog):
         A repeated ``rdfs:domain`` or ``rdfs:range`` is what mapping
         producers write for a property shared by several classes
         (arango-query-core's ``mapping_to_turtle``, the schema analyzer's
-        ``owl_export``, :func:`_synthesize_graph_from_bundle`), and it means
+        ``owl_export``, :func:`.bundle_graph.synthesize_graph_from_bundle`), and it means
         where the subjects or objects are stored: any of them.
         ``ontology.value()`` returned one of them, arbitrarily, and routing
         or a backward walk missed the others (issue #122).
@@ -1427,66 +1225,8 @@ class SchemaResolver(AdvisoryLog):
         """
         if self._traversal_reach is None:
             with self._quietly():
-                self._traversal_reach = self._edge_reach()
+                self._traversal_reach = edge_reach(self)
         return self._traversal_reach
-
-    def _edge_reach(self) -> dict[str, EdgeReach]:
-        reach: dict[str, EdgeReach] = {}
-        for prop_iri in sorted(self.ontology.subjects(RDF.type, OWL.ObjectProperty), key=str):
-            if not isinstance(prop_iri, URIRef):
-                continue
-            try:
-                prop = self.resolve_property(prop_iri)
-            except SchemaResolutionError:
-                continue
-            if not prop.edge_collection:
-                continue
-            ends = (
-                self._end_collections(self.class_list(prop_iri, RDFS.domain)),
-                self._end_collections(self.class_list(prop_iri, RDFS.range)),
-            )
-            seen = reach.get(prop.edge_collection)
-            if seen is not None:
-                ends = (_merge_end(seen[0], ends[0]), _merge_end(seen[1], ends[1]))
-            reach[prop.edge_collection] = ends
-        return reach
-
-    def _end_collections(self, class_iris: tuple[str, ...]) -> tuple[str, ...] | None:
-        if not class_iris:
-            return None
-        out: set[str] = set()
-        for iri in self._with_subclasses(class_iris):
-            if not self.declares_class(iri) or self.is_reified_entry(iri):
-                return None
-            try:
-                resolved = self.resolve_class(iri)
-                members = self.supertype_members(iri) if resolved.style == "UNION" else (resolved,)
-            except SchemaResolutionError:
-                return None
-            for member in members:
-                if member.style == "RPT" or not member.collection:
-                    return None
-                out.update(member.shard_family or (member.collection,))
-        return tuple(sorted(out))
-
-    def _with_subclasses(self, class_iris: tuple[str, ...]) -> list[str]:
-        """*class_iris* and every transitive ``rdfs:subClassOf`` descendant, in
-        IRI order. A subclass instance is an instance of the class, so a walk
-        into the class may reach the subclass's own collection. A cycle in
-        the hierarchy is walked once."""
-        seen: set[str] = set()
-        pending = list(class_iris)
-        while pending:
-            iri = pending.pop()
-            if iri in seen:
-                continue
-            seen.add(iri)
-            pending.extend(
-                str(sub)
-                for sub in self.ontology.subjects(RDFS.subClassOf, URIRef(iri))
-                if isinstance(sub, URIRef)
-            )
-        return sorted(seen)
 
     def described_sources(self) -> tuple[tuple[str, ...], tuple[ResolvedClass, ...]]:
         """Deprecated alias of :meth:`store_sources` (shipped in 0.8.1 for
@@ -1589,7 +1329,7 @@ class SchemaResolver(AdvisoryLog):
         """The :attr:`detected_triples_tables` no declared class reads.
 
         A table counts as read only by a class with a real IRI: the classes
-        :func:`_synthesize_graph_from_bundle` invents
+        :func:`.bundle_graph.synthesize_graph_from_bundle` invents
         (``urn:arango-sparql:concept#…``) name the table or a mapping entity,
         never an ``rdf:type`` the data stores, so they cannot answer a class
         query either (PRD §6.3.2).
@@ -1698,263 +1438,3 @@ class SchemaResolver(AdvisoryLog):
     def _first_object(self, subject: URIRef, predicate: URIRef) -> str | None:
         value = self.ontology.value(subject=subject, predicate=predicate)
         return str(value) if value is not None else None
-
-
-# ---------------------------------------------------------------------------
-# MappingBundle → synthetic rdflib.Graph
-# ---------------------------------------------------------------------------
-
-
-# Physical-annotation predicates we project from MappingBundle entity- and
-# relationship-spec dicts into the synthesized graph. The mapping is
-# intentionally explicit (not a generic `for k, v in spec.items()`) so a
-# future bundle field with the same camelCase shape but a different
-# semantic does not accidentally leak into the ontology. Add a row here
-# when extending the bundle wire shape.
-_BUNDLE_ENTITY_ANNOTATIONS: tuple[tuple[str, str], ...] = (
-    ("typeField", "typeField"),
-    ("typeValue", "typeValue"),
-    ("typeFieldIsArray", "typeFieldIsArray"),
-    ("triplesCollection", "triplesCollection"),
-    ("subjectColumn", "subjectColumn"),
-    ("predicateColumn", "predicateColumn"),
-    ("objectUriColumn", "objectUriColumn"),
-    ("objectValueColumn", "objectValueColumn"),
-    ("tenantField", "tenantField"),
-    ("tenantEntity", "tenantEntity"),
-    # ``LABELS`` / ``MULTI_LABEL``: ``labelValue IN doc[labelsField]`` (#94, #126).
-    ("labelsField", "labelsField"),
-    ("labelValue", "labelValue"),
-)
-
-_BUNDLE_RELATIONSHIP_ANNOTATIONS: tuple[tuple[str, str], ...] = (
-    ("typeField", "typeField"),
-    ("typeValue", "typeValue"),
-    ("triplesCollection", "triplesCollection"),
-)
-
-
-def _project_shard_families(
-    physical_mapping: dict[str, Any],
-) -> tuple[tuple[str, ...], ...]:
-    """Project ``physicalMapping.shardFamilies`` onto a deterministic
-    immutable view (PRD §6.5.3).
-
-    Each inner tuple is the sorted member-collection names of one
-    family; the outer tuple is sorted by the first member of each
-    family so two semantically-equal bundles produce two
-    ``==``-equal resolver shard-family lists.
-
-    A non-list / non-string entry is dropped silently — the
-    :mod:`arango_sparql.translate.mapping` wire-shape validator is
-    responsible for refusing malformed bundles; this projector
-    operates defensively on already-normalised data so a
-    forward-compat analyzer that adds a future field type cannot
-    crash the translate path.
-    """
-
-    raw = physical_mapping.get("shardFamilies") if physical_mapping else None
-    if not raw or not isinstance(raw, list):
-        return ()
-    families: list[tuple[str, ...]] = []
-    for family in raw:
-        if not isinstance(family, list):
-            continue
-        members = tuple(sorted(str(m) for m in family if isinstance(m, str)))
-        if members:
-            families.append(members)
-    families.sort(key=lambda f: (f[0], f))
-    return tuple(families)
-
-
-def is_synthetic_iri(iri: URIRef | str) -> bool:
-    """Whether *iri* is one :func:`_synthetic_iri` invents for a mapping label."""
-    return str(iri).startswith(str(_SYNTHETIC_CONCEPT_NS))
-
-
-def triples_tables(bundle: MappingBundle | None) -> tuple[str, ...]:
-    """The triples tables of *bundle*'s RPT entities, sorted, each once.
-
-    An RPT entity reads its ``collectionName`` when it has one, else its
-    ``triplesCollection``, else the legacy ``_triples`` (the same order
-    :func:`_synthesize_graph_from_bundle` applies).
-    """
-    if bundle is None:
-        return ()
-    tables = {
-        str(spec.get("collectionName") or spec.get("triplesCollection") or "_triples")
-        for spec in bundle.entities().values()
-        if isinstance(spec, dict) and spec.get("style") == "RPT"
-    }
-    return tuple(sorted(tables))
-
-
-def _synthetic_iri(label: str) -> URIRef:
-    """Return a stable ``urn:arango-sparql:concept#<Label>`` IRI.
-
-    Percent-encodes characters that are not valid in an IRI fragment so
-    labels with spaces, slashes, or other punctuation (rare but possible
-    when the analyzer surfaces a customer's literal label) still produce
-    a round-trippable IRI.
-    """
-
-    return URIRef(str(_SYNTHETIC_CONCEPT_NS) + quote(label, safe=""))
-
-
-def _synthesize_graph_from_bundle(bundle: MappingBundle) -> Graph:
-    """Build a minimal rdflib graph carrying the bundle's physical
-    mapping as ``phys:*`` annotations on synthesized ``owl:Class`` and
-    ``owl:ObjectProperty`` resources.
-
-    The output is *not* a faithful OWL ontology — it carries no
-    ``rdfs:label`` strings and no domain/range axioms beyond what the
-    bundle itself declares. Its sole purpose is to give the resolver a
-    graph it can read using its existing lookup paths.
-    """
-
-    g = Graph()
-    # A ``UNION`` supertype's members: the physical ``members`` list or, failing
-    # that, the conceptual entity's ``subtypes`` (arango-query-core's mapping
-    # contract). The resolver reads them as ``rdfs:subClassOf`` (#94, #126).
-    conceptual = bundle.conceptual_schema or {}
-    concept_entities = [
-        e for e in conceptual.get("entities", []) or [] if isinstance(e, dict) and e.get("name")
-    ]
-    subtypes = {str(e["name"]): e.get("subtypes") or [] for e in concept_entities}
-    # A relationship's endpoints live in the conceptual schema in
-    # arango-query-core's contract (its ``turtle_to_mapping`` writes none in
-    # the physical block); the physical spec's own, when given, wins (#126).
-    endpoints = {
-        str(r["type"]): (r.get("fromEntity"), r.get("toEntity"))
-        for r in conceptual.get("relationships", []) or []
-        if isinstance(r, dict) and r.get("type")
-    }
-    geometries = {
-        name
-        for spec in bundle.entities().values()
-        if isinstance(spec.get("properties"), dict)
-        for name, prop_spec in spec["properties"].items()
-        if isinstance(prop_spec, dict) and "geometry" in prop_spec
-    }
-    for label, spec in bundle.entities().items():
-        if not isinstance(label, str) or not label:
-            continue
-        iri = _synthetic_iri(label)
-        g.add((iri, RDF.type, OWL.Class))
-
-        style = str(spec.get("style") or "COLLECTION")
-        # For RPT entities the resolver-visible "collection" is the
-        # triples table itself — that is where the engine reads rows.
-        collection = spec.get("collectionName")
-        if style == "RPT" and not collection:
-            collection = spec.get("triplesCollection") or "_triples"
-        if collection:
-            g.add((iri, _SYNTHETIC_PHYS_NS["collectionName"], Literal(str(collection))))
-        g.add((iri, _SYNTHETIC_PHYS_NS["mappingStyle"], Literal(style)))
-
-        for src_key, phys_local in _BUNDLE_ENTITY_ANNOTATIONS:
-            value = spec.get(src_key)
-            if value is None:
-                continue
-            g.add((iri, _SYNTHETIC_PHYS_NS[phys_local], Literal(str(value))))
-        for member in spec.get("members") or subtypes.get(label) or []:
-            if isinstance(member, str) and member:
-                g.add((_synthetic_iri(member), RDFS.subClassOf, iri))
-
-        # Per-property conceptual→physical mapping (CDF CC-12): CSI producers
-        # emit OWL-style conceptual property names (``accountId``) with the
-        # stored field recorded under ``properties.<name>.field``
-        # (``account_id``). Declare each as an ``owl:DatatypeProperty`` with a
-        # ``phys:attributeName`` annotation so :meth:`resolve_property` reads
-        # the stored name instead of degrading to the IRI local name.
-        prop_map = spec.get("properties")
-        if isinstance(prop_map, dict):
-            for prop_name, prop_spec in prop_map.items():
-                if not isinstance(prop_name, str) or not prop_name:
-                    continue
-                p_iri = _synthetic_iri(prop_name)
-                g.add((p_iri, RDF.type, OWL.DatatypeProperty))
-                g.add((p_iri, RDFS.domain, iri))
-                if prop_name in geometries:
-                    # Every class that has it says how it is stored there, so
-                    # that two answers are refused, not one of them picked.
-                    g.add((p_iri, _SYNTHETIC_PHYS_NS["geometry"], Literal(geometry_annotation(prop_spec))))
-                # ``field`` is one literal name; ``path`` names a value inside
-                # a nested object, one segment per level (issue #72).
-                location = property_field_path(prop_name, prop_spec)
-                if location is None:
-                    continue
-                if len(location) > 1:
-                    g.add((p_iri, _SYNTHETIC_PHYS_NS["attributePath"], Literal(json.dumps(list(location)))))
-                elif location[0] != prop_name:
-                    g.add((p_iri, _SYNTHETIC_PHYS_NS["attributeName"], Literal(location[0])))
-                # The attribute holds a list, one value per element (CSI 1.2
-                # ``multiValued``, CDF #220). One entity holding a list is
-                # enough: a scalar read as a one-element list loses nothing.
-                if isinstance(prop_spec, dict) and prop_spec.get("multiValued") is True:
-                    g.add((p_iri, _SYNTHETIC_PHYS_NS["multiValued"], Literal("true")))
-
-    # A conceptual entity's properties are its datatype properties, as
-    # arango-query-core's ``mapping_to_turtle`` declares them, so a subject
-    # read by one is routed by its domain (#126).
-    for entity in concept_entities:
-        for prop in entity.get("properties") or []:
-            name = prop.get("name") if isinstance(prop, dict) else None
-            if isinstance(name, str) and name:
-                p_iri = _synthetic_iri(name)
-                g.add((p_iri, RDF.type, OWL.DatatypeProperty))
-                g.add((p_iri, RDFS.domain, _synthetic_iri(str(entity["name"]))))
-
-    for rtype, spec in bundle.relationships().items():
-        if not isinstance(rtype, str) or not rtype:
-            continue
-        iri = _synthetic_iri(rtype)
-        g.add((iri, RDF.type, OWL.ObjectProperty))
-
-        edge_collection = spec.get("edgeCollectionName")
-        style = str(spec.get("style") or "DEDICATED_COLLECTION")
-        # RPT_EDGE relationships ride the entity's triples table; if no
-        # explicit edge collection is provided, fall back to the
-        # bundle's triples collection (if any).
-        if style == "RPT_EDGE" and not edge_collection:
-            edge_collection = spec.get("triplesCollection") or "_triples"
-        if edge_collection:
-            g.add(
-                (
-                    iri,
-                    _SYNTHETIC_PHYS_NS["edgeCollectionName"],
-                    Literal(str(edge_collection)),
-                )
-            )
-        g.add((iri, _SYNTHETIC_PHYS_NS["mappingStyle"], Literal(style)))
-
-        concept_from, concept_to = endpoints.get(rtype, (None, None))
-        from_entity = spec.get("fromEntity") or concept_from
-        to_entity = spec.get("toEntity") or concept_to
-        if isinstance(from_entity, str) and from_entity:
-            g.add((iri, RDFS.domain, _synthetic_iri(from_entity)))
-        if isinstance(to_entity, str) and to_entity:
-            g.add((iri, RDFS.range, _synthetic_iri(to_entity)))
-
-        for src_key, phys_local in _BUNDLE_RELATIONSHIP_ANNOTATIONS:
-            value = spec.get(src_key)
-            if value is None:
-                continue
-            g.add((iri, _SYNTHETIC_PHYS_NS[phys_local], Literal(str(value))))
-
-    # A relationship only the conceptual schema declares has nothing stored
-    # behind it. Undeclared here, its predicate read as an attribute of that
-    # name, from ``Document`` when the subject had no class: ERR 1203, or a
-    # silent empty answer (#321). As an object property with no edge
-    # collection it is refused where it is read. A name an entity also
-    # declares as a property stays that property.
-    for rtype, ends in endpoints.items():
-        iri = _synthetic_iri(rtype)
-        if rtype in bundle.relationships() or (iri, RDF.type, OWL.DatatypeProperty) in g:
-            continue
-        g.add((iri, RDF.type, OWL.ObjectProperty))
-        for axiom, end in zip((RDFS.domain, RDFS.range), ends, strict=True):
-            if isinstance(end, str) and end:
-                g.add((iri, axiom, _synthetic_iri(end)))
-
-    return g

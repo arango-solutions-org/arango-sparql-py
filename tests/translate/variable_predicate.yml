@@ -163,7 +163,7 @@ cases:
     # FILTER pins ``doc._uri`` to the bound subject IRI, and
     # the ATTRIBUTES fan-out emits ``(?p, ?o)`` rows per
     # remaining attribute. Confirms the URI-subject branch
-    # of ``_ensure_subject_alias`` composes with the
+    # of ``ensure_subject_alias`` composes with the
     # predicate-fanout cleanly.
     sparql: |
       PREFIX : <http://ex.org/>

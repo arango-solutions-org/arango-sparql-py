@@ -12,10 +12,10 @@ from rdflib import URIRef
 
 from arango_sparql.api import translate
 from arango_sparql.errors import SchemaResolutionError
+from arango_sparql.translate.bundle_graph import _SYNTHETIC_CONCEPT_NS
 from arango_sparql.translate.csi import CSI_SOURCE_KIND, mapping_bundle_from_csi
 from arango_sparql.translate.mapping import MappingBundle, MappingError
 from arango_sparql.translate.resolver import (
-    _SYNTHETIC_CONCEPT_NS,
     SchemaResolver,
 )
 

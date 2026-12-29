@@ -12,8 +12,8 @@ exactly the same reason that one does: keeping ``visitor.py`` under
 the 1500-line cap from ``.cursor/rules/modularity-and-structure.mdc``.
 Every helper here takes the visitor instance as its first argument
 and reaches into its public-ish surface
-(``builder``, ``state``, ``_open_collection``, ``_ensure_subject_alias``,
-``_record_var_expr``) — the same convention :mod:`paths` uses.
+(``builder``, ``state``, ``open_collection``, ``ensure_subject_alias``,
+``record_var_expr``) — the same convention :mod:`paths` uses.
 
 Legacy reference: ``references/arango-sparql/src/lib/pgt-translator.js``
 lines 244-261, which hard-coded a four-collection UNION
@@ -30,12 +30,18 @@ from typing import TYPE_CHECKING, Any
 from rdflib import Literal, URIRef, Variable
 
 from ..errors import AqlEmitError, UnsupportedSparqlError
-from .builder import attribute_ref, subject_ref, triple_object_is_iri, triple_object_ref
+from .aql_text import attribute_ref, subject_ref, triple_object_is_iri, triple_object_ref
+from .bind_values import term_to_python
+from .edges import walk_edge
+from .resolved import ResolvedProperty
+from .scan_scope import open_collection
 from .stored_geometry import scanned_value
+from .subjects import ensure_subject_alias
+from .tenant_scope import guard_tenants
+from .unbound_join import fan_out_source, record_var_expr, value_match_expr
 
 if TYPE_CHECKING:
     from .builder import AqlQueryBuilder
-    from .resolver import ResolvedProperty
     from .visitor import AlgebraVisitor
 
 # System-attribute names we strip out of an ATTRIBUTES() fan-out
@@ -92,7 +98,7 @@ def emit_variable_predicate_triple(
     projection. ``?p`` binds to the predicate column directly
     (no FILTER) and ``?o`` to the standard
     ``NOT_NULL(object_uri, object_value)`` expression. Mirrors
-    :meth:`AlgebraVisitor._emit_rpt_property_triple` minus the
+    :func:`.rpt_triples.emit_rpt_property_triple` minus the
     predicate equality FILTER. This emission is W3C-spec-correct.
 
     **PG / LPG / default-collection subject** — an ``ATTRIBUTES()``
@@ -174,7 +180,7 @@ def _emit_rpt_branch(
     predicate W3C tests, but the goldens prove the shape).
     """
     rpt_class = visitor.state.var_to_rpt_class[str(subject)]
-    triples_alias = visitor._open_collection(rpt_class.collection, resolved=rpt_class)
+    triples_alias = open_collection(visitor, rpt_class.collection, resolved=rpt_class)
     subj_expr = visitor.state.var_to_expr.get(str(subject))
     if subj_expr is None:  # pragma: no cover - defensive
         raise AqlEmitError(f"RPT variable-predicate triple references unbound subject ?{subject}")
@@ -183,9 +189,9 @@ def _emit_rpt_branch(
         visitor.builder.filter_raw(f"{new_subj_expr} == {subj_expr}")
     # ``?p`` binds to the predicate column — no FILTER; we want
     # EVERY predicate on this subject.
-    visitor._record_var_expr(predicate, attribute_ref(triples_alias, rpt_class.predicate_column))
+    record_var_expr(visitor, predicate, attribute_ref(triples_alias, rpt_class.predicate_column))
     # ``?o`` follows the same NOT_NULL shape as
-    # _emit_rpt_property_triple's Variable branch.
+    # emit_rpt_property_triple's Variable branch.
     coalesce_expr = triple_object_ref(triples_alias, rpt_class)
     if isinstance(obj, Variable):
         o_name = str(obj)
@@ -202,9 +208,8 @@ def _emit_rpt_branch(
     if isinstance(obj, Literal):
         # Local import to avoid circular dependency at module
         # import time — :mod:`visitor` already imports this module.
-        from .visitor import _term_to_python
 
-        val_bind = visitor.builder.bind(_term_to_python(obj), hint="obj")
+        val_bind = visitor.builder.bind(term_to_python(obj), hint="obj")
         visitor.builder.filter_eq(attribute_ref(triples_alias, rpt_class.object_value_column), val_bind)
         return
     raise UnsupportedSparqlError(
@@ -233,7 +238,7 @@ def _emit_attributes_branch(
     downstream triple that re-binds either variable gets the
     standard equality-FILTER join.
     """
-    subject_alias = visitor._ensure_subject_alias(subject)
+    subject_alias = ensure_subject_alias(visitor, subject)
     edge_properties = visitor.resolver.edge_properties()
     if edge_properties:
         _emit_document_edge_union(
@@ -275,13 +280,13 @@ def _emit_attributes_branch(
         pred_alias = visitor.builder.fresh_alias(prefix="p")
         visitor.builder.let(pred_alias, f"{map_bind}[{key_alias}]")
         visitor.builder.filter_raw(f"{pred_alias} != null")
-        visitor._record_var_expr(predicate, pred_alias)
+        record_var_expr(visitor, predicate, pred_alias)
     else:
         # ``?p`` binds to the iteration key. CARVE-OUT: this is the
         # attribute NAME (a string), not the predicate IRI — reached
         # only when the ontology declares no datatype properties at
         # all. See the module docstring and PRD §6.6 row.
-        visitor._record_var_expr(predicate, key_alias)
+        record_var_expr(visitor, predicate, key_alias)
     # ``?o`` binds to the attribute value at this key. Same
     # var_to_expr-aware logic the visitor's Case 2 object
     # branch uses, so a ``?o`` that's also bound by another
@@ -300,17 +305,15 @@ def _emit_attributes_branch(
             if visitor.resolver.fan_out_list_values or lists is not None:
                 value_alias = visitor.builder.fresh_alias(prefix="lv")
                 visitor.builder.for_inline(value_alias, _value_source(visitor, value_expr, lists))
-                visitor._record_var_expr(obj, value_alias)
+                record_var_expr(visitor, obj, value_alias)
             else:
-                visitor._record_var_expr(obj, value_expr)
+                record_var_expr(visitor, obj, value_expr)
         elif existing != value_expr:
             lists = _list_test(visitor, visitor.builder, key_alias)
             visitor.builder.filter_raw(_value_match(visitor, value_expr, existing, lists))
         return
     if isinstance(obj, (Literal, URIRef)):
-        from .visitor import _term_to_python
-
-        obj_bind = visitor.builder.bind(_term_to_python(obj), hint="obj")
+        obj_bind = visitor.builder.bind(term_to_python(obj), hint="obj")
         lists = _list_test(visitor, visitor.builder, key_alias)
         if visitor.resolver.fan_out_list_values or lists is not None:
             visitor.builder.filter_raw(_value_match(visitor, value_expr, obj_bind, lists))
@@ -349,31 +352,16 @@ def document_triple_arms(
     edge-backed object property. Also read by :mod:`.mixed_store` (#191)."""
     arm_aqls = [_build_attribute_arm(visitor, subject_alias)]
     for prop in edge_properties:
-        edge_collection = prop.edge_collection
-        if edge_collection is None:  # pragma: no cover - resolver filters these
+        if prop.edge_collection is None:  # pragma: no cover - resolver filters these
             raise AqlEmitError(f"object property {prop.iri!r} has no executable edge collection")
+        if prop.mapping_style == "GENERIC_WITH_TYPE" and not (prop.type_field and prop.type_value):
+            raise AqlEmitError(
+                f"object property {prop.iri!r} uses GENERIC_WITH_TYPE without both typeField and typeValue"
+            )
         child = visitor.builder.create_child()
-        vertex_alias = child.fresh_alias(prefix="v")
-        edge_alias = child.fresh_alias(prefix="e")
-        # ``?s ?p ?o`` over a symmetric property holds in both directions of
-        # each stored edge (#133).
-        child.for_traversal(
-            vertex_alias,
-            edge_alias,
-            subject_alias,
-            edge_collection,
-            direction="ANY" if prop.symmetric else "OUTBOUND",
-        )
-        if prop.mapping_style == "GENERIC_WITH_TYPE":
-            if not prop.type_field or prop.type_value is None:
-                raise AqlEmitError(
-                    f"object property {prop.iri!r} uses GENERIC_WITH_TYPE "
-                    "without both typeField and typeValue"
-                )
-            type_bind = child.bind(prop.type_value, hint=prop.type_field)
-            child.filter_eq(attribute_ref(edge_alias, prop.type_field), type_bind)
+        vertex_alias, _ = walk_edge(visitor, prop, subject_alias, child)
         # The far vertex is held to the tenant like any walked document (#118).
-        visitor._guard_tenants(vertex_alias, child)
+        guard_tenants(visitor, vertex_alias, child)
         predicate_bind = child.bind(prop.iri, hint="predicate")
         child.return_object(
             [
@@ -436,7 +424,7 @@ def _bind_union_term(
 ) -> None:
     existing = visitor.state.var_to_expr.get(str(variable))
     if existing is None:
-        visitor._record_var_expr(variable, expression)
+        record_var_expr(visitor, variable, expression)
     elif existing != expression:
         visitor.builder.filter_raw(f"{expression} == {existing}")
 
@@ -451,9 +439,7 @@ def _bind_union_object(
         _bind_union_term(visitor, obj, expression)
         return
     if isinstance(obj, (Literal, URIRef)):
-        from .visitor import _term_to_python
-
-        obj_bind = visitor.builder.bind(_term_to_python(obj), hint="obj")
+        obj_bind = visitor.builder.bind(term_to_python(obj), hint="obj")
         visitor.builder.filter_eq(expression, obj_bind)
         return
     raise UnsupportedSparqlError(
@@ -479,15 +465,15 @@ def _value_source(visitor: AlgebraVisitor, value_expr: str, lists: str | None) -
     """What the per-value FOR iterates: the elements of a list attribute,
     ``[value]`` for any other (a list there is one value)."""
     if lists is None:
-        return visitor._fan_out_source(value_expr)
-    return f"({lists} ? {visitor._fan_out_source(value_expr)} : [{value_expr}])"
+        return fan_out_source(visitor, value_expr)
+    return f"({lists} ? {fan_out_source(visitor, value_expr)} : [{value_expr}])"
 
 
 def _value_match(visitor: AlgebraVisitor, value_expr: str, other: str, lists: str | None) -> str:
     """*other* is a value of the attribute: one of its elements for a list
     attribute, the whole value for any other."""
     if lists is None:
-        return visitor._value_match_expr(value_expr, other, fan_out=visitor.resolver.fan_out_list_values)
-    member = visitor._value_match_expr(value_expr, other, fan_out=True)
-    whole = visitor._value_match_expr(value_expr, other, fan_out=False)
+        return value_match_expr(visitor, value_expr, other, fan_out=visitor.resolver.fan_out_list_values)
+    member = value_match_expr(visitor, value_expr, other, fan_out=True)
+    whole = value_match_expr(visitor, value_expr, other, fan_out=False)
     return f"({lists} ? {member} : {whole})"

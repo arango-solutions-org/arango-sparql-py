@@ -47,6 +47,7 @@ from rdflib import Literal, URIRef, Variable
 from ..errors import UnsupportedSparqlError
 from ..iri_shape import looks_like_iri
 from . import three_valued
+from .bind_values import term_to_python
 from .term_boxes import BOX_TAG, Comparison, TermFunction
 from .term_joins import (
     _BOOLEAN,
@@ -405,10 +406,9 @@ def _boxed_constant(visitor: AlgebraVisitor, constant: Any, box: tuple[int, str,
     """*constant* bound as the box its variable holds it in (and only so:
     ArangoDB refuses a bind parameter the query does not read)."""
     # Local import: the visitor imports this module (as subselect does).
-    from .visitor import _term_to_python
 
     _, datatype, language = box
-    return visitor.builder.bind([BOX_TAG, _term_to_python(constant), datatype, language], hint="term_box")
+    return visitor.builder.bind([BOX_TAG, term_to_python(constant), datatype, language], hint="term_box")
 
 
 def emit_term_function(visitor: AlgebraVisitor, expr: Any, fallback: Callable[[], str]) -> str:

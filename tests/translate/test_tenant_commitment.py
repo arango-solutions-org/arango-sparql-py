@@ -5,7 +5,7 @@ reached the parent, and a MINUS / EXISTS probe or a sub-select started
 without it. A join across tenant roots was refused in one pattern but
 translated when the second root sat inside MINUS, EXISTS or a sub-select,
 or in a UNION or OPTIONAL placed first. Every nested scope now shares the
-one commitment (``_BindingState.share_query_state``).
+one commitment (``BindingState.share_query_state``).
 """
 
 from __future__ import annotations

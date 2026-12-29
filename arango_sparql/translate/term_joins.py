@@ -231,7 +231,7 @@ _INTEGER_FAMILY = _NUMERIC - {_DECIMAL, _DOUBLE, str(XSD.float)}
 #: dates and times are not: AQL compares their lexical form, and one instant
 #: has several (``Z`` and ``+00:00`` join in pyoxigraph).
 _VALUE_COMPARED = frozenset({_STRING, _INTEGER, _BOOLEAN, _DECIMAL, _DOUBLE})
-#: Datatypes whose AQL value is their lexical form (``_term_to_python``).
+#: Datatypes whose AQL value is their lexical form (``term_to_python``).
 _LEXICAL = frozenset(str(XSD[name]) for name in ("date", "dateTime", "time", "gYear", "gYearMonth", "anyURI"))
 #: Constant datatypes a stored literal with no declared range is compared to
 #: faithfully: the serialiser renders a stored string, integer or boolean as

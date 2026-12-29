@@ -58,8 +58,9 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from ..errors import UnsupportedSparqlError
-from .builder import attribute_ref, indent_aql
+from .aql_text import attribute_ref, indent_aql
 from .optional_subquery import bound_variables, certain_variables
+from .subjects import subject_homes
 
 if TYPE_CHECKING:
     from .visitor import AlgebraVisitor
@@ -253,7 +254,7 @@ def _emit_apart_probe(visitor: AlgebraVisitor, pattern: Any, shared: set[str]) -
     # Matched in the scope's graph, as any probe is (§18.6, #195).
     child.state.graph_scope = list(visitor.state.graph_scope)
     # An outer-typed subject is read from its class here too, as in any probe (#90).
-    child.state.outer_subject_homes = visitor._subject_homes()
+    child.state.outer_subject_homes = subject_homes(visitor)
     child.visit(pattern)
     names = sorted(name for name in shared if name in child.state.var_to_expr)
     if not names:
@@ -411,7 +412,7 @@ def _translate_probe(
     # every store, since the table may hold the fact. Homes serve the edge
     # predicates #191 leaves to the visitor
     # (``?c a :Company FILTER EXISTS { ?c :partner ?x }``).
-    child_visitor.state.outer_subject_homes = visitor._subject_homes()
+    child_visitor.state.outer_subject_homes = subject_homes(visitor)
     if substitute:
         # EXISTS substitutes the outer row into its pattern (§18.6): those
         # variables are constants throughout it, inside an OPTIONAL body too,

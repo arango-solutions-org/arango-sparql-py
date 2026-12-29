@@ -24,11 +24,12 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from ..errors import SchemaResolutionError, UnsupportedSparqlError
-from .builder import AqlQueryBuilder, attribute_path_ref
+from .aql_text import attribute_path_ref
+from .builder import AqlQueryBuilder
 from .mapping import GeometryMapping, MappingError, property_geometry
+from .resolved import ResolvedProperty
 
 if TYPE_CHECKING:
-    from .resolver import ResolvedProperty
     from .visitor import AlgebraVisitor
 
 #: The error code of a geometry refusal (PRD §6.9.6).

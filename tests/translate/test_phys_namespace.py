@@ -14,6 +14,7 @@ from __future__ import annotations
 import pytest
 from rdflib import OWL, RDF, Graph, Literal, Namespace, URIRef
 
+from arango_sparql.translate.bundle_graph import _PHYS_NAMESPACES, _SYNTHETIC_PHYS_NS
 from arango_sparql.translate.resolver import SchemaResolver
 
 BASE = Namespace("http://example.org/schema#")
@@ -44,7 +45,6 @@ def test_collection_name_resolves_for_every_phys_spelling(phys_iri: str) -> None
 
 
 def test_analyzer_namespace_is_canonical_first_entry() -> None:
-    from arango_sparql.translate.resolver import _PHYS_NAMESPACES, _SYNTHETIC_PHYS_NS
 
     assert str(_PHYS_NAMESPACES[0]) == ANALYZER_PHYS
     # The synthesizer aligns with what analyzers emit.

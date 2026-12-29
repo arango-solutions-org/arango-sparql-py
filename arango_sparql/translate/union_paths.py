@@ -66,7 +66,8 @@ from rdflib import Variable
 from rdflib.paths import AlternativePath
 
 from ..errors import AqlEmitError
-from .builder import attribute_ref, indent_aql
+from .aql_text import attribute_ref, indent_aql
+from .subjects import subject_homes
 
 if TYPE_CHECKING:
     from .visitor import AlgebraVisitor
@@ -386,7 +387,7 @@ def _spawn_child(visitor: AlgebraVisitor) -> AlgebraVisitor:
     :mod:`minus_exists`: a UNION arm that references an
     outer-bound variable should turn it into an equality FILTER
     against the outer's expression, not anchor a new FOR. The
-    BGP emitter's ``_bind_subject`` does the right thing as long
+    BGP emitter's ``bind_subject`` does the right thing as long
     as ``var_to_expr`` has the outer's binding when the inner
     triple is visited.
 
@@ -397,8 +398,8 @@ def _spawn_child(visitor: AlgebraVisitor) -> AlgebraVisitor:
     * ``graph_scope`` — the active SPARQL named-graph stack. When
       a ``GRAPH ?g { … }`` wrapper opens a UNION (e.g. the path
       pattern in W3C ``property-path/pp35``), each child arm's
-      ``_open_collection`` calls must see the ``?g`` term on the
-      stack so ``_apply_graph_scope`` can both attach the
+      ``open_collection`` calls must see the ``?g`` term on the
+      stack so ``apply_graph_scope`` can both attach the
       ``alias.<graph_field>`` filter AND bind the graph variable
       into the child's ``var_to_expr``. The standard UNION-emitter
       re-projection then promotes that binding to the outer's
@@ -450,9 +451,9 @@ def _spawn_child(visitor: AlgebraVisitor) -> AlgebraVisitor:
     cv.state.date_shift_vars = visitor.state.date_shift_vars & (
         set(cv.state.var_to_expr) | set(cv.state.hidden_outer)
     )
-    cv.state.outer_subject_homes = visitor._subject_homes()
+    cv.state.outer_subject_homes = subject_homes(visitor)
     # Where the outer documents are, so a GRAPH inside the child can re-read
-    # one there (``AlgebraVisitor._reopen_at_home``).
+    # one there (``subjects._reopen_at_home``).
     cv.state.doc_to_class = dict(visitor.state.doc_to_class)
     cv.state.var_to_rpt_class = dict(visitor.state.var_to_rpt_class)
     # An outer PG/LPG document stays a document in the arm: AQL subqueries

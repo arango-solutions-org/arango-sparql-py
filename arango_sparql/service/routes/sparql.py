@@ -15,7 +15,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, Request
 
 from ...api import translate as _translate
 from ...errors import SparqlError
@@ -25,7 +25,7 @@ from .. import metrics
 from ..analysed_tenants import rests_on_analysis
 from ..app import app
 from ..execution import TRUNCATED_WARNING, execute_capped, materialise
-from ..mapping import _resolver_from_request, with_inferred_tenants
+from ..mapping import _resolver_or_422
 from ..models import (
     _MAX_RESULT_DOCS,
     GraphShape,
@@ -85,32 +85,6 @@ def _translation_refusals(endpoint: str, label: str, t0: float, sparql: str | No
             sparql_len=len(sparql or ""),
         )
         raise _typed_422(exc) from exc
-
-
-def _resolver_or_422(req: Any, *, analyzer_bundle: Any | None = None, tenant_id: str | None = None) -> Any:
-    """Build a resolver from ``req``; map malformed-Turtle errors to 422.
-
-    Centralised so every route that accepts an inline ontology renders
-    the same 422 ``{error, code}`` shape on a parse failure rather than
-    bubbling the raw rdflib exception through ``_translate_errors``
-    (which would surface as a 500).
-
-    When *analyzer_bundle* is supplied, the discovered physical mapping is
-    merged into the inline ontology (see :func:`_resolver_from_request`).
-    """
-    try:
-        resolver = _resolver_from_request(req, analyzer_bundle=analyzer_bundle)
-        return with_inferred_tenants(resolver, analyzer_bundle, tenant_id)
-    except HTTPException:
-        raise  # a refusal with its own status and code, not a parse failure
-    except Exception as exc:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "error": _sanitize_error(f"ontology_ttl parse failed: {exc}"),
-                "code": "E_SCHEMA_RESOLVE",
-            },
-        ) from exc
 
 
 def _analyzer_bundle_for_session(session: _Session | None) -> Any | None:

@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Any
 
 from rdflib import Literal, URIRef, Variable
 
-from .builder import attribute_ref, indent_aql
+from .aql_text import attribute_ref, indent_aql
 from .mixed_store import route_subject
 from .union_paths import _spawn_child
 

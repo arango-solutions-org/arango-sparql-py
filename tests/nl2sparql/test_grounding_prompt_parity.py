@@ -1,15 +1,12 @@
 """WR-02: parity gate -- the two adapters' `grounding_prompt_section` must
 stay byte-identical forever.
 
-`SparqlLanguageAdapter.grounding_prompt_section` (adapter.py) and
-`SparqlAdapter.grounding_prompt_section` (engine_adapter.py) are verbatim-
-duplicated implementations; both docstrings explicitly warn "do NOT
-paraphrase; rephrasing invalidates the measured lift" (the empirically
-measured CK25 +12.2pt lift). Nothing else in the test suite exercises both
-adapters side by side (`test_adapter.py` only builds `SparqlLanguageAdapter`,
-`test_grounding_engine_prompt.py` only builds `SparqlAdapter`), so a future
-edit applied to one file could silently diverge from the other without any
-test failing. This test constructs both adapters against the same
+`SparqlLanguageAdapter` (adapter.py) inherits the renderers of
+`SparqlAdapter` (engine_adapter.py), whose wording must not be paraphrased:
+"rephrasing invalidates the measured lift" (the empirically measured CK25
++12.2pt lift). They were two verbatim copies once, and nothing but this test
+exercises both adapters side by side, so an override that reworded one would
+go unnoticed. This test constructs both adapters against the same
 `LabelIndex`/question fixture and asserts their rendered
 `grounding_prompt_section` outputs are equal.
 """
@@ -132,8 +129,8 @@ def test_path_prompt_section_byte_identical_across_adapters() -> None:
     language_adapter = SparqlLanguageAdapter(
         resolver=resolver,
         ontology_ttl=ONTOLOGY_TTL,
-        _grounding_index=grounding,
-        _predicate_index=predicates,
+        grounding_index=grounding,
+        predicate_index=predicates,
     )
     engine_adapter = SparqlAdapter(
         resolver=resolver,

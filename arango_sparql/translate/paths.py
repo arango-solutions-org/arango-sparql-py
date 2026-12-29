@@ -70,9 +70,15 @@ from rdflib.paths import (
 )
 
 from ..errors import PATH_DEPTH_EXCEEDED_CODE, UnsupportedSparqlError
-from .builder import indent_aql, subject_ref
+from .aql_text import indent_aql, subject_ref
+from .bind_values import term_to_python
+from .class_ranges import usable_range
+from .edges import bind_vertex_object
 from .graph_nodes import WHAT, emit_graph_nodes, graph_var_in_scope, node_list
 from .stored_geometry import scanned_value
+from .subjects import ensure_subject_alias, record_vertex_home
+from .tenant_scope import tenant_test
+from .unbound_join import record_var_expr
 
 if TYPE_CHECKING:
     from .visitor import AlgebraVisitor
@@ -199,7 +205,7 @@ def _emit_sequence_path(
     RPT subjects are rejected with a typed error: an RPT-mapped
     subject's intermediate variables need to *also* be RPT-bound
     so each step reads from the triples table, which requires
-    propagating :class:`~arango_sparql.translate.resolver.ResolvedClass`
+    propagating :class:`.resolved.ResolvedClass`
     through ``state.var_to_rpt_class``. The plumbing is straight-
     forward but adds enough surface area to deserve its own slice;
     until then, RPT + property-paths surfaces a clean
@@ -534,7 +540,7 @@ def _walked_back_from_document(visitor: AlgebraVisitor, start: Any, end: Any) ->
 
     With the start a variable nothing has bound, the edge triple walks back
     from its object when that is a document
-    (:meth:`AlgebraVisitor._reverse_traversal_source`). An end bound to a
+    (:func:`.edges._reverse_traversal_source`). An end bound to a
     document (or a constant read as one) can be one row per copy of its IRI
     (an entity of two classes, ``copies.copies_interchangeable``), and the
     walk back from each row's own document is what keeps one answer per
@@ -570,18 +576,18 @@ def _emit_edge_closure_arm(visitor: AlgebraVisitor, start: Any, prop: Any, end: 
     start. What each hop enforces is kept:
 
     * The start is read as the first hop's subject is
-      (:meth:`AlgebraVisitor._ensure_subject_alias` with the property):
+      (:func:`.subjects.ensure_subject_alias` with the property):
       its domain collection and class, its tenant filter, the named-graph
       scope, a constant IRI or a value bound earlier. Later hops start from
       a reached vertex, which the arms do not re-read, so neither does this.
     * Every vertex a hop reaches is held to the tenant
-      (:meth:`AlgebraVisitor._tenant_test`), as the arms' ``FILTER`` holds
+      (:func:`.tenant_scope.tenant_test`), as the arms' ``FILTER`` holds
       each hop's vertex: a vertex that fails is not an answer
       (``FILTER``), and nothing is reached through it (``PRUNE``; ``e !=
       null`` spares the start, which ArangoDB's ``PRUNE`` also sees at
       depth 0 and which the arms never test this way).
     * The end is bound as the last hop's object is
-      (:meth:`AlgebraVisitor._bind_vertex_object`): a fresh variable takes
+      (:func:`.edges.bind_vertex_object`): a fresh variable takes
       the vertex, a constant or a bound variable is compared by IRI.
 
     ``uniqueVertices: "global"`` reaches each vertex once, breadth first,
@@ -611,13 +617,13 @@ def _emit_edge_closure_arm(visitor: AlgebraVisitor, start: Any, prop: Any, end: 
     depth = builder.bind(EDGE_CLOSURE_MAX_DEPTH, hint="depth")
     refusal = builder.bind(_edge_count_message(path, prop.edge_collection), hint="path_depth")
     builder.filter_raw(f"LENGTH({edges}) <= {depth} || FAIL({refusal})")
-    source = visitor._ensure_subject_alias(start, prop)
+    source = ensure_subject_alias(visitor, start, prop)
     direction = "ANY" if prop.symmetric else "OUTBOUND"
 
     # Every vertex reachable in one or more steps, except (see ``back``) the
     # start itself.
     walked, walked_edge = builder.fresh_alias(prefix="v"), builder.fresh_alias(prefix="e")
-    test = visitor._tenant_test(walked)
+    test = tenant_test(visitor, walked)
     order = builder.bind("bfs", hint="order")
     unique = builder.bind("global", hint="unique")
     walk = builder.create_child()
@@ -643,7 +649,7 @@ def _emit_edge_closure_arm(visitor: AlgebraVisitor, start: Any, prop: Any, end: 
     # to it: found one step backwards from the start (its in-edges, usually
     # few), not one step forwards from every reached vertex, which cost a
     # 1,000-hop chain three times the walk itself.
-    back_test = visitor._tenant_test(source)
+    back_test = tenant_test(visitor, source)
     hop_from, hop_edge = builder.fresh_alias(prefix="v"), builder.fresh_alias(prefix="e")
     probe = builder.create_child()
     if back_test is not None:
@@ -660,8 +666,8 @@ def _emit_edge_closure_arm(visitor: AlgebraVisitor, start: Any, prop: Any, end: 
     reached = builder.fresh_alias(prefix="v")
     builder.for_inline(reached, f"APPEND({reach}, {back})")
     visitor.state.doc_to_collection[reached] = prop.edge_collection
-    visitor._record_vertex_home(reached, visitor._usable_range(prop))
-    visitor._bind_vertex_object(end, reached, prop)
+    record_vertex_home(visitor, reached, usable_range(visitor, prop))
+    bind_vertex_object(visitor, end, reached, prop)
 
 
 def _edge_count_message(path: str, edge_collection: str) -> str:
@@ -792,7 +798,7 @@ def _emit_negated_path(
     # adds the ``alias._uri == @uri`` FILTER. For Variable it
     # opens a default-collection FOR if no prior binding exists,
     # or reuses the existing alias.
-    subject_alias = visitor._ensure_subject_alias(subject)
+    subject_alias = ensure_subject_alias(visitor, subject)
 
     # ---- ATTRIBUTES fan-out + NOT IN guard -------------------------
     # Same skip-list construction as the variable-predicates
@@ -825,16 +831,15 @@ def _emit_negated_path(
         o_name = str(obj)
         existing = visitor.state.var_to_expr.get(o_name)
         if existing is None:
-            visitor._record_var_expr(obj, value_expr)
+            record_var_expr(visitor, obj, value_expr)
         elif existing != value_expr:
             visitor.builder.filter_raw(f"{value_expr} == {existing}")
         return
     if isinstance(obj, (Literal, URIRef)):
         # Local import to avoid circular dependency at module
         # import time — :mod:`visitor` already imports this module.
-        from .visitor import _term_to_python
 
-        obj_bind = visitor.builder.bind(_term_to_python(obj), hint="obj")
+        obj_bind = visitor.builder.bind(term_to_python(obj), hint="obj")
         visitor.builder.filter_eq(value_expr, obj_bind)
         return
     raise UnsupportedSparqlError(
@@ -885,7 +890,7 @@ def _emit_zero_hop_path(
         and not resolver.strict_subject_resolution
         and resolver.triple_store_class() is None
     ):
-        uri_expr = subject_ref(visitor._ensure_subject_alias(subject))
+        uri_expr = subject_ref(ensure_subject_alias(visitor, subject))
         _bind_zero_hop_end(visitor, obj, uri_expr)
         return
     ends = [(term, _zero_hop_value(visitor, term)) for term in (subject, obj)]
@@ -937,9 +942,8 @@ def _zero_hop_value(visitor: AlgebraVisitor, term: Any) -> str | None:
         return visitor.builder.bind(str(term), hint="uri")
     if isinstance(term, Literal):
         # Local import: :mod:`visitor` imports this module.
-        from .visitor import _term_to_python
 
-        return visitor.builder.bind(_term_to_python(term), hint="term")
+        return visitor.builder.bind(term_to_python(term), hint="term")
     if isinstance(term, Variable):
         name = str(term)
         alias = visitor.state.var_to_doc_alias.get(name)

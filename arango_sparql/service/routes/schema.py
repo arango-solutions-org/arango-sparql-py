@@ -336,19 +336,6 @@ def _strategy_or_422(value: str) -> Strategy:
     return value  # type: ignore[return-value]
 
 
-def _scoped_cache_key(db_name: str, graph_name: str | None) -> str:
-    """Cache key for *db_name* under an optional named-graph scope.
-
-    Unscoped (``graph_name is None``) keeps the bare ``db_name`` so the
-    full-DB bundle stays addressable by every existing caller. A scoped
-    view gets a distinct ``"<db>::graph::<name>"`` slot so binding /
-    unbinding a graph never serves the wrong bundle from L1.
-    """
-    if not graph_name:
-        return db_name
-    return f"{db_name}::graph::{graph_name}"
-
-
 def _build_and_cache_full_bundle(
     db: Any,
     *,

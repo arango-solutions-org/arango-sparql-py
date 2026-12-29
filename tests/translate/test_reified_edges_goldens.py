@@ -14,8 +14,8 @@ from rdflib import URIRef, Variable
 
 from arango_sparql.api import translate
 from arango_sparql.errors import SchemaResolutionError
+from arango_sparql.translate.bgp_order import order_bgp
 from arango_sparql.translate.resolver import SchemaResolver
-from arango_sparql.translate.visitor import _order_bgp
 from tests.cross.test_reified_edges_cross import PG_ONTOLOGY
 
 EX = "http://ex.org/"
@@ -58,7 +58,7 @@ def test_relationship_node_triples_wait_for_their_entry() -> None:
     exit_ = (k, URIRef(EX + "hasPerson"), f)
     attr = (k, URIRef(EX + "creationDate"), d)
     entry = (p, URIRef(EX + "knows"), k)
-    assert _order_bgp([exit_, attr, entry], set(), {"k"}) == [entry, exit_, attr]
+    assert order_bgp([exit_, attr, entry], set(), {"k"}) == [entry, exit_, attr]
 
 
 def test_the_vocabulary_resolves() -> None:

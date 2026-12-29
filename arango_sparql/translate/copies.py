@@ -28,7 +28,7 @@ filtered the rows (:func:`drop_repeated_copies`). Its attribute reads
   read ``content`` from their own document.
 
 An edge walked back into such a row starts from every copy in the range and
-the members (``AlgebraVisitor._every_copy``); with no range, the members. So
+the members (``edges._every_copy``); with no range, the members. So
 does a property path into it (:func:`path_into_subject`, #242), whose other
 arms meet it forwards by IRI.
 
@@ -59,15 +59,17 @@ from rdflib import RDF, Literal, URIRef, Variable
 from rdflib.paths import AlternativePath, InvPath, MulPath, Path, SequencePath
 
 from ..errors import UnsupportedSparqlError
+from .aql_text import attribute_ref, indent_aql, is_aql_identifier
+from .bind_values import term_to_python
 from .builder import (
     AqlQueryBuilder,
-    attribute_ref,
-    indent_aql,
-    is_aql_identifier,
 )
-from .resolver import ResolvedClass, ResolvedProperty
+from .class_ranges import class_tests, range_classes, usable_range
+from .resolved import ResolvedClass, ResolvedProperty
+from .scan_scope import graph_scope_test
 from .stored_geometry import stored_exists, stored_value
 from .tenant_scope import enforce_classes_tenant_scope
+from .unbound_join import join_maybe_unbound, record_var_expr
 
 if TYPE_CHECKING:
     from .visitor import AlgebraVisitor
@@ -96,7 +98,7 @@ def copies_interchangeable(visitor: AlgebraVisitor, subject: Any) -> bool:
     pattern, an attribute read (compared, or read from every copy), an edge
     into it whose property declares its range, or a property path into it
     (:func:`path_into_subject`): the walk back starts from every copy in the
-    range and the members (``AlgebraVisitor._every_copy``), and a walk
+    range and the members (``edges._every_copy``), and a walk
     forward joins on the IRI. A walk out of the subject, a path out of it, a
     variable predicate, an edge into it with no usable range, a symmetric
     edge (walked out of it too), a DESCRIBE of it, or an unbound
@@ -145,7 +147,7 @@ def copies_interchangeable(visitor: AlgebraVisitor, subject: Any) -> bool:
         prop = visitor.resolver.resolve_property(p)
         if prop.edge_target_of or prop.symmetric:
             return False
-        if prop.is_object_property and not visitor._usable_range(prop):
+        if prop.is_object_property and not usable_range(visitor, prop):
             return False
     return True
 
@@ -157,7 +159,7 @@ def path_into_subject(visitor: AlgebraVisitor, path: Path, *, at_object: bool) -
 
     The step next to that end decides. An edge into the subject (``:p`` at
     the object end, ``^:p`` at the subject end) is walked back from every
-    copy of a union row (``AlgebraVisitor._every_copy``: the members, and
+    copy of a union row (``edges._every_copy``: the members, and
     the range when one is declared) or walked forward to a vertex compared
     by IRI; the steps further away never touch the subject's document, and a
     zero-length arm (``:p*``) binds its IRI. An edge out of it (walked from
@@ -235,7 +237,7 @@ def read_from_own_copy(
     own, read from its own document: comparing them keeps each value
     (review of #171: a domain collection outside the members, ``Employee``,
     held a value no row read)."""
-    domain = visitor._range_classes(visitor.resolver.domain_classes(prop.iri))
+    domain = range_classes(visitor, visitor.resolver.domain_classes(prop.iri))
     return not domain or set(domain) <= set(members)
 
 
@@ -284,9 +286,9 @@ def drop_repeated_copies(visitor: AlgebraVisitor) -> None:
             probe.filter_raw(f"{other}._uri == {alias}._uri")
             graph = visitor.resolver.graph_field
             probe.filter_raw(f"{attribute_ref(other, graph)} == {attribute_ref(alias, graph)}")
-            for test in visitor._class_tests(probe, other, by_collection[earlier], what):
+            for test in class_tests(visitor, probe, other, by_collection[earlier], what):
                 probe.filter_raw(test)
-            scope = visitor._graph_scope_test(other)
+            scope = graph_scope_test(visitor, other)
             if scope is not None:
                 probe.filter_raw(scope)
             # Class-tested just above: an unlisted class cannot reach the probe.
@@ -357,7 +359,7 @@ def emit_attribute_across_copies(
             return False
     builder = visitor.builder
     sources: dict[str, list[ResolvedClass]] = {c: list(cs) for c, cs in members.items()}
-    for collection, classes in visitor._range_classes(visitor.resolver.domain_classes(prop.iri)).items():
+    for collection, classes in range_classes(visitor, visitor.resolver.domain_classes(prop.iri)).items():
         sources.setdefault(collection, classes)
     sub = builder.create_child()
 
@@ -371,7 +373,7 @@ def emit_attribute_across_copies(
         into.filter_raw(f"{inner}._uri == {alias}._uri")
         graph = visitor.resolver.graph_field
         into.filter_raw(f"{attribute_ref(inner, graph)} == {attribute_ref(alias, graph)}")
-        scope = visitor._graph_scope_test(inner)
+        scope = graph_scope_test(visitor, inner)
         if scope is not None:
             into.filter_raw(scope)
         enforce_classes_tenant_scope(visitor, inner, sources[collection], builder=into, class_tested=False)
@@ -405,7 +407,7 @@ def emit_attribute_across_copies(
         if existing is None:
             value = builder.fresh_alias(prefix="lv")
             builder.for_inline(value, elements)
-            visitor._record_var_expr(obj, value)
+            record_var_expr(visitor, obj, value)
         elif str(obj) in visitor.state.maybe_unbound:
             # An earlier OPTIONAL can leave it unbound (SPARQL 1.1 §18.3):
             # each distinct value joins where it is null, the equal one where
@@ -413,15 +415,13 @@ def emit_attribute_across_copies(
             # never bound it (review of #196).
             value = builder.fresh_alias(prefix="lv")
             builder.for_inline(value, elements)
-            visitor._join_maybe_unbound(str(obj), existing, value, f"{value} == {existing}")
+            join_maybe_unbound(visitor, str(obj), existing, value, f"{value} == {existing}")
         else:
             builder.filter_raw(f"{existing} IN {elements}")
         return True
     if isinstance(obj, (Literal, URIRef)):
-        from .visitor import _term_to_python
-
         bind = builder.bind(
-            _term_to_python(obj),
+            term_to_python(obj),
             hint=prop.field_name if is_aql_identifier(prop.field_name) else None,
         )
         builder.filter_raw(f"{bind} IN {elements}")

@@ -44,6 +44,7 @@ import pytest
 
 from arango_sparql.api import translate
 from arango_sparql.errors import SchemaResolutionError, UnsupportedSparqlError
+from arango_sparql.translate.bundle_graph import _SYNTHETIC_PHYS_NS
 from arango_sparql.translate.mapping import (
     MappingBundle,
     mapping_from_wire_dict,
@@ -90,7 +91,7 @@ def _load_fixture(name: str) -> dict[str, object]:
 
 
 def _synthetic_iri(label: str) -> str:
-    """Return the URI that :func:`_synthesize_graph_from_bundle`
+    """Return the URI that :func:`~arango_sparql.translate.bundle_graph.synthesize_graph_from_bundle`
     assigns to *label* (must stay in sync with the resolver)."""
 
     return f"urn:arango-sparql:concept#{quote(label, safe='')}"
@@ -237,7 +238,7 @@ def test_fixture_builds_resolver(name: str) -> None:
 @pytest.mark.parametrize("name", FIXTURE_NAMES)
 def test_fixture_resolves_every_conceptual_entity(name: str) -> None:
     """For every entity name in the conceptual half of the fixture,
-    the resolver must return a :class:`ResolvedClass` without raising
+    the resolver must return a :class:`~arango_sparql.translate.resolved.ResolvedClass` without raising
     ``SchemaResolutionError``.
 
     This is the §13.3 contract #2: "no MAPPING_NOT_FOUND for any
@@ -277,7 +278,7 @@ def test_fixture_resolves_every_conceptual_entity(name: str) -> None:
 @pytest.mark.parametrize("name", FIXTURE_NAMES)
 def test_fixture_resolves_every_conceptual_relationship(name: str) -> None:
     """For every relationship type the conceptual half declares, the
-    resolver must return a :class:`ResolvedProperty` flagged
+    resolver must return a :class:`~arango_sparql.translate.resolved.ResolvedProperty` flagged
     ``is_object_property=True`` without raising.
     """
 
@@ -436,8 +437,6 @@ def test_multitenant_fixture_resolver_carries_tenant_annotations() -> None:
     """
 
     from rdflib import Literal, URIRef
-
-    from arango_sparql.translate.resolver import _SYNTHETIC_PHYS_NS
 
     bundle = mapping_from_wire_dict(_load_fixture("multitenant"))
     resolver = SchemaResolver.from_mapping_bundle(bundle)

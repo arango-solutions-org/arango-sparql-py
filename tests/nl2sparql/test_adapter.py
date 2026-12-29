@@ -160,3 +160,13 @@ def test_nl_to_sparql_failure_reports_last_error() -> None:
     assert result.method == "llm_failed"
     assert result.sparql == "" and result.retries == 2
     assert "E_SPARQL_PARSE" in result.explanation
+
+
+def test_nl_to_sparql_refuses_a_prefixed_name_pasted_after_a_prefix() -> None:
+    """The pipeline's ``E_NL_MISPREFIXED_TERM`` rule holds here too: such a query
+    translates (to an attribute no document has), so only this check stops it."""
+    bad = "PREFIX : <http://example.org/> SELECT ?t WHERE { ?p a :Person ; :phys:typeValue ?t }"
+    provider = ScriptedProvider([bad, GOOD_SPARQL])
+    result = nl_to_sparql("types of people", ontology_ttl=ONTOLOGY_TTL, provider=provider)
+    assert result.sparql == GOOD_SPARQL and result.retries == 1
+    assert "[E_NL_MISPREFIXED_TERM]" in provider.calls[1][1]

@@ -18,8 +18,9 @@ from typing import Any
 from rdflib import Literal, URIRef
 from rdflib.namespace import OWL, RDF
 
+from .bundle_graph import _PHYS_NAMESPACES, _SYNTHETIC_PHYS_NS
 from .mapping import MappingBundle, property_field_path
-from .resolver import _PHYS_NAMESPACES, _SYNTHETIC_PHYS_NS, SchemaResolver, local_name
+from .resolver import SchemaResolver, local_name
 
 NOT_FILTERED = "W_SCHEMA_TENANT_NOT_FILTERED"
 
