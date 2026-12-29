@@ -17,10 +17,37 @@ export interface EditorClass {
   kind: string;
 }
 
-/** Editor vocabulary v1 (`arango_sparql.editor.EditorVocabV1`). */
+/** One argument of an extension (`arango_sparql.editor.EditorArgumentV2`). */
+export interface EditorArgument {
+  name: string;
+  optional: boolean;
+  values: string[];
+}
+
+/** A search predicate or GeoSPARQL function (`EditorExtensionV2`). */
+export interface EditorExtension {
+  name: string;
+  prefix: string;
+  namespace: string;
+  kind: "predicate" | "function";
+  properties: string[];
+  arguments: EditorArgument[];
+  signature: string;
+  template: string;
+  doc: string;
+}
+
+/** Editor vocabulary v2 (`arango_sparql.editor.EditorVocabV2`); without
+ * `extensions` it is version 1, which an older service sends. */
 export interface EditorVocab {
   base: string;
   classes: Record<string, EditorClass>;
+  extensions?: EditorExtension[];
+}
+
+export interface PrefixDeclaration {
+  prefix: string;
+  iri: string;
 }
 
 export type SuggestionType =
@@ -38,6 +65,19 @@ export interface Suggestion {
   /** Owning source kind for concepts, else "kw" / "var". */
   tag: string;
   type: SuggestionType;
+  /** Search extensions only: where the caret goes inside `insert`, the
+   * declarations the query lacks, and a sentence for a side panel. */
+  caret?: number;
+  prefixes?: PrefixDeclaration[];
+  info?: string;
+}
+
+/** A mistake in the use of a search extension, at doc[from, to). */
+export interface Mistake {
+  from: number;
+  to: number;
+  severity: "error" | "warning";
+  message: string;
 }
 
 /** `insert` replaces doc[from, to). Items are filtered and ordered already. */
@@ -83,10 +123,14 @@ export interface HoverInfo {
   iri: string;
   from: number;
   to: number;
+  /** Search extensions only. */
+  signature?: string;
+  doc?: string;
 }
 
 export interface SparqlEditorCoreApi {
   VOCAB_CONTRACT: string;
+  VOCAB_CONTRACTS: readonly string[];
   SPARQL_KEYWORDS: readonly string[];
   SPARQL_FUNCTIONS: readonly string[];
   WELL_KNOWN_PREFIXES: Readonly<Record<string, string>>;
@@ -94,13 +138,13 @@ export interface SparqlEditorCoreApi {
   usedPrefixes(doc: string): string[];
   missingPrefixes(doc: string): string[];
   prefixLine(prefix: string, iri: string): string;
-  resolvableMissingDeclarations(doc: string): {
-    resolvable: Array<{ prefix: string; iri: string }>;
+  resolvableMissingDeclarations(doc: string, vocab?: EditorVocab | null): {
+    resolvable: PrefixDeclaration[];
     unknown: string[];
   };
   expandCurie(curie: string, prefixes: Record<string, string>): string | null;
   extractVars(doc: string): string[];
-  hoverInfo(doc: string, pos: number): HoverInfo | null;
+  hoverInfo(doc: string, pos: number, vocab?: EditorVocab | null): HoverInfo | null;
   conceptPrefixes(doc: string, vocab: EditorVocab | null, defaults?: string[]): string[];
   classifyConcept(name: string, vocab: EditorVocab | null): ConceptClass;
   tokenize(doc: string, vocab: EditorVocab | null, options?: CoreOptions): Token[];
@@ -110,12 +154,14 @@ export interface SparqlEditorCoreApi {
     vocab: EditorVocab | null,
     options?: CoreOptions,
   ): SuggestResult | null;
+  diagnose(doc: string, vocab: EditorVocab | null, options?: CoreOptions): Mistake[];
   formatSparql(src: string): string;
 }
 
 /** Every key of the core's API; the compiler rejects a missing or extra one. */
 export const CORE_API_SHAPE: Record<keyof SparqlEditorCoreApi, true> = {
   VOCAB_CONTRACT: true,
+  VOCAB_CONTRACTS: true,
   SPARQL_KEYWORDS: true,
   SPARQL_FUNCTIONS: true,
   WELL_KNOWN_PREFIXES: true,
@@ -131,6 +177,7 @@ export const CORE_API_SHAPE: Record<keyof SparqlEditorCoreApi, true> = {
   classifyConcept: true,
   tokenize: true,
   suggest: true,
+  diagnose: true,
   formatSparql: true,
 };
 

@@ -167,7 +167,7 @@ Each row is one small pull request that ships with its spec text and tests.
 
 ### Phase 3 — Editor (§6)
 
-WP-EXT-ED-VOCAB, WP-EXT-ED-CORE, WP-EXT-ED-UI.
+WP-EXT-ED-VOCAB ✅, WP-EXT-ED-CORE ✅, WP-EXT-ED-UI ✅.
 
 ### Phase 4 — Vector
 
@@ -215,7 +215,7 @@ describe what exists, so each changes in the pull request that ships the feature
 | §6.2, §6.7 | `phys:` annotations and CSI keys for geometry and embeddings; the missing-index advisory | WP-EXT-GEO-MAP, WP-EXT-GEO-FN, WP-EXT-VEC |
 | §7.2, §7.4 | NL prompt section and search corpus | WP-EXT-NL-* |
 | §8.6 | Threat model rows: embedding provider; a search match discloses data | WP-EXT-PRIVACY ✅ |
-| §10.2, §10.2.1 | Editor vocabulary v2 and completion rules | WP-EXT-ED-* |
+| §10.2, §10.2.1 | Editor vocabulary v2 and completion rules | WP-EXT-ED-* ✅ |
 | App. A | New settings | the work package that reads each one |
 
 As features ship, also update `docs/SPARQL_SUPPORT_SCORECARD.md`, the page on creating the indexes
@@ -225,8 +225,8 @@ As features ship, also update `docs/SPARQL_SUPPORT_SCORECARD.md`, the page on cr
 
 ## 6. Syntax-directed editor
 
-**Today:** nothing completes after `fn:` or `geof:`. Inside `(:` the editor offers
-every property and class. The formatter already handles both new forms.
+**Status:** ✅ built. The contract and the rules as built are in PRD §10.2.1; this
+section is the plan they came from.
 
 The rules live in the shared core (`arango_sparql/editor/sparql_editor_core.js`), which
 CDF's editor also runs.
@@ -238,11 +238,12 @@ CDF's editor also runs.
 
 ```json
 "extensions": [{
-  "name": "matchesText", "prefix": "fn", "iri": "urn:arango-sparql:fn#",
-  "kind": "predicate", "appliesTo": ["Ticket.body"],
-  "signature": "(?entity ?score) fn:matchesText (:property \"words\" limit?)",
-  "insert": "fn:matchesText (:body \"\")", "caret": 23,
-  "doc": "Every word must occur. A limit keeps the best matches."
+  "name": "matchesText", "prefix": "fn", "namespace": "urn:arango-sparql:fn#",
+  "kind": "predicate", "properties": ["Ticket.body"],
+  "arguments": [{"name": "property"}, {"name": "words"}, {"name": "limit", "optional": true}],
+  "signature": "(?entity ?score) fn:matchesText (:property \"words\" limit)",
+  "template": "<urn:arango-sparql:fn#matchesText> ({property} \"{caret}\")",
+  "doc": "Finds the entities whose text has every one of the words. …"
 }]
 ```
 

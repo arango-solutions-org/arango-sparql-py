@@ -25,13 +25,13 @@ import logging as _log
 import os
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import Any, TypedDict
 
 from fastapi import Depends, HTTPException
 
 from ..._env import read_flag
 from ..._privacy import tenant_name
-from ...editor import ARANGODB_KIND, EditorVocabV1, editor_vocab
+from ...editor import ARANGODB_KIND, EditorVocabV1, EditorVocabV2, editor_vocab, editor_vocab_v2
 from ...schema.acquire import (
     ANALYZER_INSTALL_HINT,
     W_SCHEMA_HEURISTIC_FALLBACK,
@@ -75,6 +75,7 @@ from ..models import (
     SchemaSummaryResponse,
 )
 from ..observability import log_endpoint_timing
+from ..search import searchable_properties
 from ..security import (
     _check_compute_rate_limit,
     _get_session,
@@ -794,16 +795,21 @@ def schema_introspect(
         elapsed_ms=elapsed_ms,
         status="ready",
         warming=warming,
-        editor_vocab=_editor_vocab_for(bundle, db_name=getattr(session.db, "name", "") or ""),
+        **_editor_vocabs(bundle, db_name=getattr(session.db, "name", "") or ""),
     )
 
 
-def _editor_vocab_for(bundle: MappingBundle, *, db_name: str) -> EditorVocabV1 | None:
-    """The workbench editor's vocabulary for *bundle* (issue #68).
+class _EditorVocabs(TypedDict, total=False):
+    editor_vocab: EditorVocabV1
+    editor_vocab_v2: EditorVocabV2
+
+
+def _editor_vocabs(bundle: MappingBundle, *, db_name: str) -> _EditorVocabs:
+    """The workbench editor's vocabulary for *bundle*, in both versions (issue #68).
 
     Its base is the bundle's own default (``:``) namespace; the workbench
     rebases it onto the ontology it sends with NL requests, which the NL
-    route reads first (``routes/nl.py``). ``None`` when the bundle's ontology
+    route reads first (``routes/nl.py``). Empty when the bundle's ontology
     names no default namespace (a heuristic bundle, which carries no OWL):
     the editor then completes keywords, variables and prefixes only. An
     enrichment, like the NL schema summary: a failure is logged and the
@@ -811,12 +817,18 @@ def _editor_vocab_for(bundle: MappingBundle, *, db_name: str) -> EditorVocabV1 |
     """
     namespace = default_namespace(bundle.owl_turtle)
     if not namespace:
-        return None
+        return {}
+    source = f"{ARANGODB_KIND}:{db_name}"
     try:
-        return editor_vocab(bundle, namespace=namespace, source=f"{ARANGODB_KIND}:{db_name}")
+        return {
+            "editor_vocab": editor_vocab(bundle, namespace=namespace, source=source),
+            "editor_vocab_v2": editor_vocab_v2(
+                bundle, namespace=namespace, source=source, searchable=searchable_properties(bundle)
+            ),
+        }
     except Exception as exc:  # noqa: BLE001 — enrichment only; the schema still serves
         logger.warning("editor vocabulary skipped for database %r: %s", tenant_name(db_name), exc)
-        return None
+        return {}
 
 
 # ---------------------------------------------------------------------------

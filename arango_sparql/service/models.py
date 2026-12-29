@@ -17,7 +17,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from ..editor import EditorVocabV1
+from ..editor import EditorVocabV1, EditorVocabV2
 from .execution import result_row_cap
 
 # Stricter-than-type field bounds for the user-controlled string fields on
@@ -476,6 +476,10 @@ class SchemaIntrospectResponse(BaseModel):
     #: while pending, or when the bundle's ontology names no default (``:``)
     #: namespace.
     editor_vocab: EditorVocabV1 | None = None
+    #: Version 2: the same, with the search extensions this database can answer
+    #: (PRD §10.2.1). A field of its own, so that a client that knows only
+    #: version 1 keeps working.
+    editor_vocab_v2: EditorVocabV2 | None = None
 
 
 class SchemaPropertiesResponse(BaseModel):

@@ -77,17 +77,21 @@ def _answerable(catalog: SearchCatalog, provider: EmbeddingProvider) -> list[str
     return [p.name for p in catalog.of("vector") if (p.collection, p.text_field) in fields]
 
 
+def searchable_properties(bundle: MappingBundle | None) -> dict[str, tuple[str, ...]]:
+    """Each search predicate of :func:`search_predicates`, with the
+    ``Class.property`` names it can answer on *bundle*, perhaps none."""
+    catalog = search_catalog(bundle)
+    try:
+        near = _answerable(catalog, embedding_provider())
+    except EmbeddingUnavailableError:
+        near = []  # nothing can be asked of it here
+    return {MATCHES_TEXT: catalog.names("text"), NEAR_TEXT: tuple(dict.fromkeys(near))}
+
+
 def property_features(bundle: MappingBundle | None) -> tuple[str, ...]:
     """The search predicates that can answer something on *bundle*, for the
     Service Description (``sd:propertyFeature``)."""
-    catalog = search_catalog(bundle)
-    features = [MATCHES_TEXT] if catalog.of("text") else []
-    try:
-        if _answerable(catalog, embedding_provider()):
-            features.append(NEAR_TEXT)
-    except EmbeddingUnavailableError:
-        pass  # nothing can be asked of it here, so it is not a feature
-    return tuple(features)
+    return tuple(iri for iri, names in searchable_properties(bundle).items() if names)
 
 
 # The messages name classes and properties, never a collection, field or view:
@@ -137,4 +141,4 @@ def _no_vector_index(names: Sequence[str]) -> Callable[[PredicateCall], SearchIn
     return missing
 
 
-__all__ = ["MATCHES_TEXT", "NEAR_TEXT", "property_features", "search_predicates"]
+__all__ = ["MATCHES_TEXT", "NEAR_TEXT", "property_features", "search_predicates", "searchable_properties"]

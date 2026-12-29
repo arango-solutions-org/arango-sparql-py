@@ -56,9 +56,10 @@ globs:
   is CodeMirror glue over it and `sparqlEditorCore.ts` its typed wrapper.
   Change a rule in the core, never in the glue.
 - Completion reads the editor vocabulary `/schema/introspect` serves
-  (`editor_vocab`), built server-side from the same per-class list as the NL
-  prompt — not a client-side extraction from the physical mapping, as
-  `cypher-completion.ts`'s `extractSchema` does.
+  (`editor_vocab_v2`, or `editor_vocab` from an older service), built
+  server-side from the same per-class list as the NL prompt — not a client-side
+  extraction from the physical mapping, as `cypher-completion.ts`'s
+  `extractSchema` does.
 
 ## API client
 - `ui/src/api/` mirrors the Cypher project's API folder: typed wrappers

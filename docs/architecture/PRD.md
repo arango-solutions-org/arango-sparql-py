@@ -1372,7 +1372,7 @@ Mirrors the sister project's `arango_cypher.service.routes.schema` and
 
 | Method | Path | Request | Response | Notes |
 | --- | --- | --- | --- | --- |
-| `GET` | `/schema/introspect` | query: `?force=<bool>`, `?strategy=<auto|analyzer|heuristic>`, `?include_owl=<bool>` | `status`, `warming`, `MappingBundle` JSON, `warnings`, `source`, `cache_hit`, `elapsed_ms` + summary block + `editor_vocab` (editor vocabulary v1, §10.2.1) | Live acquisition; respects cache unless `force=true`. `editor_vocab` is `null` while pending or when the bundle's ontology names no default `:` namespace (a heuristic bundle carries no OWL); the workbench rebases its `base` onto the ontology it sends with NL requests, which the NL route reads first (§7.2) |
+| `GET` | `/schema/introspect` | query: `?force=<bool>`, `?strategy=<auto|analyzer|heuristic>`, `?include_owl=<bool>` | `status`, `warming`, `MappingBundle` JSON, `warnings`, `source`, `cache_hit`, `elapsed_ms` + summary block + `editor_vocab` and `editor_vocab_v2` (editor vocabulary, §10.2.1) | Live acquisition; respects cache unless `force=true`. Both are `null` while pending or when the bundle's ontology names no default `:` namespace (a heuristic bundle carries no OWL); the workbench rebases its `base` onto the ontology it sends with NL requests, which the NL route reads first (§7.2) |
 | `GET` | `/schema/properties` | query: `?collection=` (required), `?sample_size=` | `{collection, sample_size, properties: {<attr>: {field, type, required, sample}}}` | One collection's inferred property catalog (samples `sample_size` docs: 100 by default, at most 1000). `sample` is a stored value, left out under a control plane (§8.7) |
 | `GET` | `/schema/owl` | query: `?force=<bool>`, `?strategy=` | `{classes, properties, turtle, source, warnings, elapsed_ms, status, warming}` | The schema as OWL |
 | `GET`, `POST` | `/schema/summary` | body: `{mapping}` or `{ontology_ttl}` (no DB access) | conceptual summary | Used by the UI when it already has a mapping in hand |
@@ -2189,8 +2189,8 @@ translator, the editor and the NL prompt cannot disagree.
   `arango_query_core.search_catalog`, which `arango-cypher-py` is to use too.
 - View, index and analyzer names go to the translator only. The editor and the
   prompt get `Class.property` (§17.4).
-- The service registers both handlers from it (§6.9.4). The editor
-  (WP-ED-VOCAB) and the prompt (WP-EXT-NL-PROMPT) are to follow.
+- The service registers both handlers from it (§6.9.4). So does the
+  editor's vocabulary (✅, §10.2.1). The prompt (WP-EXT-NL-PROMPT) is to follow.
 
 #### 6.9.6 Refusals
 
@@ -3262,7 +3262,8 @@ adds the three SPARQL-specific affordances.
 | — after `a ` (the SPARQL `rdf:type` shorthand) → classes only | |
 | — a bare word → keywords, built-in functions and prefix names (declared + well-known) | |
 | — a prefix bound to another namespace (e.g. `xsd:`) → nothing | |
-| **Hover** — the CURIE under the cursor expands to its full IRI (document prefixes override well-known ones) | `ui/src/lang/sparqlComplete.ts` (`sparqlHoverInfo`) |
+| **Hover** — the CURIE under the cursor expands to its full IRI (document prefixes override well-known ones); a search predicate or `geof:` function also shows its signature and what it does | `ui/src/lang/sparqlComplete.ts` (`sparqlHoverInfo`) |
+| **Search extensions** — completion, help and marked mistakes for `fn:` and `geof:` (§10.2.1). With no word typed, the menu opens on `Ctrl-Space`, or by itself inside a search's bracket. The query is checked shortly after an edit or a new schema | `ui/src/lang/sparqlComplete.ts` (`applyExtension`, `sparqlDiagnostics`), `SparqlEditor.tsx` |
 | **Format** — header button and `Shift-Alt-F`: the shared formatter (§10.2.1) pretty-prints the query, moving only whitespace; disabled when nothing would change, including any query with a `#` comment | `App.tsx`, `SparqlEditor.tsx` |
 | Bracket matching, close brackets, fold gutter, search | Standard CodeMirror extensions |
 | **PREFIX manager** — pure-SPARQL affordance not present in Cypher editor: adds prefixes the query uses but does not declare, and well-known ones. **Not built:** listing and removing declared prefixes, and suggesting the analyzer's namespaces | `ui/src/components/PrefixManager.tsx` |
@@ -3271,7 +3272,7 @@ adds the three SPARQL-specific affordances.
 | Workbench keymap — `Mod-Enter` translate, `Shift-Enter` run, `Mod-Shift-E` explain, `Mod-Shift-P` profile, `Mod-K` command palette | `SparqlEditor.tsx`; `Mod-K` in `App.tsx` |
 | **Not built:** cross-pane line correspondence — hovering a line in the SPARQL editor would highlight the corresponding AQL line(s), and vice versa. The map's code is here, unused; it needs a source map in `TranslateResponse`, which the translator does not emit (WP-UI-CORR) | `ui/src/utils/correspondenceMap.ts` |
 
-### 10.2.1 Shared editor core and editor vocabulary v1
+### 10.2.1 Shared editor core and editor vocabulary
 
 Two syntax-directed SPARQL editors run **one** set of rules: this
 workbench's CodeMirror editor and the contextual-data-fabric (CDF) demo's
@@ -3302,10 +3303,42 @@ or the workbench off CodeMirror.
   and properties are always a subset of the editor's. CDF keeps its own
   multi-source producer (it federates sources this library cannot see) and
   validates it against the model. A shape change is a new contract name
-  (`editor-vocabulary/v2`) in the model, the core's `VOCAB_CONTRACT`, and
+  (`editor-vocabulary/v3`) in the model, the core's `VOCAB_CONTRACTS`, and
   CDF's M9 spec §3.1.
+* **Editor vocabulary v2** (✅, `EditorVocabV2`) is v1 and `extensions`: the
+  search predicates and GeoSPARQL functions of §6.9 (`editor/extensions.py`).
+  Each has its name, usual prefix and namespace, its arguments, a signature, a
+  sentence of help, the template a completion inserts, and in `properties` the
+  `Class.property` names it can be used on, never a collection, field or view.
+  - The core takes both versions, and with v1 behaves as before.
+  - The service sends v2 as `editor_vocab_v2` beside `editor_vocab`, so an older
+    client keeps working. A predicate's `properties` are those its handler can
+    answer on this database now: `fn:nearText` has none without an embedding
+    provider, and is then described and not offered.
+  - A template is written with full IRIs. The core shortens each with the
+    query's own prefix, else with the usual one, which it asks the shell to
+    declare, else not at all, when the query uses that prefix for something else.
+  - CDF may add `extensions` to its own vocabulary through its pin; its M9 spec
+    §3.1 has to say so first.
+* **What the core does with v2** (`suggest`, `hoverInfo`, `diagnose`):
+
+  | Where | What the editor does |
+  | --- | --- |
+  | Where a predicate goes | Offers the searches the subject's class can answer, one for each property; without a class, every one, with its class |
+  | In a search's brackets | Offers only properties it can search |
+  | In an expression | Offers the `geof:` functions, on the variables bound to a known geometry |
+  | The unit of `geof:distance` | Offers `uom:metre` |
+  | An accepted search or function | Inserts the template with the caret where the user writes next, and declares the missing prefixes |
+  | Hover | Shows the signature, the help and the IRI |
+  | A mistake | Marks an *error*, which the translator would refuse: an unknown `fn:` or `geof:` name, a wrong number of arguments (`fn:nearText` without `k`), a subject with no class. Marks a *warning* for a property this database cannot search, since the query may bring an ontology of its own |
+
+  A search still being typed is not marked. Parsing and every other rule stay the
+  translator's: no mark does not mean that the query is accepted.
 * **Tests.** `tests/editor/` runs the core under node in CI (a missing node
   fails there rather than skipping), including CDF's former formatter tests;
+  `tests/editor/test_editor_extensions.py` asks the core and the translator the
+  same queries: all the editor inserts translates, and all it calls an error is
+  refused.
   `ui/src/lang/sparqlEditorCore.test.ts` pins the typed wrapper to the
   runtime object. CI's `ui` job runs the workbench's lint, vitest suite and
   production build (which type-checks), so the CodeMirror glue is gated too.

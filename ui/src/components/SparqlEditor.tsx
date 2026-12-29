@@ -17,10 +17,16 @@ import {
   closeBrackets,
   closeBracketsKeymap,
 } from "@codemirror/autocomplete";
+import { linter } from "@codemirror/lint";
 import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 import { editorTheme } from "./theme";
 import { sparql } from "../lang/sparql";
-import { sparqlCompletionSource, sparqlHoverInfo } from "../lang/sparqlComplete";
+import {
+  sparqlCompletionSource,
+  sparqlDiagnostics,
+  sparqlHoverInfo,
+  type EditorVocab,
+} from "../lang/sparqlComplete";
 
 // Mirror of `references/arango-cypher-py/ui/src/components/CypherEditor.tsx`,
 // re-pointed at the legacy SPARQL CodeMirror mode (see `lang/sparql.ts`).
@@ -30,7 +36,8 @@ import { sparqlCompletionSource, sparqlHoverInfo } from "../lang/sparqlComplete"
 // the shared editor core's rules (issue #68, `lang/sparqlEditorCore.ts`);
 // CodeMirror keeps the shell: highlighting, bracket handling, the menu.
 
-// Hover tooltip that expands the CURIE under the cursor to its full IRI.
+// Hover tooltip that expands the CURIE under the cursor to its full IRI, and
+// explains a search extension.
 const sparqlCurieHover = hoverTooltip((view, pos) => {
   const info = sparqlHoverInfo(view.state.doc.toString(), pos);
   if (!info) return null;
@@ -41,10 +48,26 @@ const sparqlCurieHover = hoverTooltip((view, pos) => {
     create() {
       const dom = document.createElement("div");
       dom.className = "cm-curie-tooltip";
-      dom.textContent = info.iri;
+      for (const [part, text] of [
+        ["signature", info.signature],
+        ["doc", info.doc],
+        ["iri", info.iri],
+      ]) {
+        if (!text) continue;
+        const line = dom.appendChild(document.createElement("div"));
+        line.className = `cm-curie-${part}`;
+        line.textContent = text;
+      }
       return { dom };
     },
   };
+});
+
+// Mistakes in searches, checked shortly after an edit or a new schema.
+const schemaChanged = StateEffect.define<null>();
+const searchLinter = linter((view) => sparqlDiagnostics(view.state.doc.toString()), {
+  needsRefresh: (update) =>
+    update.transactions.some((tr) => tr.effects.some((e) => e.is(schemaChanged))),
 });
 
 const setHighlightEffect = StateEffect.define<number[]>();
@@ -87,6 +110,8 @@ interface Props {
   viewRef?: React.MutableRefObject<EditorView | null>;
   highlightLines?: number[];
   onHoverLine?: (line: number | null) => void;
+  /** What `setSparqlSchemaContext` was given; a change checks the query again. */
+  vocab?: EditorVocab | null;
 }
 
 export default function SparqlEditor({
@@ -100,6 +125,7 @@ export default function SparqlEditor({
   viewRef: externalViewRef,
   highlightLines,
   onHoverLine,
+  vocab,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -168,6 +194,7 @@ export default function SparqlEditor({
         sparql(),
         autocompletion({ override: [sparqlCompletionSource] }),
         sparqlCurieHover,
+        searchLinter,
         editorTheme,
         keymap.of([
           ...closeBracketsKeymap,
@@ -198,8 +225,14 @@ export default function SparqlEditor({
             border: "1px solid var(--cm-border)",
             borderRadius: "4px",
             maxWidth: "480px",
-            wordBreak: "break-all",
           },
+          ".cm-curie-iri": { wordBreak: "break-all" },
+          ".cm-curie-doc": {
+            color: "var(--cm-fg)",
+            fontFamily: "Inter, sans-serif",
+            margin: "2px 0",
+          },
+          ".cm-completionInfo": { whiteSpace: "pre-line", maxWidth: "360px" },
         }),
       ],
     });
@@ -238,6 +271,10 @@ export default function SparqlEditor({
     if (!view) return;
     view.dispatch({ effects: setHighlightEffect.of(highlightLines ?? []) });
   }, [highlightLines]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: schemaChanged.of(null) });
+  }, [vocab]);
 
   return <div ref={containerRef} className="h-full overflow-hidden" />;
 }

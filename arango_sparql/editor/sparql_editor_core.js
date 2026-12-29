@@ -7,14 +7,17 @@
 //     arango_sparql.editor.editor_core_js()
 //
 // Everything here is a pure function of (query text, caret offset, editor
-// vocabulary v1): no DOM, no editor framework, no dependencies. Each editor
+// vocabulary): no DOM, no editor framework, no dependencies. Each editor
 // keeps its own shell (painting, menu, bracket pairing, keys) and asks this
-// file what to suggest at the caret, what each token is, and how to
-// pretty-print. A rule fixed here is fixed in both editors.
+// file what to suggest at the caret, what each token is, what is wrong with a
+// search, and how to pretty-print. A rule fixed here is fixed in both editors.
 //
 // Editor vocabulary v1 (arango_sparql.editor.EditorVocabV1 is the definition):
 //   {"base": "<concept namespace IRI>",
 //    "classes": {"<Class>": {"props": ["<prop>", ...], "source": "...", "kind": "..."}}}
+// Version 2 (EditorVocabV2) adds "extensions": the search predicates (fn:) and
+// GeoSPARQL functions (geof:) the source answers. Without them, every rule
+// about extensions is off and the core behaves as with version 1.
 //
 // One file, three loaders, so it must stay a plain script with no
 // import/export statements:
@@ -31,6 +34,7 @@
   'use strict';
 
   const VOCAB_CONTRACT = 'editor-vocabulary/v1';
+  const VOCAB_CONTRACTS = Object.freeze([VOCAB_CONTRACT, 'editor-vocabulary/v2']);
 
   const SPARQL_KEYWORDS = Object.freeze([
     'SELECT', 'CONSTRUCT', 'ASK', 'DESCRIBE', 'WHERE', 'FROM', 'PREFIX',
@@ -64,6 +68,9 @@
     dc: 'http://purl.org/dc/elements/1.1/',
     dct: 'http://purl.org/dc/terms/',
     sh: 'http://www.w3.org/ns/shacl#',
+    geo: 'http://www.opengis.net/ont/geosparql#',
+    geof: 'http://www.opengis.net/def/function/geosparql/',
+    uom: 'http://www.opengis.net/def/uom/OGC/1.0/',
     ex: 'http://example.org/',
   });
 
@@ -263,7 +270,8 @@
   function usedPrefixes(doc) {
     const body = blank(doc, NOISE).replace(/(?:PREFIX|@prefix)\s+[\w.-]*\s*:\s*/gi, ' ');
     const set = new Set();
-    const re = /(?:^|[\s(;,.[<])([A-Za-z][\w.-]*):[A-Za-z0-9_%-]/g;
+    // `^` too: a datatype (`"x"^^xsd:date`) and an inverse path use a prefix.
+    const re = /(?:^|[\s(;,.[<^])([A-Za-z][\w.-]*):[A-Za-z0-9_%-]/g;
     let m;
     while ((m = re.exec(body)) !== null) set.add(m[1]);
     return [...set];
@@ -282,14 +290,15 @@
 
   /**
    * PREFIX lines for missing prefixes that can be resolved from the
-   * well-known table. Unknown prefixes (no canonical IRI) are returned
+   * well-known table or the vocabulary's extensions. Unknown prefixes (no canonical IRI) are returned
    * separately so the UI can prompt for their IRI instead of guessing.
    */
-  function resolvableMissingDeclarations(doc) {
+  function resolvableMissingDeclarations(doc, vocab) {
     const resolvable = [];
     const unknown = [];
+    const usual = usualPrefixes(vocab);
     for (const p of missingPrefixes(doc)) {
-      if (WELL_KNOWN_PREFIXES[p]) resolvable.push({ prefix: p, iri: WELL_KNOWN_PREFIXES[p] });
+      if (usual[p]) resolvable.push({ prefix: p, iri: usual[p] });
       else unknown.push(p);
     }
     return { resolvable, unknown };
@@ -317,9 +326,10 @@
   /**
    * The CURIE under offset `pos` and its expanded IRI (document prefixes
    * override the well-known ones), or null when the offset isn't on a
-   * resolvable CURIE.
+   * resolvable CURIE. On a search extension it also has its `signature` and
+   * `doc`.
    */
-  function hoverInfo(doc, pos) {
+  function hoverInfo(doc, pos, vocab) {
     const isCurieChar = (ch) => /[A-Za-z0-9_.:%-]/.test(ch);
     let from = pos;
     let to = pos;
@@ -328,9 +338,11 @@
     const token = doc.slice(from, to);
     if (!token || !token.includes(':')) return null;
     if (/^[a-z]+:\/\//i.test(token)) return null; // a URL scheme, not a CURIE
-    const iri = expandCurie(token, Object.assign({}, WELL_KNOWN_PREFIXES, parsePrefixes(doc)));
+    const iri = expandCurie(token, Object.assign(usualPrefixes(vocab), parsePrefixes(doc)));
     if (iri === null) return null;
-    return { curie: token, iri, from, to };
+    const ext = extensionOf(iri, vocab);
+    return Object.assign({ curie: token, iri, from, to },
+      ext && { signature: ext.signature, doc: ext.doc });
   }
 
   // ---- concepts --------------------------------------------------------------
@@ -389,6 +401,138 @@
       return { role: 'property', kind: kinds.length === 1 ? kinds[0] : null };
     }
     return { role: 'unknown', kind: null }; // not in the vocabulary
+  }
+
+  // ---- extensions (vocabulary v2) --------------------------------------------
+
+  function extensionsOf(vocab) {
+    return (vocab && vocab.extensions) || [];
+  }
+
+  function extensionOf(iri, vocab) {
+    return extensionsOf(vocab).find((e) => e.namespace + e.name === iri) || null;
+  }
+
+  // The prefixes a name may use without a declaration, and what each means:
+  // the well-known ones and the extensions' own (`fn:`).
+  function usualPrefixes(vocab) {
+    const out = Object.assign({}, WELL_KNOWN_PREFIXES);
+    for (const e of extensionsOf(vocab)) out[e.prefix] = e.namespace;
+    return out;
+  }
+
+  const LOCAL_ONLY = new RegExp('^' + LOCAL + '$');
+
+  /**
+   * How to write `iri` in a document that declares `declared`: with its own
+   * prefix, else with a usual one it does not use for something else, else in
+   * full. A usual prefix is added to `needs` ({prefix: iri}), to be declared.
+   */
+  function spellIri(iri, declared, usual, needs) {
+    const split = (ns) => (ns && iri.startsWith(ns) && LOCAL_ONLY.test(iri.slice(ns.length))
+      ? iri.slice(ns.length) : null);
+    for (const [p, ns] of Object.entries(declared)) {
+      if (split(ns)) return p + ':' + split(ns);
+    }
+    for (const [p, ns] of Object.entries(usual)) {
+      if (p in declared || !split(ns)) continue;
+      needs[p] = ns;
+      return p + ':' + split(ns);
+    }
+    return '<' + iri + '>';
+  }
+
+  /**
+   * The call whose parentheses hold the offset `at`: {iri, name, open} with
+   * `open` its `(`, or null. `code` is the document with comments, strings and
+   * IRIs blanked, so no bracket inside them counts.
+   */
+  function enclosingCall(doc, code, at, prefixes) {
+    let depth = 0;
+    for (let i = at - 1; i >= 0; i -= 1) {
+      const ch = code[i];
+      if (ch === '{' || ch === '}') return null;
+      if (ch === ')') depth += 1;
+      else if (ch === '(') {
+        if (depth > 0) { depth -= 1; continue; }
+        const head = doc.slice(0, i).match(
+          new RegExp('(?:((?:[A-Za-z][\\w.-]*)?:' + LOCAL + ')|<([^<>\\s]*)>)\\s*$'));
+        if (!head) return null;
+        const iri = head[2] !== undefined ? head[2] : expandCurie(head[1], prefixes);
+        return iri === null ? null : { iri, open: i };
+      }
+    }
+    return null;
+  }
+
+  // Which argument of a function call the offset `at` is in, from 0.
+  function argumentIndex(code, open, at) {
+    let depth = 0;
+    let index = 0;
+    for (let i = open + 1; i < at; i += 1) {
+      if (code[i] === '(') depth += 1;
+      else if (code[i] === ')') depth -= 1;
+      else if (code[i] === ',' && depth === 0) index += 1;
+    }
+    return index;
+  }
+
+  /**
+   * The statement `before` ends in: {subject, rest}. `subject` is the variable
+   * a triple or a search is about (`?t …`, or the first of `(?t ?score) …`),
+   * and `rest` the text after it. Null when there is none. The rules are
+   * currentSubject's; `before` is blanked in the same way.
+   */
+  function statementAt(before) {
+    const seg = openStatement(before);
+    const m = seg && seg.match(/^\s*(?:[?$](\w+)|\(\s*[?$](\w+)(?:\s+[?$]\w+)*\s*\))(?=\s)/);
+    return m ? { subject: m[1] || m[2], rest: seg.slice(m[0].length) } : null;
+  }
+
+  // Is a predicate the next thing to write in the statement `at` ends?
+  function expectsPredicate(statement) {
+    return !!statement && /^\s*$|;\s*$/.test(statement.rest);
+  }
+
+  // The variables the document binds to a geometry the vocabulary knows
+  // (`:location ?where`), else [].
+  function geometryVars(doc, ext, vocab, prefixes) {
+    const props = [...new Set(ext.properties.map((p) => p.slice(p.indexOf('.') + 1)))];
+    const alts = [];
+    if (!props.length) return [];
+    const names = '(?:' + props.map(escRe).join('|') + ')';
+    if (prefixes.length) alts.push('(?<![\\w.-])(?:' + prefixes.map(escRe).join('|') + '):' + names);
+    if (vocab.base) alts.push('<' + escRe(vocab.base) + names + '>');
+    if (!alts.length) return [];
+    const re = new RegExp('(?:' + alts.join('|') + ')\\s+([?$]\\w+)', 'g');
+    const out = new Set();
+    let m;
+    while ((m = re.exec(blank(doc, TEXT))) !== null) out.add(m[1]);
+    return [...out];
+  }
+
+  /**
+   * An extension's template as this document would write it: {insert, caret,
+   * prefixes}. `caret` is where the caret goes inside `insert`; `prefixes` are
+   * the declarations it needs and the document lacks, [{prefix, iri}].
+   */
+  function fillTemplate(ext, doc, vocab, slots) {
+    const needs = {};
+    const declared = parsePrefixes(doc);
+    const usual = usualPrefixes(vocab);
+    let text = ext.template
+      .replace(/<([^<>\s]+)>/g, (_, iri) => spellIri(iri, declared, usual, needs))
+      .replace('{property}', () => slots.property || '')
+      .replace('{geometry}', () => slots.geometry || '?{caret}');
+    const spelled = slots.property && slots.property.match(/^([\w.-]*):/);
+    if (spelled && !(spelled[1] in declared) && vocab.base) needs[spelled[1]] = vocab.base;
+    const caret = text.indexOf('{caret}');
+    text = text.split('{caret}').join('');
+    return {
+      insert: text,
+      caret: caret < 0 ? text.length : caret,
+      prefixes: Object.entries(needs).map(([prefix, iri]) => ({ prefix, iri })),
+    };
   }
 
   // ---- tokens ----------------------------------------------------------------
@@ -477,6 +621,13 @@
   // `.` or `(` inside them never counts, and neither does the `.` of a
   // decimal (`1.5`) or a dotted name.
   function currentSubject(before) {
+    const seg = openStatement(before);
+    const v = seg && seg.match(/^\s*[?$]([A-Za-z0-9_]+)/);
+    return v ? v[1] : null;
+  }
+
+  // The text of that statement so far, or null inside a FILTER or BIND.
+  function openStatement(before) {
     let seg = before.split(/[{}]|\.(?=\s|$|[?${}])/).pop() || '';
     for (;;) {
       const m = seg.match(/^\s*(?:FILTER|BIND)\s*(?:[A-Za-z_]\w*\s*)?\(/i);
@@ -490,8 +641,7 @@
       if (i >= seg.length) return null; // the caret is inside the constraint
       seg = seg.slice(i + 1);
     }
-    const v = seg.match(/^\s*[?$]([A-Za-z0-9_]+)/);
-    return v ? v[1] : null;
+    return seg;
   }
 
   // The classes the query declares for the subject (`?s a c:Class`, or the
@@ -544,14 +694,29 @@
    *                      classes, in the spelling being typed
    *   bare word       -> keywords, functions, prefix names
    *
+   * With a version 2 vocabulary, also (see suggestExtensions):
+   *
+   *   where a predicate goes -> the searches the subject's class can answer
+   *   in an expression       -> the geof: functions
+   *   in a search's brackets -> only the properties it can search
+   *
+   * Such an item also has `caret` (where to put the caret inside `insert`),
+   * `prefixes` (the declarations to add, [{prefix, iri}]) and `info` (a
+   * sentence for a side panel). At a caret with no word before it they are
+   * offered too; `from` is then `to`.
+   *
    * options.conceptPrefixes: the editor's default concept prefixes (see
    * conceptPrefixes). The items are already filtered and ordered, so an
    * editor should show them as given rather than re-rank them.
    */
   function suggest(doc, caret, vocab, options) {
-    const tok = tokenBeforeCaret(doc, caret);
-    if (!tok || inText(doc, caret)) return null;
+    if (inText(doc, caret)) return null;
     const v = vocab || { classes: {} };
+    const typedTok = tokenBeforeCaret(doc, caret);
+    const search = extensionsOf(v).length ? suggestExtensions(doc, caret, typedTok, v, options) : null;
+    if (search && search.only) return search.items.length ? search : null;
+    if (!typedTok) return search;
+    const tok = typedTok;
     const classes = classesOf(v);
     const base = v.base || '';
     const prefixes = conceptPrefixes(doc, v, options && options.conceptPrefixes);
@@ -623,7 +788,7 @@
     if (typedPrefix !== null || tok.text.startsWith('<')) return null;
 
     const typed = tok.text;
-    const out = [];
+    const out = search ? [...search.items] : [];
     for (const k of SPARQL_KEYWORDS) {
       if (startsWithCI(k, typed) && k !== typed) {
         out.push({ label: k, insert: k, hint: 'SPARQL', tag: 'kw', type: 'keyword' });
@@ -634,7 +799,7 @@
         out.push({ label: f, insert: f, hint: 'function', tag: 'kw', type: 'function' });
       }
     }
-    const known = Object.assign({}, WELL_KNOWN_PREFIXES, parsePrefixes(doc));
+    const known = Object.assign(usualPrefixes(v), parsePrefixes(doc));
     for (const p of prefixes) if (p && !(p in known) && base) known[p] = base;
     for (const [p, iri] of Object.entries(known)) {
       if (p && startsWithCI(p, typed)) {
@@ -642,6 +807,202 @@
       }
     }
     return result(out);
+  }
+
+  /**
+   * The search extensions to offer at the caret: {from, to, items, only}, or
+   * null. `only` means that nothing else belongs there.
+   */
+  function suggestExtensions(doc, caret, tok, vocab, options) {
+    const from = tok ? tok.start : caret;
+    const typed = tok ? tok.text : '';
+    if (/^[?$]/.test(typed)) return null;
+    const code = blank(doc, NOISE);
+    const declared = parsePrefixes(doc);
+    const prefixes = Object.assign(usualPrefixes(vocab), declared);
+    const concepts = conceptPrefixes(doc, vocab, options && options.conceptPrefixes);
+    const statement = statementAt(code.slice(0, from));
+    const answer = (items, only) => (items.length || only ? { from, to: caret, items, only } : null);
+
+    // "Class.property" names of the subject's class, or all when it has none.
+    const usable = (ext) => {
+      const own = subjectClasses(blank(doc, TEXT).slice(0, from), statement && statement.subject,
+        vocab, concepts);
+      return ext.properties.map((p) => p.split('.'))
+        .filter(([cls]) => !own.length || own.includes(cls));
+    };
+    const iriForm = !!vocab.base && typed.startsWith('<');
+    const colon = iriForm ? -1 : typed.indexOf(':');
+    const typedPrefix = colon >= 0 ? typed.slice(0, colon) : null;
+    const spell = (name) => {
+      if (iriForm || (!concepts.length && vocab.base)) return '<' + vocab.base + name + '>';
+      return (concepts.includes(typedPrefix) ? typedPrefix : concepts[0]) + ':' + name;
+    };
+
+    const call = enclosingCall(doc, code, from, prefixes);
+    const called = call && extensionOf(call.iri, vocab);
+    if (called && called.kind === 'predicate') {
+      if (doc.slice(call.open + 1, from).trim()) return answer([], true); // words, a limit
+      const seen = new Map(); // property -> its classes
+      for (const [cls, prop] of usable(called)) seen.set(prop, [...(seen.get(prop) || []), cls]);
+      return answer([...seen].map(([prop, classes]) => ({
+        label: spell(prop), insert: spell(prop), hint: classes.join(', '), tag: 'kw', type: 'property',
+      })).filter((i) => i.insert.startsWith(typed)
+        || (typedPrefix === null && !iriForm && startsWithCI(i.insert.slice(i.insert.indexOf(':') + 1), typed))),
+      true);
+    }
+
+    const fixed = (iris) => iris.map((iri) => {
+      const needs = {};
+      const text = spellIri(iri, declared, usualPrefixes(vocab), needs);
+      return { label: text, insert: text, hint: iri, tag: 'kw', type: 'function', caret: text.length,
+        prefixes: Object.entries(needs).map(([prefix, ns]) => ({ prefix, iri: ns })) };
+    }).filter((i) => startsWithCI(i.insert, typed));
+    if (called) {
+      const argument = called.arguments[argumentIndex(code, call.open, from)];
+      if (argument && argument.values.length) return answer(fixed(argument.values), true);
+      if (!tok) return null;
+    }
+
+    const namespace = typedPrefix ? prefixes[typedPrefix] : null;
+    const word = typedPrefix === null ? typed : typed.slice(colon + 1);
+    const matches = (ext) => (namespace
+      ? ext.namespace === namespace && startsWithCI(ext.name, word)
+      : typedPrefix === null && !iriForm && (startsWithCI(ext.name, typed) || startsWithCI(ext.prefix, typed)));
+    const item = (ext, slots, hint, shown) => Object.assign(fillTemplate(ext, doc, vocab, slots), {
+      label: ext.prefix + ':' + ext.name + shown, hint, tag: 'kw', type: 'function',
+      info: ext.signature + '\n' + ext.doc,
+    });
+    const items = [];
+    const predicateNext = expectsPredicate(statement);
+    for (const ext of extensionsOf(vocab)) {
+      if (!matches(ext)) continue;
+      if (ext.kind === 'predicate') {
+        if (!predicateNext) continue;
+        for (const [cls, prop] of usable(ext)) {
+          items.push(item(ext, { property: spell(prop) }, cls, ' (:' + prop + ' …)'));
+        }
+      } else if (!predicateNext && tok) {
+        const vars = geometryVars(doc, ext, vocab, concepts);
+        for (const geometry of vars.length ? vars : [undefined]) {
+          items.push(item(ext, { geometry }, 'function', '(' + (geometry || '?…') + ')'));
+        }
+      }
+    }
+    if (namespace) {
+      const values = extensionsOf(vocab).flatMap((e) => e.arguments.flatMap((a) => a.values));
+      items.push(...fixed([...new Set(values)].filter((iri) => iri.startsWith(namespace))));
+      const ours = extensionsOf(vocab).some((e) => e.namespace === namespace);
+      return ours || items.length ? answer(items, true) : null;
+    }
+    return answer(items, !tok);
+  }
+
+  // ---- mistakes --------------------------------------------------------------
+
+  // The terms of the argument list that opens at `open`: [{from, to}], or null
+  // while its `)` is missing. A literal is one term with its `@en` or `^^type`.
+  function argumentList(doc, open) {
+    const spans = new Map(lex(doc).map((s) => [s.from, s]));
+    const terms = [];
+    let i = open + 1;
+    while (i < doc.length) {
+      if (/\s/.test(doc[i])) { i += 1; continue; }
+      if (doc[i] === ')') return terms;
+      if (/[{}(]/.test(doc[i])) return null;
+      const span = spans.get(i);
+      if (span && span.type === 'comment') { i = span.to; continue; }
+      if (span && span.type !== 'string' && span.type !== 'iri') return null;
+      const from = i;
+      if (span) i = span.to;
+      while (i < doc.length && !/[\s(){}"'#]/.test(doc[i])) i += 1;
+      if (i === from) return null;
+      terms.push({ from, to: i });
+    }
+    return null;
+  }
+
+  /**
+   * Mistakes in the use of the search extensions: [{from, to, severity,
+   * message}] in document order. An `error` is a query the translator refuses;
+   * a `warning` says what this vocabulary shows, which is the analysed
+   * database: a query may bring an ontology of its own. A search still being
+   * typed (no closing bracket yet) is left alone, and so is everything when
+   * the vocabulary has no extensions.
+   */
+  function diagnose(doc, vocab, options) {
+    const known = extensionsOf(vocab);
+    if (!known.length) return [];
+    const code = blank(doc, NOISE);
+    const text = blank(doc, TEXT);
+    const prefixes = Object.assign(usualPrefixes(vocab), parsePrefixes(doc));
+    const concepts = conceptPrefixes(doc, vocab, options && options.conceptPrefixes);
+    const namespaces = [...new Set(known.map((e) => e.namespace))];
+    const out = [];
+    const uses = [];
+    const re = new RegExp('(?<![\\w.:?$%@-])([A-Za-z][\\w.-]*):(' + LOCAL + ')', 'g');
+    let m;
+    while ((m = re.exec(code)) !== null) {
+      uses.push({ from: m.index, to: m.index + m[0].length, iri: (prefixes[m[1]] || '') + m[2] });
+    }
+    for (const s of lex(doc)) {
+      if (s.type === 'iri') uses.push({ from: s.from, to: s.to, iri: doc.slice(s.from + 1, s.to - 1) });
+    }
+    uses.sort((a, b) => a.from - b.from);
+    for (const use of uses) {
+      const report = (severity, message, at) => out.push(
+        { from: (at || use).from, to: (at || use).to, severity, message });
+      const namespace = namespaces.find((ns) => use.iri.startsWith(ns) && use.iri !== ns);
+      if (!namespace) continue;
+      const ext = extensionOf(use.iri, vocab);
+      if (!ext) {
+        const here = known.filter((e) => e.namespace === namespace);
+        report('error', here[0].prefix + ':' + use.iri.slice(namespace.length) + ' does not exist here. '
+          + 'There is ' + here.map((e) => e.prefix + ':' + e.name).join(', ') + '.');
+        continue;
+      }
+      const statement = statementAt(code.slice(0, use.from));
+      if (ext.kind !== 'predicate' || !expectsPredicate(statement)) continue;
+      const name = ext.prefix + ':' + ext.name;
+      const after = doc.slice(use.to).match(/^\s*/)[0].length + use.to;
+      const terms = doc[after] === '(' ? argumentList(doc, after) : null;
+      if (!terms) continue;
+      const required = ext.arguments.filter((a) => !a.optional).length;
+      if (terms.length < required || terms.length > ext.arguments.length) {
+        report('error', terms.length < required
+          ? name + ' needs ' + ext.arguments.slice(terms.length, required).map((a) => a.name).join(' and ')
+            + ': ' + ext.signature
+          : name + ' takes at most ' + ext.arguments.length + ' arguments: ' + ext.signature);
+      }
+      const subject = '[?$]' + escRe(statement.subject);
+      const typed = new RegExp('(?:^|[\\s;])(?:a|[\\w.-]*:type|<[^<>\\s]*#type>)(?=[\\s<:])', 'g');
+      let hasClass = false;
+      let t;
+      while (!hasClass && (t = typed.exec(text)) !== null) {
+        const st = statementAt(code.slice(0, t.index + 1));
+        hasClass = !!st && new RegExp('^' + subject + '$').test('?' + st.subject);
+      }
+      if (!hasClass) {
+        report('error', name + ' needs the class of ?' + statement.subject + '. Add: ?'
+          + statement.subject + ' a ' + (concepts[0] !== undefined ? concepts[0] + ':' : '') + '…');
+      }
+      if (!terms.length) continue;
+      const arg = doc.slice(terms[0].from, terms[0].to);
+      const colon = arg.startsWith('<') ? -1 : arg.indexOf(':');
+      const iri = colon < 0 ? arg.slice(1, -1) : expandCurie(arg, Object.assign(
+        Object.fromEntries(concepts.map((p) => [p, vocab.base])), prefixes));
+      if (!iri || !vocab.base || !iri.startsWith(vocab.base)) continue;
+      const prop = iri.slice(vocab.base.length);
+      const own = subjectClasses(text.slice(0, use.from), statement.subject, vocab, concepts);
+      const fits = ext.properties.filter((p) => !own.length || own.includes(p.split('.')[0]));
+      if (fits.some((p) => p.split('.')[1] === prop)) continue;
+      const others = fits.length ? fits : ext.properties;
+      report('warning', name + ' cannot search ' + prop
+        + (own.length ? ' of ' + own.join(' or ') : '') + ' here. '
+        + (others.length ? 'It can search ' + others.join(', ') + '.' : 'It can search nothing in this database.'),
+      terms[0]);
+    }
+    return out;
   }
 
   // ---- formatting ------------------------------------------------------------
@@ -703,6 +1064,7 @@
 
   const api = Object.freeze({
     VOCAB_CONTRACT,
+    VOCAB_CONTRACTS,
     SPARQL_KEYWORDS,
     SPARQL_FUNCTIONS,
     WELL_KNOWN_PREFIXES,
@@ -718,6 +1080,7 @@
     classifyConcept,
     tokenize,
     suggest,
+    diagnose,
     formatSparql,
   });
 
