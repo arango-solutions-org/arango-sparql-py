@@ -40,7 +40,8 @@ Headers (PRD §5.2 + §9.1):
 * ``Allow: GET, POST, OPTIONS`` — only on the 405 branch.
 * ``Retry-After: 30`` — on the 503 ``E_SCHEMA_UNAVAILABLE`` branch.
 * ``Warning: 299 - "W_RESULT_TRUNCATED"`` — when the row cap fires, and
-  ``"W_DATASET_CLAUSE_IGNORED"`` — when the query has ``FROM`` / ``FROM NAMED``,
+  ``"W_DATASET_CLAUSE_IGNORED"`` — when the query has ``FROM`` / ``FROM NAMED``
+  or the request ``default-graph-uri`` / ``named-graph-uri``,
   and ``"W_SEARCH_LIMIT_FIRST"`` — when a search's limit came first — and
   ``"W_SEARCH_APPROXIMATE"`` — when its index can miss a match (§6.9.4).
 * ``X-Response-Time``, ``X-Schema-Warnings-Count``,
@@ -248,12 +249,24 @@ def _content_type_root(request: Request) -> str:
     return raw.split(";", 1)[0].strip().lower()
 
 
+def _names_graphs(request: Request, body: bytes | None) -> bool:
+    """Whether the request chooses the graphs to read with the protocol's own
+    parameters (W3C SPARQL Protocol §2.1.4), in the URL or in a form *body*.
+    A parameter with no value chooses none."""
+    params = ("default-graph-uri", "named-graph-uri")
+    if any(value.strip() for name in params for value in request.query_params.getlist(name)):
+        return True
+    if not body or _content_type_root(request) != _FORM_CT:
+        return False
+    form = parse_qs(body.decode("utf-8"))
+    return any(value.strip() for name in params for value in form.get(name, []))
+
+
 async def _extract_query_from_post(request: Request) -> tuple[str, bytes | None]:
     """Pull the SPARQL query string out of a POST request.
 
-    Returns ``(query, raw_body)`` — ``raw_body`` is surfaced so the
-    caller can sanity-check the body size (the route enforces a
-    byte cap before we even try to parse).
+    Returns ``(query, raw_body)`` — ``raw_body`` holds a form's other
+    fields (:func:`_names_graphs`).
 
     Raises :class:`HTTPException` with the typed protocol-error
     body when the request is malformed (empty body, missing
@@ -635,15 +648,16 @@ def _add_observability_headers(
     show_aql: bool,
     truncated: bool,
     dataset_ignored: bool,
+    graph_params_ignored: bool,
     limit_first: bool,
     approximate: bool,
 ) -> None:
     """Stamp the X-headers documented in PRD §5.2 onto *response*.
     The ``Warning`` header is added only when the row cap fired, the query's
-    dataset clause was ignored, or a search's limit came before the rest of
-    the pattern (*limit_first*) or its index can miss a match (*approximate*,
-    both §6.9.4). Code 299 = "Miscellaneous persistent
-    warning", which the legacy Foxx service used too. It never quotes the
+    dataset clause or the request's graph parameters were ignored, a search's
+    limit came before the rest of the pattern (*limit_first*) or its index can
+    miss a match (*approximate*, both §6.9.4). Code 299 = "Miscellaneous
+    persistent warning", which the legacy Foxx service used too. It never quotes the
     query, whose IRIs a header may not be able to carry.
     """
 
@@ -662,6 +676,8 @@ def _add_observability_headers(
         notes.append(f"W_RESULT_TRUNCATED row cap {_MAX_RESULT_DOCS} reached")
     if dataset_ignored:
         notes.append(f"{W_DATASET_CLAUSE_IGNORED} FROM and FROM NAMED are not applied")
+    if graph_params_ignored:
+        notes.append(f"{W_DATASET_CLAUSE_IGNORED} default-graph-uri and named-graph-uri are not applied")
     if limit_first:
         notes.append(f"{SEARCH_LIMIT_FIRST} {SEARCH_LIMIT_FIRST_SUMMARY}")
     if approximate:
@@ -728,8 +744,8 @@ def _http_exception_to_flat_response(exc: HTTPException) -> JSONResponse:
     )
 
 
-def _execute_protocol_query(request: Request, query: str) -> Response:
-    """End-to-end pipeline for a SPARQL query body.
+def _execute_protocol_query(request: Request, query: str, body: bytes | None = None) -> Response:
+    """End-to-end pipeline for a SPARQL query. *body* is a POST's, as sent.
 
     1. Rate-limit guard.
     2. Update detection — 405 if the body is an Update.
@@ -893,6 +909,7 @@ def _execute_protocol_query(request: Request, query: str) -> Response:
         show_aql=_show_aql_param(request),
         truncated=truncated,
         dataset_ignored=any(w.get("code") == W_DATASET_CLAUSE_IGNORED for w in transpiled.warnings),
+        graph_params_ignored=_names_graphs(request, body),
         limit_first=any(w.get("code") == SEARCH_LIMIT_FIRST for w in transpiled.warnings),
         approximate=any(w.get("code") == SEARCH_APPROXIMATE for w in transpiled.warnings),
     )
@@ -975,10 +992,10 @@ async def sparql_post(request: Request) -> Response:
         return _update_405_response()
 
     try:
-        query, _body = await _extract_query_from_post(request)
+        query, body = await _extract_query_from_post(request)
     except HTTPException as exc:
         return _http_exception_to_flat_response(exc)
-    return await run_in_threadpool(_execute_protocol_query, request, query)
+    return await run_in_threadpool(_execute_protocol_query, request, query, body)
 
 
 def _service_description_response(request: Request) -> Response:

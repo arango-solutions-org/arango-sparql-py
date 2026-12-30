@@ -460,8 +460,9 @@ and `test_error_bodies.py` enforce):
 | Query timeout | `504` | JSON `E_TIMEOUT` | Includes `elapsed_ms` |
 | Hard result-row cap exceeded | `200` with truncated body | Result envelope + `X-Schema-Warnings-Count` + warning header `Warning: 299 - "W_RESULT_TRUNCATED row cap <n> reached"` | §8.6 T8 |
 | Query has `FROM` / `FROM NAMED`, which are not applied | `200` | Result envelope + warning header `Warning: 299 - "W_DATASET_CLAUSE_IGNORED FROM and FROM NAMED are not applied"` | §11.2 |
+| Request has `default-graph-uri` / `named-graph-uri`, which are not applied | `200` | Result envelope + warning header `Warning: 299 - "W_DATASET_CLAUSE_IGNORED default-graph-uri and named-graph-uri are not applied"` | §11.2 |
 | A search's limit was applied before the rest of the pattern (§6.9.4) | `200` | Result envelope + `Warning: 299 - "W_SEARCH_LIMIT_FIRST …"` | |
-| A search used a vector index, which can miss a match (§6.9.4) | `200` | Result envelope + `Warning: 299 - "W_SEARCH_APPROXIMATE …"` | When several of these four apply, one header holds them all in this order, comma-separated |
+| A search used a vector index, which can miss a match (§6.9.4) | `200` | Result envelope + `Warning: 299 - "W_SEARCH_APPROXIMATE …"` | When several of these five apply, one header holds them all in this order, comma-separated |
 | Request body too large | `413` | JSON `E_REQUEST_TOO_LARGE` | `SPARQL_PROTOCOL_MAX_BODY_BYTES` |
 | Tenant header names another tenant (control plane) | `403` | JSON `E_TENANT_MISMATCH` | §8.7 |
 | Project with no mapping whose analysis shows tenants (control plane) | `403` | JSON `E_PROJECT_MAPPING_REQUIRED` | §8.7 |
@@ -3725,8 +3726,8 @@ section pins the compatibility matrix.
   query reads the whole dataset. For `FROM` and `FROM NAMED` the answer says so
   with `W_DATASET_CLAUSE_IGNORED`: in `warnings` on the RPC routes and in the
   library's result, naming the graphs, and as a `Warning: 299` header on
-  `/sparql` (`translate/dataset_clause.py`). The two parameters are ignored with
-  no warning yet.
+  `/sparql` (`translate/dataset_clause.py`). The two parameters, in the URL or in
+  a form body, get the same code in that header.
 - **Auth**: `/sparql` takes a session token from `POST /connect`, as
   `Authorization: Bearer …`, `X-Arango-Session` or `?session=`; outside public
   mode a request without one uses the env-default connection (§5.2).
