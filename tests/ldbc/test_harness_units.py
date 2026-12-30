@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pyoxigraph as ox
 import pytest
 
@@ -215,6 +217,20 @@ def test_an_empty_grouped_result_matches_w3cs_one_empty_row_only_when_grouped() 
     assert compare.compare([], [{"t": None, "c": None}], ordering="none", empty_group_row=True).ok
     assert not compare.compare([], [{"t": None, "c": None}], ordering="none").ok
     assert not compare.compare([], [{"t": "x", "c": None}], ordering="none", empty_group_row=True).ok
+
+
+def test_a_child_that_answers_but_never_exits_is_not_waited_for(tmp_path, monkeypatch) -> None:
+    """It can inherit a lock its exit waits for (``run_isolated``)."""
+
+    def child(nt_path, sha, sparql, queue):  # noqa: ANN001, ANN202 — same signature as _child
+        queue.put(("ok", ["x"], [{"x": 1}], 0.5))
+        time.sleep(20)
+
+    monkeypatch.setattr(oracle, "_child", child)
+    started = time.monotonic()
+    result = oracle.run_isolated(tmp_path / "normalized.nt", "sha", "SELECT 1", 10.0)
+    assert result == oracle.OracleResult(["x"], [{"x": 1}], 0.5)
+    assert time.monotonic() - started < 10
 
 
 def test_a_timeout_is_cached_and_only_a_longer_limit_retries_it(tmp_path, monkeypatch) -> None:

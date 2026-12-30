@@ -189,6 +189,10 @@ def run_isolated(
 
     pyoxigraph has no query time limit of its own. The store must already be
     built (:func:`open_store`), so the child only opens it read-only.
+
+    The child is killed after it answers too, rather than left to exit. Forked
+    while another thread prints, it inherits a held lock on ``stdout``, and its
+    own exit then waits for that lock for ever (seen on macOS).
     """
     _refuse_untrusted(sparql)
     ctx = multiprocessing.get_context("fork")
@@ -198,10 +202,10 @@ def run_isolated(
     try:
         status, a, b, seconds = queue.get(timeout=timeout_s)
     except queue_module.Empty:
+        raise OracleTimeout(f"no answer within {timeout_s:.0f}s") from None
+    finally:
         proc.kill()
         proc.join()
-        raise OracleTimeout(f"no answer within {timeout_s:.0f}s") from None
-    proc.join()
     if status == "error":
         raise RuntimeError(f"{a}: {b}")
     return OracleResult(a, b, seconds)
