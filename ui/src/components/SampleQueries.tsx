@@ -1,105 +1,38 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { getSampleQueries, type SampleQuery } from "../api/client";
+import { useCallback, useMemo, useState } from "react";
+import { t } from "../i18n";
 import { MINED_CATEGORY, type MinedExample } from "../utils/minedExamples";
+import type { SampleQuery } from "../utils/schemaSamples";
 
 interface Props {
   onSelect: (sparql: string) => void;
   onClose: () => void;
   // Verified examples mined from the connected database (PRD §7.7); listed first.
   minedExamples?: MinedExample[];
+  // Written from the connected database's schema (PRD §10.7).
+  samples?: SampleQuery[];
+  /** Why there is nothing to list, when there is nothing. */
+  emptyReason: string;
 }
 
-interface StaticSample {
-  name: string;
-  sparql: string;
-  category: string;
-}
-
-// Hand-picked SPARQL 1.1 samples that exercise the constructs the
-// translator must support first. Mirrors the Cypher UI's
-// `STATIC_SAMPLES` shape but uses canonical SPARQL idioms.
-const STATIC_SAMPLES: StaticSample[] = [
-  {
-    name: "Find all people",
-    sparql:
-      "PREFIX ex: <http://example.org/>\nSELECT ?person WHERE { ?person a ex:Person . }",
-    category: "Basic",
-  },
-  {
-    name: "Friends of friends",
-    sparql:
-      "PREFIX ex: <http://example.org/>\nSELECT DISTINCT ?fof\nWHERE {\n  ?p ex:knows ?friend .\n  ?friend ex:knows ?fof .\n}",
-    category: "Traversal",
-  },
-  {
-    name: "Optional property",
-    sparql:
-      "PREFIX ex: <http://example.org/>\nSELECT ?p ?email\nWHERE {\n  ?p a ex:Person .\n  OPTIONAL { ?p ex:email ?email }\n}",
-    category: "Pattern",
-  },
-  {
-    name: "Filter by literal",
-    sparql:
-      "PREFIX ex: <http://example.org/>\nSELECT ?p ?age\nWHERE {\n  ?p a ex:Person ; ex:age ?age .\n  FILTER(?age > 30)\n}",
-    category: "Filter",
-  },
-  {
-    name: "Count by class",
-    sparql:
-      "PREFIX ex: <http://example.org/>\nSELECT ?type (COUNT(?s) AS ?n)\nWHERE {\n  ?s a ?type .\n}\nGROUP BY ?type\nORDER BY DESC(?n)",
-    category: "Aggregation",
-  },
-  {
-    name: "UNION (alternative paths)",
-    sparql:
-      "PREFIX ex: <http://example.org/>\nSELECT ?contact\nWHERE {\n  { ?p ex:email ?contact } UNION { ?p ex:phone ?contact }\n}",
-    category: "Pattern",
-  },
-  {
-    name: "Property path",
-    sparql:
-      "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>\nPREFIX ex: <http://example.org/>\nSELECT ?ancestor\nWHERE { ex:alice ex:parent+ ?ancestor }",
-    category: "Path",
-  },
-  {
-    name: "ASK existence",
-    sparql:
-      "PREFIX ex: <http://example.org/>\nASK { ex:alice ex:knows ex:bob }",
-    category: "Boolean",
-  },
-];
-
-export default function SampleQueries({ onSelect, onClose, minedExamples = [] }: Props) {
-  const [apiQueries, setApiQueries] = useState<SampleQuery[]>([]);
+export default function SampleQueries({
+  onSelect,
+  onClose,
+  minedExamples = [],
+  samples = [],
+  emptyReason,
+}: Props) {
   const [filter, setFilter] = useState("");
-  const [dataset, setDataset] = useState<string>("");
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    setLoading(true);
-    getSampleQueries(dataset || undefined)
-      .then((r) => setApiQueries(r.queries))
-      .catch(() => setApiQueries([]))
-      .finally(() => setLoading(false));
-  }, [dataset]);
 
   const allItems = useMemo(() => {
     const items: { name: string; sparql: string; category: string; detail?: string }[] = [];
     for (const e of minedExamples) {
       items.push({ name: e.question, sparql: e.sparql, category: MINED_CATEGORY, detail: e.source.name });
     }
-    for (const s of STATIC_SAMPLES) {
-      items.push(s);
-    }
-    for (const q of apiQueries) {
-      items.push({
-        name: q.description,
-        sparql: q.sparql,
-        category: q.dataset,
-      });
+    for (const s of samples) {
+      items.push({ name: s.description, sparql: s.sparql, category: s.category });
     }
     return items;
-  }, [apiQueries, minedExamples]);
+  }, [samples, minedExamples]);
 
   const filtered = useMemo(() => {
     const term = filter.toLowerCase();
@@ -119,14 +52,9 @@ export default function SampleQueries({ onSelect, onClose, minedExamples = [] }:
       map.set(q.category, list);
     }
     return Array.from(map.entries()).sort(([a], [b]) =>
-      a === MINED_CATEGORY ? -1 : b === MINED_CATEGORY ? 1 : a.localeCompare(b),
+      a === MINED_CATEGORY ? -1 : b === MINED_CATEGORY ? 1 : 0,
     );
   }, [filtered]);
-
-  const datasets = useMemo(
-    () => [...new Set(apiQueries.map((q) => q.dataset))].sort(),
-    [apiQueries],
-  );
 
   const handleSelect = useCallback(
     (sparql: string) => {
@@ -158,30 +86,12 @@ export default function SampleQueries({ onSelect, onClose, minedExamples = [] }:
             onChange={(e) => setFilter(e.target.value)}
             className="flex-1 bg-gray-800 text-gray-200 text-xs rounded px-3 py-1.5 border border-gray-700 focus:border-indigo-500 focus:outline-none"
           />
-          {datasets.length > 1 && (
-            <select
-              value={dataset}
-              onChange={(e) => setDataset(e.target.value)}
-              className="bg-gray-800 text-gray-200 text-xs rounded px-2 py-1.5 border border-gray-700 focus:border-indigo-500 focus:outline-none"
-            >
-              <option value="">All datasets</option>
-              {datasets.map((d) => (
-                <option key={d} value={d}>
-                  {d}
-                </option>
-              ))}
-            </select>
-          )}
         </div>
 
         <div className="flex-1 overflow-y-auto min-h-0">
-          {loading && apiQueries.length === 0 && STATIC_SAMPLES.length === 0 ? (
-            <div className="px-4 py-8 text-center text-gray-500 text-xs">
-              Loading...
-            </div>
-          ) : grouped.length === 0 ? (
-            <div className="px-4 py-8 text-center text-gray-500 text-xs">
-              No queries found
+          {grouped.length === 0 ? (
+            <div className="px-4 py-8 text-center text-gray-500 text-xs" role="status">
+              {allItems.length === 0 ? emptyReason : t("samples.noMatch")}
             </div>
           ) : (
             grouped.map(([category, items]) => (
@@ -210,7 +120,7 @@ export default function SampleQueries({ onSelect, onClose, minedExamples = [] }:
                         <div className="text-[10px] text-gray-500 mb-1 truncate">from saved query: {q.detail}</div>
                       )}
                       <code className="text-[11px] text-indigo-400/80 block truncate">
-                        {q.sparql}
+                        {q.sparql.replace(/^PREFIX[^\n]*\s*/gm, "")}
                       </code>
                     </li>
                   ))}

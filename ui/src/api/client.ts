@@ -8,12 +8,10 @@
 //   * /execute   → { sparql, ontology_ttl, params, database }
 //
 // Contract note (client↔models audit): every function below maps to a
-// live backend route EXCEPT `getSampleQueries` (`/sample-queries`), which
-// is documented in PRD §A.9 but not yet implemented server-side. Its
-// caller (`SampleQueries.tsx`) degrades gracefully to the built-in static
-// samples, so the missing route is a swallowed 404 rather than a failure.
+// live backend route.
 
 import type { CatalogPrompt, MinedExample } from "../utils/minedExamples";
+import type { SampleQuery } from "../utils/schemaSamples";
 import type { GraphShape } from "../utils/graphShape";
 import {
   contextHeaders,
@@ -730,19 +728,12 @@ export async function exportOwlAsTurtle(
 // Sample queries
 // ---------------------------------------------------------------------------
 
-export interface SampleQuery {
-  id: string;
-  description: string;
-  sparql: string;
-  dataset: string;
-  expected_min_count?: number;
-}
-
+// Written by the service from the session database's own classes and
+// relationships (PRD §10.7), and checked there to translate.
 export async function getSampleQueries(
-  dataset?: string,
-): Promise<{ queries: SampleQuery[] }> {
-  const qs = dataset ? `?dataset=${encodeURIComponent(dataset)}` : "";
-  return request(`/sample-queries${qs}`);
+  token: string,
+): Promise<{ status: "ready" | "pending"; queries: SampleQuery[] }> {
+  return request("/sample-queries", { headers: authHeaders(token) });
 }
 
 // ---------------------------------------------------------------------------

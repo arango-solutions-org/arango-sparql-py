@@ -215,7 +215,7 @@ def test_every_route_is_open_refused_or_served_exactly_once() -> None:
     for key in keys:
         assert sum(key in group for group in lists) == 1, key
     assert set(keys) == set().union(*lists)
-    assert (len(control_plane.OPEN), len(control_plane.REFUSED), len(control_plane.SERVED)) == (3, 8, 30)
+    assert (len(control_plane.OPEN), len(control_plane.REFUSED), len(control_plane.SERVED)) == (3, 8, 31)
     assert any(isinstance(r, APIRoute) and r.path == "/execute-aql" for r in app.routes)
 
 

@@ -482,6 +482,22 @@ class SchemaIntrospectResponse(BaseModel):
     editor_vocab_v2: EditorVocabV2 | None = None
 
 
+class SampleQueryModel(BaseModel):
+    """One sample of ``GET /sample-queries`` (PRD §10.7)."""
+
+    id: str
+    description: str
+    category: str
+    sparql: str
+
+
+class SampleQueriesResponse(BaseModel):
+    """Response body for ``GET /sample-queries``: the first is the simplest."""
+
+    status: Literal["ready", "pending"] = "ready"
+    queries: list[SampleQueryModel] = Field(default_factory=list)
+
+
 class SchemaPropertiesResponse(BaseModel):
     """Response body for ``GET /schema/properties`` (PRD §6.4 row 2).
 

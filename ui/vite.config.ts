@@ -9,7 +9,7 @@ import tailwindcss from "@tailwindcss/vite";
 // real backend routes (NL pipeline: `/nl-translate`, `/nl-execute`,
 // `/nl-explain`, `/nl-samples`; named-graph scoping: `/graphs`,
 // `/session/graph`; OWL roundtrip: `/mapping/import-owl`,
-// `/mapping/export-owl`; sample corpus: `/sample-queries`). Any request
+// `/mapping/export-owl`; where to start: `/sample-queries`, `/examples`). Any request
 // that isn't proxied falls through to the Vite dev server and 404s, so
 // this list must track the service routes.
 //
@@ -37,6 +37,7 @@ const proxiedPaths = [
   "/schema",
   "/mapping",
   "/sample-queries",
+  "/examples",
   "/health",
 ];
 
