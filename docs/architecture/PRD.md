@@ -2076,6 +2076,14 @@ give the same AQL for the same query and ontology.
 - With no session, or while the first analysis runs, an RPC route refuses the
   search with `E_SEARCH_INDEX_MISSING` and says to connect or retry. `/sparql`
   answers `503` then, as for any query (§5.2).
+- **On the command line** (✅, `cli.py`), `arango-sparql-py translate query.rq
+  --mapping-file schema.json` gives the AQL of `/translate` without a session. The
+  file is a saved answer of `/schema/introspect`, or the mapping alone, and is what
+  names the views and indexes. `--ontology` supplies the ontology a request would,
+  and `--tenant` the tenant. A vector search still asks the embedding provider, if
+  one is enabled. The AQL goes to standard output, and advisories and refusals,
+  with their codes, to standard error. Without a mapping file a search is refused
+  with `E_PREDICATE`.
 - **Known limits.** A project's mapping under a control plane (§8.7) is an
   imported ontology, which records no indexes, so both searches are refused there. A
   BM25 score is computed from the statistics of the whole view, so its value
@@ -2085,7 +2093,8 @@ give the same AQL for the same query and ontology.
 - **Tested** on each route in `tests/sparql_protocol/test_search.py`, and on
   ArangoDB, from `/connect` to the answers, in
   `tests/integration/test_search_service_live.py` and
-  `test_near_text_service_live.py`. The provider is tested against a server on
+  `test_near_text_service_live.py`. The command line is compared with `/translate`
+  in the first two. The provider is tested against a server on
   localhost, in `tests/service/test_embeddings.py`.
 
 #### 6.9.5 Which properties can be searched

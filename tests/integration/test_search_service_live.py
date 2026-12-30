@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any, NamedTuple
 
 import pytest
@@ -18,6 +19,7 @@ from rdflib import Graph, URIRef
 
 from arango_sparql.schema import analyzer_available
 from arango_sparql.service.protocol.service_description import SD_NAMESPACE
+from tests.helpers import cli
 from tests.helpers import field_service as fs
 from tests.integration.conftest import (
     DEFAULT_ARANGO_PASSWORD,
@@ -136,6 +138,21 @@ def test_sparql_translate_and_execute_agree(connected: Connected, question: dict
     found = _keys(row["x"]["value"] for row in r.json()["results"]["bindings"])
     assert sorted(found) == sorted(question["answer"])
     assert sorted(_keys(row["x"] for row in executed["bindings"])) == sorted(found)
+
+
+def test_the_command_line_finds_the_same_from_the_saved_schema(connected: Connected, tmp_path: Path) -> None:
+    """Translated with no session, from the analysis alone; without its OWL,
+    which ``/schema/introspect`` leaves out unless asked."""
+    saved = connected.client.get("/schema/introspect", headers=connected.headers).json()
+    ontology = tmp_path / "ontology.ttl"
+    ontology.write_text(fs.ontology(connected.layout), encoding="utf-8")
+    (question,) = [q for q in QUESTIONS if q["id"] == "T1"]
+    sparql = fs.PREFIXES + question["sparql"]
+    result = cli.translate(tmp_path, sparql, "--ontology", str(ontology), mapping=saved)
+    assert result.exit_code == 0, result.output
+    asked = connected.post("/execute", sparql, ontology=ontology.read_text(encoding="utf-8")).json()
+    assert result.stdout == cli.printed(asked["aql"], asked["bind_vars"])
+    assert sorted(_keys(row["x"] for row in asked["bindings"])) == sorted(question["answer"])
 
 
 def test_the_service_description_lists_the_search(connected: Connected) -> None:

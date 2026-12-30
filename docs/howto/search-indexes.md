@@ -118,3 +118,19 @@ It runs in the background. `warming` is `true` in the answer until it is done.
 Then the Service Description (`GET /sparql` with no query) lists
 `sd:propertyFeature <urn:arango-sparql:fn#matchesText>`, and `…#nearText` where a
 provider is set up.
+
+## Translate on the command line
+
+To see the AQL of a search without a session, save the schema once and pass it:
+
+```bash
+curl -H "X-Arango-Session: $TOKEN" "http://localhost:8000/schema/introspect?include_owl=true" > schema.json
+arango-sparql-py translate query.rq --mapping-file schema.json
+```
+
+- This needs the `cli` and `service` extras. No database is contacted.
+- Save the schema again after adding an index.
+- `schema.json` names your collections, fields and views, so treat it as internal.
+- `fn:nearText` still sends its text to the embedding provider, with the same
+  `EMBEDDING_*` settings as the service.
+- `--ontology` takes your own ontology, and `--tenant` one tenant's name.
