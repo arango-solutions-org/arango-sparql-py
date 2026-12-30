@@ -138,8 +138,9 @@ such a query runs and can match differently. Some builtins return a value where
 SPARQL raises a type error (issues #82, #255).
 
 **Dataset clauses:** `FROM` and `FROM NAMED` are **ignored, with a
-`W_DATASET_CLAUSE_IGNORED` warning**: the query reads the whole dataset. Use a
-`GRAPH` pattern to read one named graph.
+`W_DATASET_CLAUSE_IGNORED` warning**: the query reads the whole dataset. So are
+the protocol's `default-graph-uri` and `named-graph-uri` parameters on `/sparql`.
+Use a `GRAPH` pattern to read one named graph.
 
 **Search extensions** (not part of SPARQL 1.1; contract in PRD §6.9):
 

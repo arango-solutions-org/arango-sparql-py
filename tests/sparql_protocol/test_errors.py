@@ -277,6 +277,62 @@ def test_an_ignored_dataset_clause_emits_a_warning_header(
     assert resp.headers["X-Schema-Warnings-Count"] == "0"
 
 
+_GRAPH_PARAMS_IGNORED = (
+    '299 - "W_DATASET_CLAUSE_IGNORED default-graph-uri and named-graph-uri are not applied"'
+)
+
+
+@pytest.mark.parametrize("name", ["default-graph-uri", "named-graph-uri"])
+@pytest.mark.parametrize("sent", ["get", "form", "form with URL parameter", "body with URL parameter"])
+def test_ignored_graph_parameters_emit_a_warning_header(
+    client: TestClient, session_token: str, name: str, sent: str
+) -> None:
+    """The protocol's own way to choose graphs is not applied either, wherever
+    the request may put it."""
+    set_aql_rows(session_token, [{"x": "http://ex.org/A"}])
+    graph, headers = {name: "http://ex.org/gr\u00e4ph"}, {"X-Arango-Session": session_token}
+    if sent == "get":
+        resp = client.get("/sparql", params={"query": SELECT_QUERY, **graph}, headers=headers)
+    elif sent == "form":
+        resp = client.post("/sparql", data={"query": SELECT_QUERY, **graph}, headers=headers)
+    elif sent == "form with URL parameter":
+        resp = client.post("/sparql", params=graph, data={"query": SELECT_QUERY}, headers=headers)
+    else:
+        headers["Content-Type"] = "application/sparql-query"
+        resp = client.post("/sparql", params=graph, content=SELECT_QUERY, headers=headers)
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["Warning"] == _GRAPH_PARAMS_IGNORED
+
+
+def test_a_graph_parameter_and_a_from_clause_are_both_reported(
+    client: TestClient, session_token: str
+) -> None:
+    resp = client.get(
+        "/sparql",
+        params={
+            "query": SELECT_QUERY.replace("WHERE", "FROM <http://ex.org/g> WHERE"),
+            "named-graph-uri": "http://ex.org/h",
+        },
+        headers={"X-Arango-Session": session_token},
+    )
+    clause = '299 - "W_DATASET_CLAUSE_IGNORED FROM and FROM NAMED are not applied"'
+    assert resp.headers["Warning"] == f"{clause}, {_GRAPH_PARAMS_IGNORED}"
+
+
+@pytest.mark.parametrize("method", ["get", "post"])
+def test_a_graph_parameter_without_a_value_is_no_choice(
+    client: TestClient, session_token: str, method: str
+) -> None:
+    sent = {"query": SELECT_QUERY, "default-graph-uri": ""}
+    headers = {"X-Arango-Session": session_token}
+    if method == "get":
+        resp = client.get("/sparql", params=sent, headers=headers)
+    else:
+        resp = client.post("/sparql", data=sent, headers=headers)
+    assert resp.status_code == 200, resp.text
+    assert "Warning" not in resp.headers
+
+
 # ---------------------------------------------------------------------------
 # 401 — Auth required in public mode (PRD §5.2 row 9)
 # ---------------------------------------------------------------------------
