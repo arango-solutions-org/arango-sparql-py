@@ -81,7 +81,7 @@ dense = [
 
 [[package]]
 name = "arango-sparql-py"
-version = "0.17.0"
+version = "0.18.0"
 source = { editable = "." }
 dependencies = [
     { name = "arango-query-core" },
@@ -1852,7 +1852,7 @@ wheels = [
 
 [[package]]
 name = "python-arango"
-version = "8.3.3"
+version = "8.3.8"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "packaging" },
@@ -1861,9 +1861,9 @@ dependencies = [
     { name = "requests-toolbelt" },
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7f/c6/482b66f5acede5556ebc3723fc15b386b1d3bb119bc37e275e46b9735fad/python_arango-8.3.3.tar.gz", hash = "sha256:399df2edb2f52d50ec41c9115ac20b46550a4808edf76450d77cdf36efeb0cf2", size = 155272, upload-time = "2026-06-01T11:18:39.92Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/60/49/fa6437121dc48fed84f4efe64cbae915bdd98fc40fda2d75a4fa12cfa5d4/python_arango-8.3.8.tar.gz", hash = "sha256:7d0873102f0fce5d322aef651b13058ac61f56eb34762cdff81f0532e19e01ad", size = 166898, upload-time = "2026-11-26T07:04:04.48Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/33/b0/99c4e9ddaa192dab822718fbc5ef558d240fee7bf576142b19a6ba207937/python_arango-8.3.3-py3-none-any.whl", hash = "sha256:c09bc68a9a331a772d6e4fdcbf16a5ef64c3038f90833e834492da6041463408", size = 116346, upload-time = "2026-06-01T11:18:38.684Z" },
+    { url = "https://files.pythonhosted.org/packages/17/fc/9c12022d50203b81e9aa480c52bd964fc0ef33808b6d786007f1d61f69d6/python_arango-8.3.8-py3-none-any.whl", hash = "sha256:f19f437eb9169b5b1e9e9accdafa14d22bce666136d026b0566903149a606be6", size = 116810, upload-time = "2026-11-26T07:04:03.076Z" },
 ]
 
 [[package]]
