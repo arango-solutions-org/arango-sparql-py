@@ -3,7 +3,9 @@
 Per ``.cursor/rules/300-nl2sparql.mdc``:
 
 * The schema context is the **OWL ontology in Turtle** — LLMs read
-  Turtle far better than JSON-LD or XML.
+  Turtle far better than JSON-LD or XML. Its ``phys:`` storage annotations
+  are taken out first (``conceptual.py``; PRD §17.4): the model names
+  concepts, and the translator alone knows how they are stored.
 * The system prompt pins the dialect to **SPARQL 1.1**, forbids
   vendor extensions, requires fully-qualified IRIs (no bare prefixes
   the model invents), and constrains output to a fenced
@@ -23,6 +25,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from .conceptual import conceptual_ontology
+
 # Reserved for future few-shot insertion — see rule 300 §"Prompt construction".
 _FEWSHOT_LIMIT = 3
 
@@ -30,7 +34,6 @@ _SYSTEM_PROMPT = """You are a SPARQL 1.1 expert. Given a natural-language questi
 
 Rules:
 - Use ONLY classes and properties declared in the ontology below or listed in the schema summary.
-- Terms in the `phys:` namespace (phys:typeValue, phys:collectionName, phys:mappingStyle, …) are storage annotations that describe how each class is stored. They are NOT data: never use them as predicates.
 - Use SPARQL 1.1 syntax (SELECT / WHERE / FILTER / OPTIONAL / UNION / GROUP BY / ORDER BY / LIMIT, etc.).
 - Do NOT use vendor extensions (no ArangoDB AQL, no Cypher, no SQL).
 - Use fully-qualified IRIs or declare PREFIX directives for every prefix you use. Do NOT invent prefix bindings.
@@ -108,7 +111,7 @@ class PromptBuilder:
         ]
 
     def _ontology_block(self) -> str:
-        return self.ontology_ttl.strip() or "# (no ontology supplied)"
+        return conceptual_ontology(self.ontology_ttl) or "# (no ontology supplied)"
 
     def _render_schema_summary_section(self) -> str:
         return f"## Schema summary\n{self.schema_summary.strip()}"

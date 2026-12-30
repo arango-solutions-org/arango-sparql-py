@@ -2216,7 +2216,7 @@ deliberate differences enumerated below.
 | Concern | Decision |
 | --- | --- |
 | Output language | Any SPARQL 1.1 query form. A generated SPARQL Update fails translation (422, §8.6 T9), so `/nl-translate` is read-only |
-| Schema delivery to the LLM | The ontology Turtle **as supplied, including its `phys:` storage annotations** (collection names, mapping styles), then a conceptual summary (§7.2) that carries none. The system prompt says `phys:` terms are not data. No stored values, rows or credentials are sent. **Not built:** removing the `phys:` annotations before the call (§17.4). |
+| Schema delivery to the LLM | The ontology Turtle **without its `phys:` storage annotations** (`nl2sparql/conceptual.py::conceptual_ontology`), then a conceptual summary (§7.2) that carries none either. A refusal sent back for repair names no collection or field (`redact_storage_names`). No stored values, rows or credentials are sent (§17.4). The translator still uses the full mapping. |
 | LLM prompt-prefix caching | The stable system text and the ontology come first, so OpenAI's automatic prefix cache (≥1024 tokens) hits across NL turns. The Anthropic client sets no `cache_control`, so nothing is cached there. `cached_tokens` is on the `llm_call` log line (§9.2), not in the response. |
 | Repair loop | Up to `max_repairs` round-trips per request (default 2, at most 5, lowered by the operator's `NL2SPARQL_MAX_REPAIRS_CAP`; see §7.3 for the algorithm and the budget). Each repair feeds the LLM the previous SPARQL plus the `SparqlError.code` + sanitised message. |
 | Provider selection | Env-driven. `NL2SPARQL_PROVIDER` takes precedence over the Cypher-style `LLM_PROVIDER` so a single-shell setup that already configured the Cypher service doesn't need duplicate vars. |
@@ -2232,13 +2232,14 @@ Every NL call assembles the prompt from four blocks **in this order**
 1. SYSTEM block
    ─────────────
    "You are a SPARQL 1.1 expert. …" with the rules: only classes and
-    properties the ontology or the summary declares, `phys:` terms are
-    not data, SPARQL 1.1 only, declared prefixes, one query in a fenced
-    ```sparql block (`prompt.py::_SYSTEM_PROMPT`).
+    properties the ontology or the summary declares, SPARQL 1.1 only,
+    declared prefixes, one query in a fenced ```sparql block
+    (`prompt.py::_SYSTEM_PROMPT`).
 
 2. SCHEMA block (see §17.4)
    ────────────────────────
-   The ontology Turtle as supplied, then a "## Schema summary" built from the
+   The ontology Turtle without its `phys:` annotations (as supplied when it
+   has none), then a "## Schema summary" built from the
    analyzer's mapping — each class with up to 8 of its data properties,
    then each relationship, all as prefixed names in the ontology's `:`
    namespace (the summary has no collection names, mapping styles or phys: terms):
@@ -5383,17 +5384,28 @@ The NL pipeline (§7) sends user-supplied prompts to an external LLM
 provider (OpenAI / Anthropic / OpenRouter). The data sent:
 
 * The user's natural-language prompt verbatim.
-* The conceptual schema for the active tenant (class names, property
-  names, cardinality hints).
+* The conceptual schema for the active tenant: class and property names,
+  their labels, comments, domains and ranges, and cardinality where the
+  ontology declares it (`owl:FunctionalProperty`).
 * On a repair, the query the model wrote and the sanitised error.
-* **NEVER**: tenant data, query results, JWTs, ArangoDB credentials,
-  raw OWL turtle (only the conceptual half of the `MappingBundle`).
+* **NEVER**: tenant data, query results, JWTs, ArangoDB credentials, or how the
+  schema is stored: collection names, mapping styles, type and tenant field
+  names.
 
-**As built, the last item is not met.** The prompt holds the ontology Turtle as
-supplied, with its `phys:` annotations: collection names, mapping styles, type
-and tenant field names (`nl2sparql/prompt.py`; §7.2). The rest of the list
-holds. **Not built:** stripping the `phys:` terms before the call. `/nl-samples`
-already sends class and relationship names only.
+How the last item is met (`nl2sparql/conceptual.py`):
+* **The ontology** is sent without any triple that has a term in a physical
+  namespace (`phys:`, in every spelling the resolver reads, or under the prefix
+  `phys`). It is written out again, so its `#` comments go too. A Turtle with
+  no such term is sent as supplied, and one that does not parse is left out
+  with a warning in the log.
+* **A refusal** sent back for repair has the mapping's collection names, field
+  names, label values and mapping styles replaced by `(storage name withheld)`.
+  The caller's error keeps them. A parse error is sent as it is, because it is
+  about the model's own query.
+* **What this does not cover:** a storage name an author writes in an
+  `rdfs:label` or `rdfs:comment`, which is sent like any other. A class or
+  property may also be named like the collection or field that stores it.
+* `/nl-samples` sends class and relationship names only.
 
 Two more paths reach an LLM provider, neither through the `/nl-*` routes and
 both off unless an operator starts them: the schema analyzer, when

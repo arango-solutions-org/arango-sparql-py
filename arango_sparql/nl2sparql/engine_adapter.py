@@ -68,9 +68,10 @@ if TYPE_CHECKING:
     from arango_query_core.nl import ClassPathIndex, PredicateIndex
 
 from ..api import translate as _api_translate
-from ..errors import SparqlError, UnsupportedSparqlError
+from ..errors import SparqlError, SparqlParseError, UnsupportedSparqlError
 from ..translate.resolver import SchemaResolver
 from .client import LLMClient
+from .conceptual import redact_storage_names
 from .cost import estimate_llm_cost_usd
 from .models import LLMCallRecord, LLMResponse
 from .prompt import PromptBuilder, extract_sparql_from_response
@@ -338,10 +339,18 @@ class SparqlAdapter:
         # ValidationResult (code + error), not a SparqlError, so reconstruct
         # the matching error type — this preserves the exact ``[CODE] msg`` +
         # SPARQL-1.1 hint wording the repair-loop tests assert on.
+        #
+        # This text goes to the LLM provider, so it names no collection or
+        # field (PRD §17.4). ``failure.error``, which the caller sees, is left
+        # as it is. A parse error is about the query alone: it quotes only
+        # what the model wrote, which the model needs to see.
+        message = failure.error
+        if failure.code != SparqlParseError.code:
+            message = redact_storage_names(message, self.resolver)
         if failure.code == UnsupportedSparqlError.code:
-            error: SparqlError = UnsupportedSparqlError(failure.error)
+            error: SparqlError = UnsupportedSparqlError(message)
         else:
-            error = SparqlError(failure.error, code=failure.code or SparqlError.code)
+            error = SparqlError(message, code=failure.code or SparqlError.code)
         return format_repair_context(error)
 
     def guardrails(self, query: str, context: dict) -> GuardrailVerdict:  # seam 5

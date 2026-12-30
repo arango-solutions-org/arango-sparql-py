@@ -29,6 +29,10 @@ and grounding indexes are shared with `arango-cypher-py` in
 - Always provide the **OWL ontology in Turtle (`.ttl`)** as the schema
   context. LLMs read Turtle far better than JSON-LD or XML. Generate
   Turtle from the mapping (`arango_sparql/translate/owl.py`).
+- **No storage name goes to the provider** (PRD §17.4): the prompt's
+  ontology has no `phys:` annotations, and a repair hint names no
+  collection or field (`nl2sparql/conceptual.py`). A new text sent to the
+  model goes through the same two functions.
 - Prompt header: pin the SPARQL dialect (`SPARQL 1.1`), forbid vendor
   extensions, require fully-qualified IRIs (no bare prefixes the model
   invents), and constrain output to a fenced ```sparql``` block.
