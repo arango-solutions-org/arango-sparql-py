@@ -8,12 +8,15 @@
 // the schema context `App` sets from `/schema/introspect`'s editor
 // vocabulary — the same per-class list the NL prompt is grounded on.
 
-import type {
-  Completion,
-  CompletionContext,
-  CompletionResult,
+import {
+  pickedCompletion,
+  type Completion,
+  type CompletionContext,
+  type CompletionResult,
 } from "@codemirror/autocomplete";
-import { core, type EditorVocab, type HoverInfo } from "./sparqlEditorCore";
+import type { Diagnostic } from "@codemirror/lint";
+import type { EditorView } from "@codemirror/view";
+import { core, type EditorVocab, type HoverInfo, type Suggestion } from "./sparqlEditorCore";
 
 export type { EditorVocab } from "./sparqlEditorCore";
 
@@ -83,11 +86,17 @@ export function sparqlCompletionSource(
     conceptPrefixes: WORKBENCH_CONCEPT_PREFIXES,
   });
   if (!result) return null;
+  // With no word typed yet, the core offers what can go here. Opening a menu
+  // after every space would be in the way, so that waits for Ctrl-Space, except
+  // just inside a bracket, where a search takes few properties.
+  if (result.from === result.to && !context.explicit && doc[context.pos - 1] !== "(") return null;
   const options: Completion[] = result.items.map((item) => ({
     label: item.insert,
     displayLabel: item.label,
     detail: item.hint,
     type: item.type,
+    ...(item.info ? { info: item.info } : {}),
+    ...(item.caret === undefined ? {} : { apply: applyExtension(item) }),
   }));
   // `filter: false`: the core has already filtered and ranked the items (the
   // subject's own properties first), and CodeMirror then keeps that order
@@ -96,15 +105,44 @@ export function sparqlCompletionSource(
   return { from: result.from, to: result.to, options, filter: false };
 }
 
+/** Inserts a search extension: its template with the caret where the user
+ * writes next, and the prefixes it needs on top, as one undo step. */
+function applyExtension(item: Suggestion) {
+  return (view: EditorView, completion: Completion, from: number, to: number): void => {
+    const lines = (item.prefixes ?? [])
+      .map((p) => core.prefixLine(p.prefix, p.iri) + "\n")
+      .join("");
+    view.dispatch({
+      changes: [
+        { from: 0, insert: lines },
+        { from, to, insert: item.insert },
+      ],
+      selection: { anchor: lines.length + from + (item.caret ?? item.insert.length) },
+      scrollIntoView: true,
+      userEvent: "input.complete",
+      annotations: pickedCompletion.of(completion),
+    });
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Mistakes in searches (thin glue over the core's `diagnose`)
+// ---------------------------------------------------------------------------
+
+export function sparqlDiagnostics(doc: string): Diagnostic[] {
+  return core.diagnose(doc, _vocab, { conceptPrefixes: WORKBENCH_CONCEPT_PREFIXES });
+}
+
 // ---------------------------------------------------------------------------
 // Hover: expand the CURIE under the cursor to its full IRI
 // ---------------------------------------------------------------------------
 
 /**
  * The CURIE at `pos` and its expanded IRI (document prefixes override the
- * well-known ones), or null off a resolvable CURIE. Pure so the DOM
+ * well-known ones), or null off a resolvable CURIE. On a search extension it
+ * also has the signature and what it does. Pure so the DOM
  * `hoverTooltip` wrapper in `SparqlEditor` stays trivial.
  */
 export function sparqlHoverInfo(doc: string, pos: number): HoverInfo | null {
-  return core.hoverInfo(doc, pos);
+  return core.hoverInfo(doc, pos, _vocab);
 }

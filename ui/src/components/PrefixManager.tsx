@@ -4,11 +4,14 @@ import {
   resolvableMissingDeclarations,
   prefixLine,
   WELL_KNOWN_PREFIXES,
+  type EditorVocab,
 } from "../lang/sparqlComplete";
 
 interface Props {
   value: string;
   onChange: (next: string) => void;
+  /** Its search extensions have prefixes of their own (`fn:`). */
+  vocab: EditorVocab | null;
 }
 
 // WP-UI-EDITOR: compact prefix-management popover for the SPARQL pane.
@@ -16,14 +19,14 @@ interface Props {
 // resolvable ones (well-known IRIs) with one click, plus browse/add any
 // well-known prefix that isn't declared yet. Declarations are prepended so
 // they always precede the query body.
-export default function PrefixManager({ value, onChange }: Props) {
+export default function PrefixManager({ value, onChange, vocab }: Props) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
   const declared = useMemo(() => parsePrefixes(value), [value]);
   const { resolvable, unknown } = useMemo(
-    () => resolvableMissingDeclarations(value),
-    [value],
+    () => resolvableMissingDeclarations(value, vocab),
+    [value, vocab],
   );
 
   const addable = useMemo(

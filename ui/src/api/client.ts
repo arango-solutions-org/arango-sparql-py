@@ -486,6 +486,9 @@ export interface SchemaIntrospectResponse {
   /** Editor vocabulary v1 for SPARQL completion (issue #68); null while
    * pending or when the ontology names no default `:` namespace. */
   editor_vocab?: EditorVocab | null;
+  /** Version 2: the same, with the search extensions this database answers.
+   * An older service does not send it. */
+  editor_vocab_v2?: EditorVocab | null;
 }
 
 function qs(params: Record<string, string | number | boolean | undefined>): string {

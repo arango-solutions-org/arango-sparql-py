@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -320,6 +321,24 @@ def test_the_introspected_schema_shows_the_link(client, token, provider) -> None
     r = client.get("/schema/introspect", headers={"X-Arango-Session": token})
     ticket = r.json()["mapping"]["physicalMapping"]["entities"]["Ticket"]
     assert ticket["properties"]["bodyEmbedding"]["embedding"] == {"of": "body", "space": "tickets-v1"}
+
+
+@pytest.mark.parametrize("enabled", ["true", "false"])
+def test_the_editor_is_told_what_can_be_searched_here(client, token, provider, monkeypatch, enabled) -> None:
+    """``fn:nearText`` stays described without a provider, so that the editor
+    can say why it is no use, and names no property."""
+    monkeypatch.setenv("EMBEDDING_ENABLED", enabled)
+    conceptual = {"entities": [{"name": "Ticket", "properties": [{"name": "body"}, {"name": "name"}]}]}
+    _schema._resolve_schema_cache().put("test_db", replace(_analysis(), conceptual_schema=conceptual))
+    shown = client.get("/schema/introspect", headers={"X-Arango-Session": token}).json()
+    version_2 = shown["editor_vocab_v2"]
+    assert {k: v for k, v in version_2.items() if k != "extensions"} == shown["editor_vocab"]
+    searches = {e["name"]: e["properties"] for e in version_2["extensions"] if e["kind"] == "predicate"}
+    assert searches == {
+        "matchesText": ["Ticket.body"],
+        "nearText": ["Ticket.body"] if enabled == "true" else [],
+    }
+    assert "ticket_texts" not in json.dumps(version_2) and "text_body" not in json.dumps(version_2)
 
 
 def test_calls_to_the_provider_are_counted_by_model(client, token, provider) -> None:

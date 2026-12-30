@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
+import type { EditorView } from "@codemirror/view";
 import {
   formatSparql,
   sparqlCompletionSource,
@@ -14,6 +15,7 @@ import {
   expandCurie,
   extractVars,
   prefixLine,
+  sparqlDiagnostics,
   sparqlHoverInfo,
   setSparqlSchemaContext,
   WELL_KNOWN_PREFIXES,
@@ -217,6 +219,81 @@ describe("sparqlCompletionSource", () => {
     expect(labels("SEL")).toEqual(["SELECT"]);
     expect(labels("SELECT ?person WHERE { ?per")).toEqual(["?person"]);
     expect(labels("SELECT * WHERE { ?s fo")).toContain("foaf:");
+  });
+});
+
+describe("search extensions (vocabulary v2)", () => {
+  const SEARCH: EditorVocab = {
+    base: "http://example.org/onto#",
+    classes: { Ticket: { props: ["body"], source: "arangodb:db", kind: "arangodb" } },
+    extensions: [
+      {
+        name: "matchesText",
+        prefix: "fn",
+        namespace: "urn:arango-sparql:fn#",
+        kind: "predicate",
+        properties: ["Ticket.body"],
+        arguments: [
+          { name: "property", optional: false, values: [] },
+          { name: "words", optional: false, values: [] },
+        ],
+        signature: 'fn:matchesText (:property "words")',
+        template: '<urn:arango-sparql:fn#matchesText> ({property} "{caret}")',
+        doc: "Finds words.",
+      },
+    ],
+  };
+
+  it("inserts a search with the caret in its text and the prefixes on top, in one step", () => {
+    setSparqlSchemaContext(SEARCH);
+    const doc = "SELECT * WHERE { ?t a :Ticket ; fn:m";
+    const state = EditorState.create({ doc });
+    const result = sparqlCompletionSource(new CompletionContext(state, doc.length, false));
+    const option = result!.options[0];
+    expect(option.info).toContain("Finds words.");
+    const steps: EditorState[] = [];
+    const view = { dispatch: (spec: object) => steps.push(state.update(spec).state) };
+    (option.apply as (v: EditorView, c: object, from: number, to: number) => void)(
+      view as unknown as EditorView,
+      option,
+      result!.from,
+      doc.length,
+    );
+    expect(steps).toHaveLength(1);
+    const text = steps[0].doc.toString();
+    expect(text).toBe(
+      "PREFIX fn: <urn:arango-sparql:fn#>\nPREFIX : <http://example.org/onto#>\n" +
+        'SELECT * WHERE { ?t a :Ticket ; fn:matchesText (:body "")',
+    );
+    expect(steps[0].selection.main.head).toBe(text.length - '")'.length);
+  });
+
+  it("opens no menu after a space until it is asked to, but does inside a search's bracket", () => {
+    setSparqlSchemaContext(SEARCH);
+    const ask = (doc: string, explicit: boolean) =>
+      sparqlCompletionSource(
+        new CompletionContext(EditorState.create({ doc }), doc.length, explicit),
+      );
+    expect(ask("SELECT * WHERE { ?t a :Ticket ; ", false)).toBeNull();
+    expect(ask("SELECT * WHERE { ?t a :Ticket ; ", true)?.options).toHaveLength(1);
+    expect(ask("SELECT * WHERE { ?t a :Ticket ; fn:matchesText (", false)?.options[0].label).toBe(
+      ":body",
+    );
+  });
+
+  it("marks a mistake and explains a search on hover, on the schema it was given", () => {
+    const doc = "SELECT * WHERE { ?t a :Ticket ; fn:nope (:body) }";
+    expect(sparqlDiagnostics(doc)).toEqual([]);
+    setSparqlSchemaContext(SEARCH);
+    expect(sparqlDiagnostics(doc)).toEqual([
+      {
+        from: doc.indexOf("fn:nope"),
+        to: doc.indexOf("fn:nope") + "fn:nope".length,
+        severity: "error",
+        message: "fn:nope does not exist here. There is fn:matchesText.",
+      },
+    ]);
+    expect(sparqlHoverInfo("?t fn:matchesText (", 8)?.doc).toBe("Finds words.");
   });
 });
 

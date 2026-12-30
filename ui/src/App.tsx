@@ -413,7 +413,7 @@ function Workbench() {
         type: "SCHEMA_LOADED",
         mapping: resp.mapping ?? null,
         summary: resp.summary ?? null,
-        editorVocab: resp.editor_vocab ?? null,
+        editorVocab: resp.editor_vocab_v2 ?? resp.editor_vocab ?? null,
         warnings: (resp.warnings ?? []).map((w) => ({
           code: w.code,
           message: w.message,
@@ -551,9 +551,13 @@ function Workbench() {
   // per-class list the NL prompt is grounded on, so completion never offers a
   // property on a class the model would not be told owns it.
   // Rebased onto the ontology NL requests carry, as the NL route reads it.
+  const editorVocab = useMemo(
+    () => vocabForOntology(state.schema.editorVocab, state.ontologyTtl),
+    [state.schema.editorVocab, state.ontologyTtl],
+  );
   useEffect(() => {
-    setSparqlSchemaContext(vocabForOntology(state.schema.editorVocab, state.ontologyTtl));
-  }, [state.schema.editorVocab, state.ontologyTtl]);
+    setSparqlSchemaContext(editorVocab);
+  }, [editorVocab]);
 
   // Pretty-print with the shared formatter (the fabric demo's Format button
   // runs the same one). It returns a query with # comments unchanged.
@@ -982,6 +986,7 @@ function Workbench() {
         </button>
         <PrefixManager
           value={state.sparql}
+          vocab={editorVocab}
           onChange={(v) => dispatch({ type: "SET_SPARQL", sparql: v })}
         />
       </div>
@@ -989,6 +994,7 @@ function Workbench() {
         <div className="flex-1 min-w-0 min-h-0 overflow-hidden">
           <SparqlEditor
             value={state.sparql}
+            vocab={editorVocab}
             onChange={(v) => dispatch({ type: "SET_SPARQL", sparql: v })}
             onTranslate={handleTranslate}
             onExecute={handleExecute}
