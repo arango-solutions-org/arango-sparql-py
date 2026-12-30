@@ -12,7 +12,9 @@ globs:
 - Markers (declared in `pyproject.toml`):
   - `integration` — requires a running ArangoDB, and a local one: a
     non-loopback `ARANGO_URL` is refused unless `ARANGO_TEST_ALLOW_REMOTE=1`
-    (`tests/integration/conftest.py::refuse_remote_target`). The service's
+    (`tests/integration/conftest.py::refuse_remote_target`). That conftest
+    also skips every test in `tests/integration/` unless `RUN_INTEGRATION=1`;
+    a live test elsewhere calls `integration_enabled()` itself. The service's
     `load_dotenv()` can pull a developer's `.env` cluster into the test
     process; code that reads the target at run time uses `pinned_target_env()`.
   - `w3c` — W3C SPARQL 1.1 DAWG harness.

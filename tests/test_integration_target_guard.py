@@ -8,7 +8,10 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
+import sys
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -69,6 +72,36 @@ def test_integration_mode_off_checks_nothing(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.delenv("RUN_INTEGRATION", raising=False)
     monkeypatch.setattr(integration, "DEFAULT_ARANGO_URL", "https://cluster.example:8529")
     assert integration.integration_enabled() is False
+
+
+#: A live test that takes no fixture and has no gate of its own.
+_UNGATED = (
+    "tests/integration/test_label_arrays_live.py"
+    "::test_the_analyzer_and_the_translator_read_label_arrays_end_to_end"
+)
+
+
+@pytest.mark.parametrize(
+    ("run_integration", "outcome", "why"),
+    [(None, "1 skipped", "set RUN_INTEGRATION=1"), ("1", "1 error", "RemoteTestTargetError")],
+)
+def test_a_live_test_without_its_own_gate_is_still_gated(
+    run_integration: str | None, outcome: str, why: str
+) -> None:
+    env = {k: v for k, v in os.environ.items() if k not in ("RUN_INTEGRATION", integration.ALLOW_REMOTE_ENV)}
+    env["ARANGO_URL"] = "http://cluster.invalid:8529"  # reserved name: never resolves
+    if run_integration:
+        env["RUN_INTEGRATION"] = run_integration
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", _UNGATED, "-q", "-rs", "-p", "no:cacheprovider"],
+        cwd=Path(__file__).resolve().parent.parent,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert outcome in run.stdout, run.stdout + run.stderr
+    assert why in run.stdout
 
 
 def test_the_nested_live_run_gets_this_runs_target_not_a_loaded_env(monkeypatch: pytest.MonkeyPatch) -> None:

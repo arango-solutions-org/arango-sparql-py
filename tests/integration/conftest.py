@@ -175,6 +175,19 @@ def integration_enabled() -> bool:
     return True
 
 
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup() -> None:
+    """Gate every test in this folder, before any of its fixtures run.
+
+    Each module used to be trusted to call :func:`integration_enabled`
+    itself. One test did not, so it ran with live tests switched off and
+    created and dropped a database on whatever ``ARANGO_URL`` named, without
+    the :func:`refuse_remote_target` check.
+    """
+    if not integration_enabled():
+        pytest.skip("set RUN_INTEGRATION=1 to enable integration tests")
+
+
 def arangodb_reachable(
     host: str = DEFAULT_ARANGO_HOST,
     port: int = DEFAULT_ARANGO_PORT,
