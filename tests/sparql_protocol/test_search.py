@@ -24,6 +24,7 @@ from arango_sparql.service.routes import schema as _schema
 from arango_sparql.service.routes.nl import _llm_client_factory
 from arango_sparql.service.search import MATCHES_TEXT, NEAR_TEXT
 from arango_sparql.translate.mapping import MappingBundle, mapping_from_wire_dict
+from tests.helpers import cli
 from tests.helpers.embedding_server import EmbeddingServer, embedding_server
 
 from .conftest import _FakeAql, set_aql_rows
@@ -352,3 +353,19 @@ def test_calls_to_the_provider_are_counted_by_model(client, token, provider) -> 
     provider.status = 429
     _post(client, "/translate", token, NEAR.replace("zzfrustrated", "three"))
     assert (count("ok"), count("fail")) == (before[0] + 2, before[1] + 1)
+
+
+@pytest.mark.parametrize("sparql", [SEARCH, NEAR], ids=["text", "vector"])
+def test_the_command_line_translates_alike_from_the_saved_schema(
+    client, token, provider, tmp_path, sparql
+) -> None:
+    saved = client.get(
+        "/schema/introspect", params={"include_owl": True}, headers={"X-Arango-Session": token}
+    ).json()
+    asked = _post(client, "/translate", token, sparql).json()
+    result = cli.translate(tmp_path, sparql, mapping=saved)
+    assert result.exit_code == 0, result.output
+    assert result.stdout == cli.printed(asked["aql"], asked["bind_vars"])
+    assert [line.split(":")[0] for line in result.stderr.splitlines()] == [
+        w["code"] for w in asked["warnings"]
+    ]

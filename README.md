@@ -111,6 +111,9 @@ RUN_INTEGRATION=1 uv run pytest -q -m integration
 
 # 6. (optional) Translate a query file from the CLI
 uv run arango-sparql-py translate query.rq --ontology my-schema.ttl
+#    or with a saved answer of /schema/introspect, which text and vector
+#    search need (docs/howto/search-indexes.md)
+uv run arango-sparql-py translate query.rq --mapping-file schema.json
 ```
 
 > **Dedicated database (no manual setup).** Point `ARANGO_DB` at a

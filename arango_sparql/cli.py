@@ -3,15 +3,18 @@
 Mirrors ``arango_cypher.cli`` so cross-repo muscle memory works:
 
     arango-sparql-py translate <file.sparql> --ontology schema.ttl
+    arango-sparql-py translate <file.sparql> --mapping-file mapping.json
     arango-sparql-py serve --port 8000
     arango-sparql-py mine-examples --provider openai --db IAM --graph IAM_DEMO
 """
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -82,23 +85,64 @@ def _mining_client(name: str, model: str | None) -> Any:
     return client if getattr(client, "api_key", "") else None
 
 
-def _mining_resolver(bundle: Any) -> tuple[Any, str]:
+def _load_mapping(path: Path) -> Any:
+    """The mapping bundle of a ``--mapping-file``: mapping wire JSON, or a whole
+    ``GET /schema/introspect`` answer, which holds it under ``mapping``."""
+    from .translate.mapping import MappingError, MappingSource, mapping_from_wire_dict
+
+    wire = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(wire, dict) and "mapping" in wire:
+        wire = wire["mapping"]
+    if not wire:
+        raise MappingError(
+            "the file holds no mapping; if it is an answer of /schema/introspect, the analysis was still "
+            "running, so ask again"
+        )
+    return dataclasses.replace(
+        mapping_from_wire_dict(wire), source=MappingSource(kind="manual", notes=f"from {path}")
+    )
+
+
+def _bundle_resolver(bundle: Any, ontology: str | None = None) -> tuple[Any, str]:
     """``(resolver, ontology_turtle)`` built the way the Workbench translates.
 
-    The bundle's OWL (or, without one, the Turtle the Workbench's ontology
-    panel renders from the mapping) merged with the bundle's physical mapping
-    (``service/mapping.py::_resolver_from_request``), so an example verified
-    here translates the same way when a user runs it.
+    *ontology*, or else the bundle's OWL (or, without one, the Turtle the
+    Workbench's ontology panel renders from the mapping), merged with the
+    bundle's physical mapping (``service/mapping.py::_resolver_from_request``),
+    so a query translated here translates the same way when a user runs it.
+    Its search predicates use the text and vector indexes *bundle* records
+    (PRD §6.9.5).
     """
     from types import SimpleNamespace
 
     from .service.mapping import _resolver_from_request
     from .translate.owl import mapping_to_turtle
 
-    ttl = bundle.owl_turtle or mapping_to_turtle(bundle)
+    ttl = ontology or bundle.owl_turtle or mapping_to_turtle(bundle)
     return _resolver_from_request(
         SimpleNamespace(ontology_ttl=ttl, mapping=None), analyzer_bundle=bundle
     ), ttl
+
+
+def _translation_resolver(ontology: Path | None, mapping_file: Path | None, tenant: str | None) -> Any:
+    """The resolver of ``translate``: the ontology alone, or, with a mapping
+    file, the one the service would use on the database it describes."""
+    from rdflib import Graph
+
+    from .translate.resolver import SchemaResolver
+
+    if mapping_file is None:
+        graph = Graph()
+        if ontology:
+            graph.parse(ontology, format="turtle")
+        return SchemaResolver(ontology=graph)
+
+    with contextlib.redirect_stdout(sys.stderr):  # where the service, once imported, writes its log
+        from .service.mapping import with_inferred_tenants
+
+    bundle = _load_mapping(mapping_file)
+    resolver, _ = _bundle_resolver(bundle, ontology.read_text(encoding="utf-8") if ontology else None)
+    return with_inferred_tenants(resolver, bundle, tenant)
 
 
 try:
@@ -113,19 +157,47 @@ if typer is not None:
     @app.command()
     def translate(
         sparql_file: Path = typer.Argument(..., exists=True, readable=True),
-        ontology: Path | None = typer.Option(None, "--ontology", "-o", exists=True, readable=True),
+        ontology: Path | None = typer.Option(
+            None, "--ontology", "-o", exists=True, readable=True, help="Ontology (Turtle)"
+        ),
+        mapping_file: Path | None = typer.Option(
+            None,
+            "--mapping-file",
+            "-m",
+            exists=True,
+            readable=True,
+            help="A saved answer of GET /schema/introspect, or mapping wire JSON. Needed for text and "
+            "vector search",
+        ),
+        tenant: str | None = typer.Option(None, "--tenant", help="Read only this tenant's rows"),
     ) -> None:
-        """Translate a SPARQL file to AQL and print the result."""
-        from rdflib import Graph
+        """Translate a SPARQL file to AQL and print the result.
 
+        No database is contacted. With a mapping file the query is translated as
+        the service would on the database it describes, including which text and
+        vector indexes a search uses. A vector search asks the embedding provider
+        configured in EMBEDDING_*, if one is enabled, for the vector of its text.
+
+        The AQL goes to standard output, advisories and errors to standard error.
+        """
         from .api import translate as _translate
-        from .translate.resolver import SchemaResolver
+        from .errors import SparqlError
+        from .translate.predicates import PREDICATE_ERROR
 
-        graph = Graph()
-        if ontology:
-            graph.parse(ontology, format="turtle")
-        resolver = SchemaResolver(ontology=graph)
-        result = _translate(sparql_file.read_text(), resolver=resolver)
+        try:
+            resolver = _translation_resolver(ontology, mapping_file, tenant)
+        except Exception as exc:  # noqa: BLE001 - reported, then exit
+            typer.echo(f"Failed to load the schema: {type(exc).__name__}: {exc}", err=True)
+            raise typer.Exit(1) from exc
+        try:
+            result = _translate(sparql_file.read_text(encoding="utf-8"), resolver=resolver, tenant_id=tenant)
+        except SparqlError as exc:
+            typer.echo(f"{exc.code}: {exc}", err=True)
+            if mapping_file is None and exc.code == PREDICATE_ERROR:
+                typer.echo("A text or vector search needs --mapping-file, which names the indexes.", err=True)
+            raise typer.Exit(1) from exc
+        for warning in result.warnings:
+            typer.echo(f"{warning.get('code', 'warning')}: {warning.get('message', '')}", err=True)
         typer.echo(result.aql)
         if result.bind_vars:
             typer.echo("--- bind vars ---")
@@ -170,7 +242,7 @@ if typer is not None:
         user: str = typer.Option(None, "--user", help="Username"),
         password: str = typer.Option(None, "--password", help="Password (default: ARANGO_PASSWORD)"),
         mapping_file: Path = typer.Option(
-            None, "--mapping-file", "-m", help="Mapping wire JSON (default: analyze the database live)"
+            None, "--mapping-file", "-m", help="As for translate (default: analyze the database live)"
         ),
         include_builtins: bool = typer.Option(
             False, "--include-builtins", help="Also mine the visualizer's defaults"
@@ -199,7 +271,6 @@ if typer is not None:
         from .schema.acquire import acquire_mapping_bundle
         from .schema.fingerprint import bundle_shape_fingerprint
         from .schema.graph_scope import scope_bundle_to_graph
-        from .translate.mapping import MappingSource, mapping_from_wire_dict
 
         console = Console()
         if provider_name not in _MINING_PROVIDERS:
@@ -221,15 +292,12 @@ if typer is not None:
 
         try:
             if mapping_file is not None:
-                bundle = dataclasses.replace(
-                    mapping_from_wire_dict(json.loads(mapping_file.read_text())),
-                    source=MappingSource(kind="manual", notes=f"from {mapping_file}"),
-                )
+                bundle = _load_mapping(mapping_file)
             else:
                 bundle = acquire_mapping_bundle(database, include_owl=True)
             if graph:
                 bundle = scope_bundle_to_graph(database, bundle, graph)
-            resolver, ttl = _mining_resolver(bundle)
+            resolver, ttl = _bundle_resolver(bundle)
         except Exception as exc:  # noqa: BLE001 - reported, then exit
             console.print(f"[red]Failed to load the mapping:[/red] {type(exc).__name__}: {exc}")
             raise typer.Exit(1) from exc
