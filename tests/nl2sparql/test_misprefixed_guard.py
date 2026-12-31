@@ -50,7 +50,9 @@ def test_an_undeclared_plain_attribute_still_validates() -> None:
     assert _adapter().validate(q).ok is True
 
 
-def test_the_prompt_says_phys_terms_are_not_data() -> None:
+def test_the_prompt_shows_the_model_no_phys_terms_to_copy() -> None:
+    # The cause of the regression: the model copied an annotation it was shown.
+    # The guard stays for a model that writes one anyway.
     system = PromptBuilder(ontology_ttl=_TTL).render_system()
-    assert "`phys:` namespace" in system
-    assert "never use them as predicates" in system
+    assert ":Doc a owl:Class" in system
+    assert "phys" not in system

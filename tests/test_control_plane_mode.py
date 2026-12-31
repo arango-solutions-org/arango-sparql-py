@@ -447,7 +447,8 @@ def test_a_question_without_an_ontology_is_asked_in_the_projects(governed, clien
     assert r.status_code == 200, r.text
     assert "borrowed_by" in json.dumps(r.json()["bind_vars"])
     prompt = json.dumps(llm.calls[0])
-    assert "phys:edgeCollectionName" in prompt  # the model was shown the project's ontology
+    assert ":borrowedBy a owl:ObjectProperty" in prompt  # the model was shown the project's ontology
+    assert "edgeCollectionName" not in prompt and "borrowed_by" not in prompt  # and not its storage
 
 
 def test_an_imported_ontology_is_a_base_only_when_imported() -> None:

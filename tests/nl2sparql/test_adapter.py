@@ -91,7 +91,8 @@ def test_validate_rejects_empty() -> None:
 def test_grammar_prompt_embeds_ontology() -> None:
     section = _adapter().grammar_prompt_section("")
     assert "SPARQL 1.1 expert" in section
-    assert 'phys:collectionName "Person"' in section
+    assert "<http://example.org/Person> a owl:Class" in section
+    assert "phys:" not in section  # storage stays out of the prompt (PRD §17.4)
 
 
 def test_corpus_loads_and_retrieves_sparql_examples() -> None:

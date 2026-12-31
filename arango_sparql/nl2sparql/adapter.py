@@ -101,5 +101,5 @@ class SparqlLanguageAdapter(SparqlAdapter):
 
     def repair_hint(self, query: str, failure: ValidationResult) -> str:  # seam 4
         # validate() already rendered the code-tagged, length-bounded
-        # repair message — reuse it verbatim.
+        # repair message, without storage names — reuse it verbatim.
         return failure.error
