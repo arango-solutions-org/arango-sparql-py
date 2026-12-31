@@ -15,7 +15,7 @@ provider pricing pages — last refreshed 2026-07-21 against:
   environment) so they are sourced from the standard published gpt-5
   launch pricing and should be spot-checked against the live page before
   the Task 4 credentialed sweep is treated as cost-authoritative).
-* Anthropic: https://www.anthropic.com/pricing
+* Anthropic: https://platform.claude.com/docs/en/about-claude/pricing
 * OpenRouter: pass-through; we don't price these (the OpenRouter
   markup is small and per-model, not worth tracking here — log
   ``cost_usd=0.0`` and let downstream aggregation use OpenRouter's
@@ -52,7 +52,19 @@ _PRICING_PER_1K_TOKENS: dict[tuple[str, str], tuple[float, float]] = {
     ("anthropic", "claude-3-5-haiku-latest"): (0.0008, 0.004),
     ("anthropic", "claude-3-opus-20240229"): (0.015, 0.075),
     ("anthropic", "claude-sonnet-4-5"): (0.003, 0.015),
-    ("anthropic", "claude-opus-4-5"): (0.015, 0.075),
+    # The rows below were checked 2026-12-31 on
+    # https://platform.claude.com/docs/en/about-claude/pricing.
+    ("anthropic", "claude-opus-4-5"): (0.005, 0.025),
+    ("anthropic", "claude-opus-4-6"): (0.005, 0.025),
+    ("anthropic", "claude-opus-5-5"): (0.004, 0.020),
+    ("anthropic", "claude-opus-5-6"): (0.004, 0.020),
+    ("anthropic", "claude-sonnet-4-6"): (0.003, 0.015),
+    ("anthropic", "claude-sonnet-5-5"): (0.002, 0.010),
+    ("anthropic", "claude-sonnet-5-6"): (0.002, 0.010),
+    ("anthropic", "claude-haiku-4-5"): (0.001, 0.005),
+    # Prompts up to 100,000 tokens. A longer one costs five times as much, which
+    # this table cannot say, so its estimate is low.
+    ("anthropic", "claude-haiku-5-5"): (0.0001, 0.0005),
 }
 
 
