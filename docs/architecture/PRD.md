@@ -2539,6 +2539,16 @@ both services:
    *suggestions* (§7.5), translating a question without an LLM has no
    safe analogue.
 
+**Claude models.** Claude models from Opus 4.7 on answer a non-default
+`temperature` with an HTTP 400, and the Claude 5 family thinks before it
+answers, which counts towards `max_tokens`. The Anthropic client therefore
+sends those models no `temperature`, and defaults to 16,000 output tokens and
+a 120 s timeout. Models up to Opus 4.6, Sonnet 4.6 and Haiku 4.5 keep
+`temperature`, 4,096 tokens and 30 s. The older models are the ones listed in
+code (`nl2sparql/client.py`), so a new model needs no change here. A reply the
+model declined to give, or one whose tokens all went on thinking, is reported
+as a failed LLM call and is not sent to the repair loop as a wrong query.
+
 ### 7.7 Mined examples (saved-query mining, build-time)
 
 Ported from `arango-cypher-py` (its PRD's "Mined examples";
@@ -5776,10 +5786,10 @@ provisioning.
 | `NL2SPARQL_ENABLED` | `true` | no | Master switch — disables the entire `/nl-*` family when `false` (503 `E_NL_DISABLED`; §17.4). A value that is not a boolean counts as `false`. |
 | `NL2SPARQL_PROVIDER` | inferred | no | One of `openai`/`anthropic`/`openrouter`. When unset, inferred per §7.6. |
 | `LLM_PROVIDER` | empty | no | Generic provider selector honoured as a fallback when `NL2SPARQL_PROVIDER` is unset (§7.6) |
-| `NL2SPARQL_MODEL` | provider default | no | Model name within the provider (`gpt-4o-mini` for OpenAI, `claude-sonnet-4-5` for Anthropic) |
+| `NL2SPARQL_MODEL` | provider default | no | Model name within the provider (`gpt-4o-mini` for OpenAI, `claude-sonnet-5-6` for Anthropic) |
 | `NL2SPARQL_API_KEY` | empty | no | Provider key override; takes precedence over the standard `*_API_KEY` vars below (§7.6) |
 | `NL2SPARQL_BASE_URL` | provider default | no | Override the provider base URL (vLLM / Ollama / Azure-OpenAI) |
-| `NL2SPARQL_TIMEOUT` | `30` | no | Seconds per LLM call for the OpenAI-compatible clients (`openai`, `openrouter`); an explicit `timeout=` wins |
+| `NL2SPARQL_TIMEOUT` | `30`; `120` for current Claude models | no | Seconds per LLM call, for every provider; an explicit `timeout=` wins. Claude models that think before they answer (§7.6) get the higher default |
 | `NL2SPARQL_MAX_REPAIRS` | `2` | no | Repair budget of a `RepairLoop` built without one, clamped to 0–5 (`nl2sparql/repair.py`). The service passes each request's `max_repairs` (default 2, 0–5) instead, so this does not limit `/nl-*` requests (§7.3) |
 | `NL2SPARQL_MAX_REPAIRS_CAP` | `5` | no | The most repairs any request gets, 0–5 (`nl2sparql/repair.py`). A request's `max_repairs` above it is lowered to it, and the response carries `W_NL_REPAIRS_CAPPED`; a value that is not an integer logs a warning and leaves 5. The default changes nothing (§7.3, §8.6 T10) |
 | `NL_PROMPT_PREFIX_CACHE_BYTES` | `67108864` (64 MiB) | no | **Not implemented:** nothing reads this variable yet. Prefix-cache cap |

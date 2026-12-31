@@ -46,7 +46,10 @@ class TestEstimateLlmCostUsd:
             ("anthropic", "claude-3-5-sonnet-20241022", 1000, 500, 1 * 0.003 + 0.5 * 0.015),
             ("anthropic", "claude-3-5-haiku-latest", 4000, 1000, 4 * 0.0008 + 1 * 0.004),
             ("anthropic", "claude-sonnet-4-5", 8000, 2000, 8 * 0.003 + 2 * 0.015),
-            ("anthropic", "claude-opus-4-5", 1000, 500, 1 * 0.015 + 0.5 * 0.075),
+            ("anthropic", "claude-opus-4-5", 1000, 500, 1 * 0.005 + 0.5 * 0.025),
+            ("anthropic", "claude-opus-5-6", 1000, 500, 1 * 0.004 + 0.5 * 0.020),
+            ("anthropic", "claude-sonnet-5-6", 8000, 2000, 8 * 0.002 + 2 * 0.010),
+            ("anthropic", "claude-haiku-5-5", 8000, 2000, 8 * 0.0001 + 2 * 0.0005),
             ("anthropic", "claude-3-opus-20240229", 500, 200, 0.5 * 0.015 + 0.2 * 0.075),
         ],
     )

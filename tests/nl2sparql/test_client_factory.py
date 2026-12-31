@@ -107,7 +107,7 @@ def test_generic_llm_provider_selector(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_model_hint_infers_anthropic(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("NL2SPARQL_MODEL", "claude-sonnet-4-5")
+    monkeypatch.setenv("NL2SPARQL_MODEL", "claude-sonnet-5-6")
     monkeypatch.setenv("NL2SPARQL_API_KEY", "sk-nl")
     client = get_default_client()
     assert isinstance(client, AnthropicClient)

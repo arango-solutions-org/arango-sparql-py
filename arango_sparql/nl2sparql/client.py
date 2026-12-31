@@ -18,7 +18,7 @@ to match the contract from the rule file:
 * ``NL2SPARQL_PROVIDER`` — ``openai`` (default) | ``openrouter`` |
   ``anthropic``.
 * ``NL2SPARQL_MODEL``    — the model id (e.g. ``gpt-4o-mini``,
-  ``claude-sonnet-4-5``, ``openai/gpt-4o-mini`` for OpenRouter).
+  ``claude-sonnet-5-6``, ``openai/gpt-4o-mini`` for OpenRouter).
 * ``NL2SPARQL_API_KEY``  — the bearer token / x-api-key value.
 * ``NL2SPARQL_BASE_URL`` — override the default base URL (useful for
   vLLM / Ollama / Azure-OpenAI deployments).
@@ -66,6 +66,34 @@ def _is_reasoning_model(model: str) -> bool:
     snapshots (``gpt-5-2025-08-07``) alike.
     """
     return model.lower().startswith(_REASONING_MODEL_PREFIXES)
+
+
+# Claude models that accept a ``temperature`` and do not think unless asked.
+# Every later one (Opus 4.7 on, and the 5 family) answers a non-default
+# ``temperature`` with an HTTP 400, and the 5 family thinks before it answers.
+# The list is of the older models, which is closed, so a model released after
+# this code was written gets the request the current ones take.
+_OLDER_CLAUDE_PREFIXES = (
+    "claude-3",
+    "claude-haiku-4",
+    "claude-sonnet-4",
+    "claude-opus-4-1",
+    "claude-opus-4-5",
+    "claude-opus-4-6",
+)
+
+
+def _is_older_claude(model: str) -> bool:
+    """Return ``True`` when *model* takes the request older Claude models take.
+
+    Case-insensitive prefix match against ``_OLDER_CLAUDE_PREFIXES``, after any
+    ``anthropic/`` a gateway puts in front of the id.
+    """
+    return model.lower().rsplit("/", 1)[-1].startswith(_OLDER_CLAUDE_PREFIXES)
+
+
+class LLMReplyError(RuntimeError):
+    """The model answered, but with no reply that can be used."""
 
 
 # ---------------------------------------------------------------------------
@@ -249,6 +277,11 @@ class AnthropicClient(_BaseHttpClient):
     ``prompt_tokens`` follows OpenAI semantics: it includes both
     cache reads and cache creations so dashboards don't need provider-
     specific arithmetic. ``cached_tokens`` is the cache-read count.
+
+    Current Claude models refuse ``temperature`` and think before they answer,
+    and ``max_tokens`` counts the thinking. So for them no ``temperature`` is
+    sent, and ``max_tokens`` and ``timeout`` default higher; the models in
+    ``_OLDER_CLAUDE_PREFIXES`` get the request they always got.
     """
 
     _ANTHROPIC_API_VERSION = "2023-06-01"
@@ -260,18 +293,22 @@ class AnthropicClient(_BaseHttpClient):
         base_url: str | None = None,
         model: str | None = None,
         temperature: float = 0.0,
-        max_tokens: int = 4096,
-        timeout: float = 30.0,
+        max_tokens: int | None = None,
+        timeout: float | None = None,
     ) -> None:
+        model_id: str = model or os.getenv("NL2SPARQL_MODEL", "claude-sonnet-5-6")
+        older = _is_older_claude(model_id)
+        if timeout is None:
+            timeout = float(os.getenv("NL2SPARQL_TIMEOUT", "30" if older else "120"))
         super().__init__(
             api_key=api_key or os.getenv("NL2SPARQL_API_KEY", ""),
             base_url=base_url or os.getenv("NL2SPARQL_BASE_URL", "https://api.anthropic.com/v1"),
-            model=model or os.getenv("NL2SPARQL_MODEL", "claude-sonnet-4-5"),
+            model=model_id,
             provider="anthropic",
             temperature=temperature,
             timeout=timeout,
         )
-        self.max_tokens = max_tokens
+        self.max_tokens = max_tokens if max_tokens is not None else (4096 if older else 16_000)
 
     def generate(self, messages: list[dict[str, str]], *, timeout: float | None = None) -> LLMResponse:
         call_timeout = self._call_timeout(timeout)
@@ -294,10 +331,19 @@ class AnthropicClient(_BaseHttpClient):
             "max_tokens": self.max_tokens,
             "system": "\n\n".join(system_blocks),
             "messages": user_turns or [{"role": "user", "content": ""}],
-            "temperature": self.temperature,
         }
+        if _is_older_claude(self.model):
+            body["temperature"] = self.temperature
         data = self._post_json("/messages", body, headers=headers, timeout=call_timeout)
         text = _extract_anthropic_text(data)
+        stop_reason = data.get("stop_reason")
+        # Neither is a wrong query, so neither may reach the repair loop as one.
+        if stop_reason == "refusal":
+            raise LLMReplyError(f"{self.model} declined to answer (stop_reason: refusal)")
+        if stop_reason == "max_tokens" and not text:
+            raise LLMReplyError(
+                f"{self.model} used all {self.max_tokens} output tokens before it wrote an answer"
+            )
         usage = data.get("usage") or {}
         input_tokens = int(usage.get("input_tokens", 0) or 0)
         cache_read = int(usage.get("cache_read_input_tokens", 0) or 0)
