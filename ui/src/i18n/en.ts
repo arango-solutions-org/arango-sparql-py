@@ -34,6 +34,12 @@ export const messages = {
   "theme.toNight": "Switch to night mode",
   "theme.toDay": "Switch to day mode",
 
+  "samples.notConnected": "Connect to a database to see queries for its data.",
+  "samples.loading": "Reading the database\u2019s schema\u2026",
+  "samples.none": "No sample query could be written from this database\u2019s schema.",
+  "samples.failed": "The sample queries could not be loaded: {error}",
+  "samples.noMatch": "No queries found",
+
   "composer.placeholder": "Ask a question about your data\u2026",
   "schema.loading": "Loading schema\u2026",
   "schema.analyzing": "Analyzing schema\u2026 (the first analysis of a large database can take several minutes)",

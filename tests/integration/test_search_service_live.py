@@ -165,3 +165,15 @@ def test_a_limit_counts_only_the_tenants_own_matches(connected: Connected) -> No
         assert r.status_code == 200, r.text
         answers[tenant] = _keys(row["x"] for row in r.json()["bindings"])
     assert answers == {"acme": ["t07"], "globex": ["t08"]}
+
+
+def test_every_sample_query_has_rows(connected: Connected) -> None:
+    """``GET /sample-queries`` (PRD §10.7), on the same analysed databases."""
+    r = connected.client.get("/sample-queries", headers=connected.headers)
+    assert r.status_code == 200, r.text
+    samples = {q["id"]: q["sparql"] for q in r.json()["queries"]}
+    assert {"list", "count", "link", "optional", "link-count"} <= set(samples)
+    for name, sparql in samples.items():
+        answer = connected.post("/execute", sparql, ontology=connected.owl)
+        assert answer.status_code == 200, (name, answer.text)
+        assert answer.json()["bindings"], f"{name} found nothing:\n{sparql}"

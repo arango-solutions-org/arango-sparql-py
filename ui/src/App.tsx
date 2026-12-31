@@ -41,6 +41,7 @@ import {
   listGraphs,
   bindGraph,
   getMinedExamples,
+  getSampleQueries,
   isAuthError,
   apiBaseFor,
   schemaIntrospectUntilReady,
@@ -64,6 +65,7 @@ import {
   type CatalogPrompt,
   type MinedExample,
 } from "./utils/minedExamples";
+import type { SampleQuery } from "./utils/schemaSamples";
 
 // App.tsx implements the chat-first "Query Workbench Shell" (PRD §10.0),
 // mirroring `references/arango-cypher-py/ui/src/App.tsx`:
@@ -179,6 +181,9 @@ function Workbench() {
     examples: MinedExample[];
     prompts: CatalogPrompt[];
   } | null>(null);
+  // Samples written from the connected database's schema, tagged with the schema
+  // they were written from: a switch or a refresh shows none until its own arrive.
+  const [samples, setSamples] = useState<{ key: string; queries: SampleQuery[]; error?: string } | null>(null);
   const [graphs, setGraphs] = useState<GraphInfo[]>([]);
   const [graphScope, setGraphScope] = useState<string | null>(null);
   const [graphBusy, setGraphBusy] = useState(false);
@@ -278,6 +283,38 @@ function Workbench() {
       cancelled = true;
     };
   }, [minedKey, state.connection.token]);
+
+  // The database's own sample queries, and the first of them in the editor when
+  // the user has written nothing there. Read again with every schema load, which
+  // also follows a graph choice.
+  const samplesKey =
+    state.connection.token && state.schema.lastFetchedAt !== null
+      ? `${state.connection.token}|${state.connection.database}|${state.schema.lastFetchedAt}`
+      : null;
+  const offerStarterRef = useRef<(sparql: string | null) => void>(() => {});
+  useEffect(() => {
+    offerStarterRef.current = (sparql) => dispatch({ type: "SET_STARTER", sparql });
+  });
+  useEffect(() => {
+    const token = state.connection.token;
+    if (!token || !samplesKey) return;
+    let cancelled = false;
+    getSampleQueries(token)
+      .then(({ queries }) => {
+        if (cancelled) return;
+        setSamples({ key: samplesKey, queries });
+        offerStarterRef.current(queries[0]?.sparql ?? null);
+      })
+      .catch((err) => {
+        console.warn("Loading sample queries failed:", err);
+        const error = err instanceof Error ? err.message : String(err);
+        if (!cancelled) setSamples({ key: samplesKey, queries: [], error });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [samplesKey, state.connection.token]);
+  const currentSamples = samples !== null && samples.key === samplesKey ? samples : null;
   const minedExamples = useMemo(
     () => (mined !== null && mined.key === minedKey ? mined.examples : []),
     [mined, minedKey],
@@ -1356,6 +1393,16 @@ function Workbench() {
           onSelect={(sparql) => dispatch({ type: "SET_SPARQL", sparql })}
           onClose={() => setShowSamples(false)}
           minedExamples={scopedExamples}
+          samples={currentSamples?.queries}
+          emptyReason={
+            state.connection.status !== "connected"
+              ? t("samples.notConnected")
+              : currentSamples?.error
+                ? t("samples.failed", { error: currentSamples.error })
+                : currentSamples || state.schema.error
+                  ? t("samples.none")
+                  : t("samples.loading")
+          }
         />
       )}
 

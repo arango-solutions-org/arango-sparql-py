@@ -326,6 +326,7 @@ that already speak our shape.
 | `POST` | `/nl-execute` | session + NL rate-limited + compute rate-limited | NL question → SPARQL → AQL → bindings |
 | `POST` | `/nl-samples` | session-optional + NL rate-limited | Schema-derived (optionally LLM-authored) example NL questions for the workbench suggestions dropdown — see §7.5 |
 | `GET` | `/examples` | session | Verified examples mined from the session database's saved AQL (question, SPARQL, the AQL that was verified, provenance), scoped to the bound named graph — no LLM — see §7.7 |
+| `GET` | `/sample-queries` | session + rate-limited | SPARQL samples on the session database's own classes and relationships, each checked to translate; `status` is `pending` until the database is analyzed — no LLM — see §10.7 |
 | `GET`  | `/schema/introspect` | session + rate-limited | Live schema acquisition (analyzer or heuristic) — see §6.4 |
 | `GET`  | `/schema/properties` | session + rate-limited | Per-collection inferred property catalog |
 | `GET`  | `/schema/owl` | session + rate-limited | The schema as OWL: classes, properties and Turtle |
@@ -3456,14 +3457,31 @@ conditional tabs (**Explain** when `explainPlan` is present,
 
 ### 10.7 Sample queries, history, command palette
 
-- **Sample queries**: static SPARQL list (`STATIC_SAMPLES` in
-  `SampleQueries.tsx`) plus the database's mined examples from
-  `GET /examples` (§7.7). The client also asks for `GET /sample-queries`,
-  which this service does not have, and ignores the 404. Selecting a sample
-  loads it into the SPARQL editor.
+- **Sample queries**: the database's mined examples (`GET /examples`, §7.7),
+  then queries written from its schema (`GET /sample-queries`,
+  `arango_sparql/schema/sample_queries.py`). There is no fixed list: the
+  service refuses a class the database does not have, so none would run
+  everywhere. Selecting a sample loads it into the SPARQL editor.
+  - They use the largest class, and the relationship with the most edges whose
+    two classes are known, by the analyzer's counts; an empty class or
+    relationship is not used. They cover a list, a count, a text filter, a
+    grouping, a relationship, an `OPTIONAL`, a count per subject, a property
+    path over a relationship from a class to itself, and two relationships in a
+    row.
+  - Each is first translated as `/translate` would for the same request, and
+    left out if that refuses it. Whether two relationships meet is not in the
+    schema, so that one is also run, for at most a second, on up to three
+    pairs, and offered when it has a row.
+  - Descriptions and queries hold class, relationship and property names only,
+    never a count, a stored value or a collection.
+- **The editor's first query** is the first of these, once the schema is
+  loaded, and the next database's after a switch
+  (`ui/src/utils/schemaSamples.ts`). It is empty for a database with no sample,
+  and never replaces what the user wrote or generated. Before a connection the
+  editor holds a comment.
 - **Query history**: `localStorage` workbench key
   `"sparql-workbench"` persists
-  `{sparql, ontologyTtl, params, history, nlHistory}`, each history with a
+  `{sparql, starterSparql, ontologyTtl, params, history, nlHistory}`, each history with a
   50-entry cap. `HistoryEntry` shape:
   `{sparql: string, timestamp: number, aqlPreview: string}` (first
   120 chars of AQL). Selecting an entry restores the SPARQL

@@ -1,3 +1,4 @@
+import { isStarter, NO_STARTER } from "../utils/schemaSamples";
 import { useCallback, useReducer } from "react";
 import { projectStore } from "./controlPlane";
 import { appendTurn, type TranscriptTurn } from "../utils/transcript";
@@ -117,6 +118,9 @@ export const initialSchemaState: SchemaState = {
 export interface AppState {
   connection: ConnectionState;
   sparql: string;
+  /** The query the editor was last opened with. While it still holds it, the
+   * next database's replaces it; once the user changes it, it is theirs. */
+  starterSparql: string;
   // Raw Turtle/OWL ontology text. Sent to /translate as
   // `ontology_ttl` (see `arango_sparql.service.models`). Stored as a
   // string rather than a parsed graph because the backend re-parses
@@ -180,6 +184,7 @@ function loadSavedState(): Partial<AppState> {
     const saved = JSON.parse(raw);
     return {
       sparql: saved.sparql ?? "",
+      starterSparql: saved.starterSparql ?? "",
       ontologyTtl: saved.ontologyTtl ?? "",
       params: saved.params ?? {},
       history: Array.isArray(saved.history) ? saved.history.slice(0, MAX_HISTORY) : [],
@@ -199,6 +204,7 @@ function saveState(state: AppState) {
       key,
       JSON.stringify({
         sparql: state.sparql,
+        starterSparql: state.starterSparql,
         ontologyTtl: state.ontologyTtl,
         params: state.params,
         history: state.history.slice(0, MAX_HISTORY),
@@ -209,18 +215,6 @@ function saveState(state: AppState) {
     // localStorage may be unavailable
   }
 }
-
-const DEFAULT_SPARQL = `PREFIX rdf:  <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
-PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
-PREFIX ex:   <http://example.org/>
-
-SELECT ?person ?name
-WHERE {
-  ?person a ex:Person ;
-          ex:name ?name .
-}
-LIMIT 100
-`;
 
 export const initialState: AppState = {
   connection: {
@@ -234,7 +228,8 @@ export const initialState: AppState = {
     error: null,
     platform: false,
   },
-  sparql: DEFAULT_SPARQL,
+  sparql: NO_STARTER,
+  starterSparql: "",
   ontologyTtl: "",
   params: {},
   aql: "",
@@ -264,6 +259,8 @@ export const initialState: AppState = {
 
 export type Action =
   | { type: "SET_SPARQL"; sparql: string }
+  /** The connected database's opening query, or null when it has none. */
+  | { type: "SET_STARTER"; sparql: string | null }
   | { type: "SET_ONTOLOGY_TTL"; ontologyTtl: string }
   | {
       type: "CONNECT_START";
@@ -367,6 +364,11 @@ function reducer(state: AppState, action: Action): AppState {
       // the status line doesn't keep claiming the editor text came from
       // the pipeline once the user has touched it.
       return { ...state, sparql: action.sparql, sparqlSource: "user" };
+    case "SET_STARTER": {
+      if (!isStarter(state.sparql, state.starterSparql)) return state;
+      const starter = action.sparql ?? "";
+      return { ...state, sparql: starter, starterSparql: starter, sparqlSource: "user" };
+    }
     case "SET_ONTOLOGY_TTL":
       return { ...state, ontologyTtl: action.ontologyTtl };
     case "CONNECT_START":
@@ -628,6 +630,7 @@ export function useAppState() {
 
   const PERSIST_ACTIONS = new Set([
     "SET_SPARQL",
+    "SET_STARTER",
     "SET_ONTOLOGY_TTL",
     "SET_PARAMS",
     "ADD_HISTORY",

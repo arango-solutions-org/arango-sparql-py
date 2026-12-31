@@ -476,8 +476,7 @@ every `@app` route. Findings:
   → `/profile` and the `physicalMapping` key were fixed in WP-UI-EXPLAIN /
   WP-UI-AQL.)*
 - **Backend gaps (client ready, route missing):** `/sample-queries`
-  (PRD §A.9; `SampleQueries.tsx` degrades to static samples — swallowed
-  404); no tenant catalogue / `/session/tenant` (blocks
+  (built since: PRD §10.7); no tenant catalogue / `/session/tenant` (blocks
   WP-UI-TENANT); transpiler emits no source map (blocks WP-UI-CORR).
 - **Unused backend surface (opportunities, not bugs):** `/nl-explain`,
   `/nl-execute`, `/schema/properties`, `/schema/summary`, `/connections`

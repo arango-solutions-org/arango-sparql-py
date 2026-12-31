@@ -78,6 +78,7 @@ SERVED: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/graphs"),
         ("POST", "/session/graph"),
         ("GET", "/examples"),
+        ("GET", "/sample-queries"),
         ("POST", "/mapping/import-owl"),
         ("POST", "/mapping/export-owl"),
         ("POST", "/nl-translate"),
