@@ -445,12 +445,12 @@ _PROVIDER_SDK_MODULE: dict[str, str] = {
 # we have verified are listed — others fall through to the analyzer's own
 # default.
 #
-# NOTE: the analyzer (v0.9) hard-codes ``temperature`` on every request,
-# which the Claude 5 family (Sonnet 5, Opus 4.8) rejects with a 400
-# ("temperature is deprecated for this model"). ``claude-haiku-4-5`` is the
-# current Anthropic model that still accepts that request shape, so it is
-# the safe default until the analyzer stops sending ``temperature``. Track
-# that upstream fix; once shipped, this can move to a Claude 5 model.
+# NOTE: the analyzer (still so in v0.26.2) hard-codes ``temperature`` on every
+# request, which Claude 4.7 and later models reject with a 400
+# ("temperature is deprecated for this model"). ``claude-haiku-4-5`` still
+# accepts that request shape, so it is the safe default until the analyzer
+# stops sending ``temperature``.
+# upstream: arango-solutions-org/arango-schema-analyzer#163 — remove when the pinned analyzer defaults to a current Claude model and sends it no temperature
 _DEFAULT_ANALYZER_MODEL: dict[str, str] = {
     "anthropic": "claude-haiku-4-5-20251001",
 }
