@@ -36,6 +36,80 @@ describe("reducer: SPARQL editor state", () => {
   });
 });
 
+// The ontology goes with every query, and the service refuses a class it does
+// not declare. One the schema gave is saved with the rest of the workbench, so
+// after a reload it must give way to the schema just loaded: the database may
+// have been analyzed again since, under other class names.
+describe("reducer: whose ontology the editor holds", () => {
+  const OLD = "@prefix : <http://example.org/> .\n:Eni a owl:Class .";
+  const NEW = "@prefix : <http://example.org/> .\n:AwsEni a owl:Class .";
+  const MINE = "@prefix : <http://example.org/> .\n:Mine a owl:Class .";
+
+  function connectedTo(database: string, saved: Partial<AppState> = {}): AppState {
+    return apply(
+      { ...initialState, ...saved },
+      { type: "CONNECT_START", url: "http://localhost:8529", database, username: "root" },
+      {
+        type: "CONNECT_SUCCESS",
+        token: "t",
+        databases: [database],
+        url: "http://localhost:8529",
+        database,
+        username: "root",
+        password: "",
+      },
+    );
+  }
+
+  it("a schema's ontology saved by an earlier visit is replaced when the schema loads", () => {
+    const reloaded = connectedTo("IAM", { ontologyTtl: OLD, ontologyEditedFor: null });
+    const next = apply(reloaded, { type: "SET_SCHEMA_ONTOLOGY", ontologyTtl: NEW, replace: false });
+    expect(next.ontologyTtl).toBe(NEW);
+    expect(next.ontologyEditedFor).toBeNull();
+  });
+
+  it("an ontology the user wrote for this database is kept when its schema loads again", () => {
+    const edited = apply(connectedTo("IAM"), { type: "SET_ONTOLOGY_TTL", ontologyTtl: MINE });
+    expect(edited.ontologyEditedFor).toBe("IAM");
+    const next = apply(edited, { type: "SET_SCHEMA_ONTOLOGY", ontologyTtl: NEW, replace: false });
+    expect(next).toBe(edited);
+  });
+
+  it("an ontology the user wrote for another database is replaced", () => {
+    const reloaded = connectedTo("IAM", { ontologyTtl: MINE, ontologyEditedFor: "IAM_AWS" });
+    const next = apply(reloaded, { type: "SET_SCHEMA_ONTOLOGY", ontologyTtl: NEW, replace: false });
+    expect(next.ontologyTtl).toBe(NEW);
+    expect(next.ontologyEditedFor).toBeNull();
+  });
+
+  it("Refresh schema replaces the user's ontology too", () => {
+    const edited = apply(connectedTo("IAM"), { type: "SET_ONTOLOGY_TTL", ontologyTtl: MINE });
+    const next = apply(edited, { type: "SET_SCHEMA_ONTOLOGY", ontologyTtl: NEW, replace: true });
+    expect(next.ontologyTtl).toBe(NEW);
+    expect(next.ontologyEditedFor).toBeNull();
+  });
+
+  it("the ontology panel's opening example is nobody's, so the schema replaces it", () => {
+    const opened = apply(connectedTo("IAM"), {
+      type: "SET_ONTOLOGY_TTL",
+      ontologyTtl: OLD,
+      placeholder: true,
+    });
+    expect(opened.ontologyTtl).toBe(OLD);
+    expect(opened.ontologyEditedFor).toBeNull();
+    const next = apply(opened, { type: "SET_SCHEMA_ONTOLOGY", ontologyTtl: NEW, replace: false });
+    expect(next.ontologyTtl).toBe(NEW);
+  });
+
+  it("clearing the editor (a database switch) leaves nothing of the user's", () => {
+    const edited = apply(connectedTo("IAM"), { type: "SET_ONTOLOGY_TTL", ontologyTtl: MINE });
+    const cleared = apply(edited, { type: "SET_ONTOLOGY_TTL", ontologyTtl: "" });
+    expect(cleared.ontologyEditedFor).toBeNull();
+    const next = apply(cleared, { type: "SET_SCHEMA_ONTOLOGY", ontologyTtl: NEW, replace: false });
+    expect(next.ontologyTtl).toBe(NEW);
+  });
+});
+
 describe("reducer: connection lifecycle", () => {
   it("CONNECT_START flips status to connecting and pins url/db/user", () => {
     const next = apply(initialState, {

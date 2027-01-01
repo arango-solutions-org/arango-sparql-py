@@ -468,7 +468,7 @@ function Workbench() {
         (mapping?.owlTurtle as string | undefined) ??
         (mapping?.owl_turtle as string | undefined);
       if (typeof owl === "string" && owl.trim().length > 0) {
-        dispatch({ type: "SET_ONTOLOGY_TTL", ontologyTtl: owl });
+        dispatch({ type: "SET_SCHEMA_ONTOLOGY", ontologyTtl: owl, replace: true });
       }
     } catch (err) {
       // A newer refresh / DB switch / disconnect took over: drop this result.
@@ -1122,12 +1122,13 @@ function Workbench() {
             onRefreshSchema={() => void handleRefreshSchema(true)}
             dispatch={dispatch}
             onSchemaLoaded={(turtle) => {
-              // Reconnect on reload introspects again. Keep an ontology already
-              // in the editor; Refresh schema is the explicit replace. A
-              // database switch clears the editor first, so the new database's
-              // schema still loads.
-              if (turtle && !ontologyRef.current.trim()) {
-                dispatch({ type: "SET_ONTOLOGY_TTL", ontologyTtl: turtle });
+              // Reconnect on reload introspects again. The reducer keeps an
+              // ontology the user wrote for this database; Refresh schema is
+              // the explicit replace. One a schema gave is replaced: the
+              // samples and the editor's names follow the schema just loaded,
+              // and a saved copy of an older analysis declares other classes.
+              if (turtle) {
+                dispatch({ type: "SET_SCHEMA_ONTOLOGY", ontologyTtl: turtle, replace: false });
               }
             }}
           />
@@ -1227,8 +1228,8 @@ function Workbench() {
             >
               <MappingPanel
                 ontologyTtl={state.ontologyTtl}
-                onChange={(ttl) =>
-                  dispatch({ type: "SET_ONTOLOGY_TTL", ontologyTtl: ttl })
+                onChange={(ttl, placeholder) =>
+                  dispatch({ type: "SET_ONTOLOGY_TTL", ontologyTtl: ttl, placeholder })
                 }
                 onClose={() => setShowMapping(false)}
                 sessionToken={state.connection.token}

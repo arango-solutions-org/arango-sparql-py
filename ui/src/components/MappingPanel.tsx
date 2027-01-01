@@ -40,7 +40,10 @@ import type { Action } from "../api/store";
 
 interface Props {
   ontologyTtl: string;
-  onChange: (ttl: string) => void;
+  /** The editor's new text. `placeholder` is true for the example the panel
+   * opens with when there is no ontology: it is not the user's, so the
+   * connected database's schema may still replace it. */
+  onChange: (ttl: string, placeholder?: boolean) => void;
   onClose?: () => void;
   /** Active session token; when null, Import/Export degrade to
    * pure-local behaviour (file picker / blob download of the
@@ -132,7 +135,7 @@ export default function MappingPanel({
     viewRef.current = view;
 
     if (!ontologyTtl || ontologyTtl.trim().length === 0) {
-      onChangeRef.current(initial);
+      onChangeRef.current(initial, true);
     }
 
     return () => {
