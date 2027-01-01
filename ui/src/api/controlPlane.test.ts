@@ -235,6 +235,15 @@ describe("saved state", () => {
     expect(JSON.parse(local.getItem("sparql-workbench")!).sparql).toBe("ASK { ?s ?p ?o }");
     expect(session.getItem("sparql-workbench")).toBeNull();
   });
+
+  it("remembers whose ontology was saved, and takes one saved without that as the schema's", () => {
+    __saveStateForTest({ ...edited, ontologyTtl: ":A a owl:Class .", ontologyEditedFor: "IAM" });
+    expect(__loadSavedStateForTest().ontologyEditedFor).toBe("IAM");
+    // what a release before this one saved
+    local.setItem("sparql-workbench", JSON.stringify({ ontologyTtl: ":A a owl:Class ." }));
+    expect(__loadSavedStateForTest().ontologyTtl).toBe(":A a owl:Class .");
+    expect(__loadSavedStateForTest().ontologyEditedFor).toBeNull();
+  });
 });
 
 describe("calls under a control plane", () => {

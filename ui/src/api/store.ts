@@ -1,5 +1,5 @@
 import { isStarter, NO_STARTER } from "../utils/schemaSamples";
-import { useCallback, useReducer } from "react";
+import { useCallback, useEffect, useReducer, useRef } from "react";
 import { projectStore } from "./controlPlane";
 import { appendTurn, type TranscriptTurn } from "../utils/transcript";
 import type { EditorVocab } from "../lang/sparqlEditorCore";
@@ -127,6 +127,12 @@ export interface AppState {
   // it anyway and round-tripping JSON would lose whitespace /
   // comments the user sees in the editor.
   ontologyTtl: string;
+  /** The database whose ontology the user wrote, changed or imported in the
+   * editor; null while the editor holds what a schema gave it, or nothing.
+   * Only the user's own ontology is kept when that database's schema loads
+   * again (a reload): one the schema gave goes out of date when the database
+   * is analyzed again, and its classes are then refused. */
+  ontologyEditedFor: string | null;
   params: Record<string, unknown>;
   aql: string;
   bindVars: Record<string, unknown>;
@@ -186,6 +192,8 @@ function loadSavedState(): Partial<AppState> {
       sparql: saved.sparql ?? "",
       starterSparql: saved.starterSparql ?? "",
       ontologyTtl: saved.ontologyTtl ?? "",
+      // Saved before this was recorded: taken as the schema's, so it is replaced.
+      ontologyEditedFor: typeof saved.ontologyEditedFor === "string" ? saved.ontologyEditedFor : null,
       params: saved.params ?? {},
       history: Array.isArray(saved.history) ? saved.history.slice(0, MAX_HISTORY) : [],
       nlHistory: Array.isArray(saved.nlHistory)
@@ -206,6 +214,7 @@ function saveState(state: AppState) {
         sparql: state.sparql,
         starterSparql: state.starterSparql,
         ontologyTtl: state.ontologyTtl,
+        ontologyEditedFor: state.ontologyEditedFor,
         params: state.params,
         history: state.history.slice(0, MAX_HISTORY),
         nlHistory: state.nlHistory.slice(0, MAX_NL_HISTORY),
@@ -231,6 +240,7 @@ export const initialState: AppState = {
   sparql: NO_STARTER,
   starterSparql: "",
   ontologyTtl: "",
+  ontologyEditedFor: null,
   params: {},
   aql: "",
   bindVars: {},
@@ -261,7 +271,13 @@ export type Action =
   | { type: "SET_SPARQL"; sparql: string }
   /** The connected database's opening query, or null when it has none. */
   | { type: "SET_STARTER"; sparql: string | null }
-  | { type: "SET_ONTOLOGY_TTL"; ontologyTtl: string }
+  /** The user's ontology: typed, imported or uploaded. `placeholder` marks
+   * the example the ontology panel opens with, which is nobody's. */
+  | { type: "SET_ONTOLOGY_TTL"; ontologyTtl: string; placeholder?: boolean }
+  /** The ontology of the connected database's schema. `replace` (Refresh
+   * schema, a graph choice) always takes it; a load on connect leaves the
+   * user's own ontology for this database in place. */
+  | { type: "SET_SCHEMA_ONTOLOGY"; ontologyTtl: string; replace: boolean }
   | {
       type: "CONNECT_START";
       url: string;
@@ -370,7 +386,18 @@ function reducer(state: AppState, action: Action): AppState {
       return { ...state, sparql: starter, starterSparql: starter, sparqlSource: "user" };
     }
     case "SET_ONTOLOGY_TTL":
-      return { ...state, ontologyTtl: action.ontologyTtl };
+      return {
+        ...state,
+        ontologyTtl: action.ontologyTtl,
+        ontologyEditedFor:
+          action.ontologyTtl.trim() && !action.placeholder ? state.connection.database : null,
+      };
+    case "SET_SCHEMA_ONTOLOGY": {
+      const usersOwn =
+        state.ontologyTtl.trim() !== "" && state.ontologyEditedFor === state.connection.database;
+      if (usersOwn && !action.replace) return state;
+      return { ...state, ontologyTtl: action.ontologyTtl, ontologyEditedFor: null };
+    }
     case "CONNECT_START":
       return {
         ...state,
@@ -620,6 +647,18 @@ function reducer(state: AppState, action: Action): AppState {
 export { reducer as __reducerForTest };
 export { loadSavedState as __loadSavedStateForTest, saveState as __saveStateForTest };
 
+/** The actions after which the workbench is saved. */
+const PERSIST_ACTIONS: ReadonlySet<Action["type"]> = new Set<Action["type"]>([
+  "SET_SPARQL",
+  "SET_STARTER",
+  "SET_ONTOLOGY_TTL",
+  "SET_SCHEMA_ONTOLOGY",
+  "SET_PARAMS",
+  "ADD_HISTORY",
+  "CLEAR_HISTORY",
+  "NL_START",
+]);
+
 export function useAppState() {
   // Saved state is read when the workbench mounts, not when this module loads: under a
   // control plane the page learns that first, and the saved state is then this tab's.
@@ -628,25 +667,24 @@ export function useAppState() {
     ...loadSavedState(),
   }));
 
-  const PERSIST_ACTIONS = new Set([
-    "SET_SPARQL",
-    "SET_STARTER",
-    "SET_ONTOLOGY_TTL",
-    "SET_PARAMS",
-    "ADD_HISTORY",
-    "CLEAR_HISTORY",
-    "NL_START",
-  ]);
+  // What is saved is worked out from the state last rendered, not from the
+  // one this callback was made with: a caller can hold a dispatch from an
+  // earlier render (the schema load a connect started), and the ontology's
+  // reducer reads the database connected since then.
+  const latest = useRef(state);
+  useEffect(() => {
+    latest.current = state;
+  });
 
   const persistAndDispatch = useCallback(
     (action: Action) => {
       dispatch(action);
       if (PERSIST_ACTIONS.has(action.type)) {
-        const next = reducer(state, action);
+        const next = reducer(latest.current, action);
         saveState(next);
       }
     },
-    [state],
+    [],
   );
 
   return [state, persistAndDispatch] as const;

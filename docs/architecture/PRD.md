@@ -3470,6 +3470,12 @@ conditional tabs (**Explain** when `explainPlan` is present,
   show in a dismissible page banner and block nothing.
 - "Refresh schema" bypasses the cache
   (`GET /schema/introspect?force=true`).
+- **The ontology in the editor** goes with every query. A schema load on
+  connect (and so on every reload) puts the schema's ontology there, unless the
+  user wrote, changed or imported one for that database (`ontologyEditedFor`,
+  `ui/src/api/store.ts`): the saved copy of an earlier analysis can declare
+  other classes than the schema just loaded, and the samples (§10.7) would
+  then be refused. "Refresh schema" and a graph choice always replace it.
 - **Not built:** a tenant selector in the header, shown when
   `metadata.multitenancy` indicates a tenant root entity and remembered in
   `localStorage` keyed by `(url, database)`, as the sister project does.
@@ -3500,7 +3506,7 @@ conditional tabs (**Explain** when `explainPlan` is present,
   editor holds a comment.
 - **Query history**: `localStorage` workbench key
   `"sparql-workbench"` persists
-  `{sparql, starterSparql, ontologyTtl, params, history, nlHistory}`, each history with a
+  `{sparql, starterSparql, ontologyTtl, ontologyEditedFor, params, history, nlHistory}`, each history with a
   50-entry cap. `HistoryEntry` shape:
   `{sparql: string, timestamp: number, aqlPreview: string}` (first
   120 chars of AQL). Selecting an entry restores the SPARQL
