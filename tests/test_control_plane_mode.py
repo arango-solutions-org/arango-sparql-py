@@ -981,3 +981,27 @@ def test_the_image_build_checks_every_sdk_name_the_adapter_uses() -> None:
     assert checks, "the build imports the SDK's names, not only the module"
     imported = {name.strip() for name in checks[0].split(",")}
     assert used <= imported, f"the build does not check {sorted(used - imported)}"
+
+
+def test_the_image_build_has_every_local_package_before_it_installs() -> None:
+    """``ui/package.json`` names some packages by file path (``file:vendor/...``). The UI
+    stage installs before it copies the rest of ``ui/``, so it has to copy those files
+    first, or ``npm ci`` stops on a missing file (``control-plane.Dockerfile``)."""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    package = json.loads((root / "ui" / "package.json").read_text())
+    local = sorted(
+        spec.removeprefix("file:")
+        for section in ("dependencies", "devDependencies")
+        for spec in package.get(section, {}).values()
+        if spec.startswith("file:")
+    )
+    dockerfile = (root / "control-plane.Dockerfile").read_text()
+    before_install, install, _ = dockerfile.partition("RUN npm ci")
+    assert install, "the UI stage installs with npm ci"
+    # `COPY ui/<dir> ./<dir>` puts a directory where package.json expects it.
+    copied = [src for src, dst in re.findall(r"^COPY ui/(\S+) \./(\S+)$", before_install, re.M) if src == dst]
+    missing = [path for path in local if not any(path.startswith(f"{src}/") for src in copied)]
+    assert not missing, f"the build installs before it copies {missing}"
