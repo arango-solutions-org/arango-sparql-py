@@ -28,6 +28,8 @@ FROM scratch AS control_plane_sdk
 FROM node:22-slim AS ui
 WORKDIR /build/ui
 COPY ui/package.json ui/package-lock.json ./
+# package.json names the packages in ui/vendor by file path, so npm ci needs them here.
+COPY ui/vendor ./vendor
 RUN npm ci --no-audit --no-fund
 COPY ui/ ./
 # The editor's grammar core is shared with the service and imported from outside ui/.
